@@ -1,0 +1,115 @@
+//! A part of a recording as one file to keep or to give away.
+
+use std::fs::File;
+use std::io;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use axum::body::{Body, Bytes};
+use axum::extract::{Path, Query, State};
+use axum::http::{StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use futures::stream;
+use index::{Index, Segment};
+use media::{Clip, Source};
+use tracing::warn;
+
+use crate::{Failure, NOT_FOUND, Period, Shared, check_camera, playlist};
+
+/// A camera with 4K makes several GB in this time.
+pub const LONGEST_MS: i64 = 3_600_000;
+const TURN: Duration = Duration::from_secs(30);
+const PIECE: usize = 256 << 10;
+
+pub async fn clip(
+    State(app): State<Shared>,
+    Path(camera): Path<String>,
+    Query(period): Query<Period>,
+) -> Result<Response, Failure> {
+    check_camera(&camera)?;
+    period.check(LONGEST_MS)?;
+    let Period { from, to } = period;
+    let run = move |index: &Index| index.playable(&camera, from, to);
+    let segments = playlist::decodable(app.index.query(run).await?);
+    let root = app.config.storage.recordings.clone();
+    let segments: Vec<(PathBuf, Segment)> =
+        segments.into_iter().map(|s| (s.path(&root), s)).collect();
+
+    let turn = tokio::time::timeout(TURN, app.clips.clone().acquire_owned()).await;
+    let turn = turn.ok().and_then(Result::ok);
+    let turn = turn.ok_or(Failure(StatusCode::TOO_MANY_REQUESTS, "too many clips"))?;
+    let cut = move || {
+        let _turn = turn;
+        Clip::cut(&segments, from, to)
+    };
+    let clip = match tokio::task::spawn_blocking(cut).await {
+        Ok(Ok(clip)) => clip.ok_or(NOT_FOUND)?,
+        Ok(Err(e)) => {
+            warn!("cannot make a clip: {e}");
+            return Err(Failure(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "the recording cannot be read",
+            ));
+        }
+        Err(_) => return Err(Failure(StatusCode::INTERNAL_SERVER_ERROR, "internal error")),
+    };
+    let headers = [
+        (header::CONTENT_TYPE, "video/mp4".to_owned()),
+        (header::CONTENT_LENGTH, clip.bytes().to_string()),
+        // The page gives it a name, in the time of the person.
+        (header::CONTENT_DISPOSITION, "attachment".to_owned()),
+        (header::CACHE_CONTROL, "no-store".to_owned()),
+    ];
+    Ok((headers, body(clip)).into_response())
+}
+
+struct Copying {
+    sources: std::vec::IntoIter<Source>,
+    now: Option<(Source, File)>,
+    done: u64,
+}
+
+impl Copying {
+    /// The next bytes, or nothing at the end.
+    fn next(&mut self) -> io::Result<Option<Bytes>> {
+        loop {
+            if let Some((source, file)) = &self.now
+                && self.done < source.len
+            {
+                let mut buffer = vec![0; PIECE];
+                let n = source.read(file, self.done, &mut buffer)?;
+                buffer.truncate(n);
+                self.done += n as u64;
+                return Ok(Some(buffer.into()));
+            }
+            let Some(source) = self.sources.next() else {
+                return Ok(None);
+            };
+            // Neighbours usually are in the same file.
+            let file = match self.now.take() {
+                Some((before, file)) if before.path == source.path => file,
+                _ => File::open(&source.path)?,
+            };
+            self.now = Some((source, file));
+            self.done = 0;
+        }
+    }
+}
+
+/// Read only as fast as the browser takes it. If a file disappears meanwhile, the
+/// download fails instead of ending early without a word.
+fn body(clip: Clip) -> Body {
+    let copying = Copying {
+        sources: clip.sources.into_iter(),
+        now: None,
+        done: 0,
+    };
+    let header = stream::iter([Ok(Bytes::from(clip.header))]);
+    let video = stream::try_unfold(copying, async |mut copying| {
+        let read = move || copying.next().map(|bytes| bytes.map(|b| (b, copying)));
+        tokio::task::spawn_blocking(read)
+            .await
+            .unwrap_or_else(|e| Err(io::Error::other(e)))
+    });
+    Body::from_stream(futures::StreamExt::chain(header, video))
+}

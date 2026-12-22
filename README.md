@@ -86,6 +86,7 @@ single frames; `nvr` then marks the segment and continues.
 | Path | |
 |---|---|
 | `crates/config`, `crates/index` | configuration, database of segments |
+| `crates/media` | video files: writing, checking, cutting clips |
 | `crates/receive`, `crates/record` | receiving; writing, retention, recovery |
 | `crates/gpu` | decoding, scaling and the model on the graphics card; the only place with `unsafe` |
 | `crates/analyze`, `crates/events` | motion, detection, following objects; database of events |

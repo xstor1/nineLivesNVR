@@ -21,6 +21,7 @@ futures = "0.3"
 getrandom = "0.4"
 index = { path = "../index" }
 jiff = "0.2"
+media = { path = "../media" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["io-util", "macros", "net", "signal", "sync", "time"] }

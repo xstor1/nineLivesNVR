@@ -13,8 +13,8 @@ use index::{Index, Segment};
 use receive::now_ms;
 use tracing::{error, info, warn};
 
-use crate::mp4;
 use crate::shared::{Shared, lock};
+use media::mp4;
 
 /// Opens the index for writing. A damaged one is put aside and built again.
 pub fn open_index(path: &Path) -> Result<Index> {
@@ -338,8 +338,8 @@ impl Retention {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mp4::tests::info;
-    use crate::mp4::{Sample, fragment, header};
+    use crate::writer::tests::info;
+    use media::mp4::{Sample, fragment, header};
     use std::cell::Cell;
 
     const T0: i64 = 1_700_000_000_000;

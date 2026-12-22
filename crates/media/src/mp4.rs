@@ -26,29 +26,50 @@ pub struct Sample {
     pub data: Vec<u8>,
 }
 
-const KEY_FLAGS: u32 = 0x0200_0000;
+pub(crate) const KEY_FLAGS: u32 = 0x0200_0000;
 const OTHER_FLAGS: u32 = 0x0101_0000;
-const MATRIX: [u32; 9] = [0x0001_0000, 0, 0, 0, 0x0001_0000, 0, 0, 0, 0x4000_0000];
+pub(crate) const MATRIX: [u32; 9] = [0x0001_0000, 0, 0, 0, 0x0001_0000, 0, 0, 0, 0x4000_0000];
 /// Largest fragment header that makes sense; protects against damaged files.
 const MAX_HEADER: u64 = 16 << 20;
 
-fn put(out: &mut Vec<u8>, values: &[u32]) {
+pub(crate) fn put(out: &mut Vec<u8>, values: &[u32]) {
     for v in values {
         out.extend_from_slice(&v.to_be_bytes());
     }
 }
 
-fn length(bytes: usize) -> u32 {
+pub(crate) fn length(bytes: usize) -> u32 {
     u32::try_from(bytes).unwrap_or(u32::MAX)
 }
 
-fn boxed(out: &mut Vec<u8>, kind: &[u8; 4], content: impl FnOnce(&mut Vec<u8>)) {
+pub(crate) fn boxed(out: &mut Vec<u8>, kind: &[u8; 4], content: impl FnOnce(&mut Vec<u8>)) {
     let start = out.len();
     out.extend_from_slice(&[0; 4]);
     out.extend_from_slice(kind);
     content(out);
     let len = length(out.len() - start);
     out[start..start + 4].copy_from_slice(&len.to_be_bytes());
+}
+
+/// The track is a video.
+pub(crate) fn handler(out: &mut Vec<u8>) {
+    boxed(out, b"hdlr", |o| {
+        put(o, &[0, 0]);
+        o.extend_from_slice(b"vide");
+        put(o, &[0, 0, 0]);
+        o.extend_from_slice(b"video\0");
+    });
+}
+
+/// The frames are in the same file.
+pub(crate) fn media_information(out: &mut Vec<u8>) {
+    boxed(out, b"vmhd", |o| put(o, &[1, 0, 0]));
+    boxed(out, b"dinf", |o| {
+        boxed(o, b"dref", |o| {
+            put(o, &[0, 1]);
+            boxed(o, b"url ", |o| put(o, &[1]));
+        });
+    });
 }
 
 /// File header. The codec string is kept in a `free` box, which players skip, so
@@ -80,20 +101,9 @@ pub fn header(info: &StreamInfo) -> Vec<u8> {
                 boxed(o, b"mdhd", |o| {
                     put(o, &[0, 0, 0, timescale, 0, 0x55c4_0000])
                 });
-                boxed(o, b"hdlr", |o| {
-                    put(o, &[0, 0]);
-                    o.extend_from_slice(b"vide");
-                    put(o, &[0, 0, 0]);
-                    o.extend_from_slice(b"video\0");
-                });
+                handler(o);
                 boxed(o, b"minf", |o| {
-                    boxed(o, b"vmhd", |o| put(o, &[1, 0, 0]));
-                    boxed(o, b"dinf", |o| {
-                        boxed(o, b"dref", |o| {
-                            put(o, &[0, 1]);
-                            boxed(o, b"url ", |o| put(o, &[1]));
-                        });
-                    });
+                    media_information(o);
                     boxed(o, b"stbl", |o| {
                         boxed(o, b"stsd", |o| {
                             put(o, &[0, 1]);
@@ -163,13 +173,13 @@ pub struct Content {
     pub height: u16,
 }
 
-struct BoxAt {
-    kind: [u8; 4],
-    body: u64,
-    end: u64,
+pub(crate) struct BoxAt {
+    pub kind: [u8; 4],
+    pub body: u64,
+    pub end: u64,
 }
 
-fn box_at(file: &File, at: u64, len: u64) -> io::Result<Option<BoxAt>> {
+pub(crate) fn box_at(file: &File, at: u64, len: u64) -> io::Result<Option<BoxAt>> {
     if at + 8 > len {
         return Ok(None);
     }
@@ -185,7 +195,7 @@ fn box_at(file: &File, at: u64, len: u64) -> io::Result<Option<BoxAt>> {
     }))
 }
 
-fn read(file: &File, b: &BoxAt) -> io::Result<Option<Vec<u8>>> {
+pub(crate) fn read(file: &File, b: &BoxAt) -> io::Result<Option<Vec<u8>>> {
     let len = b.end - b.body;
     if len > MAX_HEADER {
         return Ok(None);
@@ -196,7 +206,7 @@ fn read(file: &File, b: &BoxAt) -> io::Result<Option<Vec<u8>>> {
 }
 
 /// Content of the first box found by following `path`.
-fn find<'a>(mut data: &'a [u8], path: &[&[u8; 4]]) -> Option<&'a [u8]> {
+pub(crate) fn find<'a>(mut data: &'a [u8], path: &[&[u8; 4]]) -> Option<&'a [u8]> {
     let (kind, rest) = path.split_first()?;
     while data.len() >= 8 {
         let len = usize::try_from(number(data, 0)?).ok()?;
@@ -213,7 +223,7 @@ fn find<'a>(mut data: &'a [u8], path: &[&[u8; 4]]) -> Option<&'a [u8]> {
     None
 }
 
-fn number(data: &[u8], at: usize) -> Option<u32> {
+pub(crate) fn number(data: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_be_bytes(data.get(at..at + 4)?.try_into().ok()?))
 }
 
@@ -286,11 +296,11 @@ pub fn scan(file: &File) -> io::Result<Option<Content>> {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use super::*;
     use std::io::Write;
 
-    pub(crate) fn info() -> StreamInfo {
+    fn info() -> StreamInfo {
         StreamInfo {
             entry: b"\0\0\0\x08avc1".to_vec(),
             codec: "avc1.640033".into(),

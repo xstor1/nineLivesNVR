@@ -14,8 +14,8 @@ use receive::{Arrival, JUMP_MS, Timeline, to_ms};
 use tokio::sync::{OwnedSemaphorePermit, mpsc};
 use tracing::{error, warn};
 
-use crate::mp4::{self, Sample, StreamInfo};
 use crate::shared::{CameraState, Shared, lock};
+use media::mp4::{self, Sample, StreamInfo};
 
 /// Files stay within this time as long as the camera sends enough keyframes.
 const SEGMENT_MS: i64 = 10_000;
@@ -404,9 +404,17 @@ fn move_back(shared: &Shared, segment: &mut Segment, ms: i64) -> io::Result<()> 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    use crate::mp4::tests::info;
+
+    pub(crate) fn info() -> StreamInfo {
+        StreamInfo {
+            entry: b"\0\0\0\x08avc1".to_vec(),
+            codec: "avc1.640033".into(),
+            width: 3840,
+            height: 2160,
+        }
+    }
 
     struct Fixture {
         dir: tempfile::TempDir,

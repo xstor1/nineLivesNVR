@@ -8,9 +8,9 @@ use receive::{Arrival, Failure, FrameFormat, Receiver, Sink, VideoFrame, VideoPa
 use tokio::sync::{Semaphore, mpsc};
 use tracing::info;
 
-use crate::mp4::StreamInfo;
 use crate::shared::CameraState;
 use crate::writer::{Frame, Message};
+use media::mp4::StreamInfo;
 
 /// Queue in front of the writer, about half a minute of a 4K camera.
 pub const QUEUE_KB: usize = 32 << 10;

@@ -6,7 +6,6 @@
 
 mod camera;
 mod disk;
-mod mp4;
 mod shared;
 mod writer;
 

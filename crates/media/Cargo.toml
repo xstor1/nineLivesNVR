@@ -1,0 +1,17 @@
+[package]
+name = "media"
+description = "Video files: writing, checking, and cutting clips"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+index = { path = "../index" }
+
+[dev-dependencies]
+tempfile = "3"

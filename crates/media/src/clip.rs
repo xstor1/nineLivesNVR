@@ -1,0 +1,602 @@
+//! One ordinary MP4 file made of recorded segments.
+//!
+//! Recordings are fragmented, which many programs outside of browsers do not
+//! like. Here all tables come first and the frames follow as they are on the
+//! disk, so nothing is encoded again and nothing big is kept in memory.
+
+use std::fs::File;
+use std::io;
+use std::os::unix::fs::FileExt;
+use std::path::PathBuf;
+
+use index::{Segment, TICKS_PER_S};
+
+use crate::mp4::{self, KEY_FLAGS, box_at, boxed, find, length, number, put, read};
+
+/// From 1904, where MP4 begins to count, to 1970.
+const EPOCH_S: i64 = 2_082_844_800;
+const TICKS_PER_MS: i64 = TICKS_PER_S / 1000;
+/// A pause shorter than this is only a small inaccuracy of the clocks.
+const PAUSE_MS: i64 = 200;
+
+#[derive(Debug, Clone, Copy)]
+struct Frame {
+    /// Wall clock.
+    ms: i64,
+    /// In ticks.
+    duration: u32,
+    offset: i32,
+    size: u32,
+    key: bool,
+}
+
+/// Frames that follow each other in a file.
+#[derive(Debug, Clone)]
+struct Chunk {
+    file: usize,
+    at: u64,
+    /// Which of the sample entries they need, counted from 0.
+    entry: usize,
+    frames: Vec<Frame>,
+}
+
+impl Chunk {
+    fn bytes(&self) -> u64 {
+        self.frames.iter().map(|f| u64::from(f.size)).sum()
+    }
+}
+
+/// Bytes to be copied from a file into the clip.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Source {
+    pub path: PathBuf,
+    pub at: u64,
+    pub len: u64,
+}
+
+#[derive(Debug)]
+pub struct Clip {
+    /// What comes before the copied bytes.
+    pub header: Vec<u8>,
+    pub sources: Vec<Source>,
+    pub start_ms: i64,
+    pub end_ms: i64,
+}
+
+impl Clip {
+    pub fn bytes(&self) -> u64 {
+        self.header.len() as u64 + self.sources.iter().map(|s| s.len).sum::<u64>()
+    }
+
+    /// Takes the video from `from_ms` to `to_ms`. It begins a little earlier, at a
+    /// keyframe. `None` if there is nothing to show. The segments are those of
+    /// `Index::playable` and in order; a missing file is left out.
+    pub fn cut(
+        segments: &[(PathBuf, Segment)],
+        from_ms: i64,
+        to_ms: i64,
+    ) -> io::Result<Option<Self>> {
+        let mut entries: Vec<Entry> = Vec::new();
+        let mut chunks = Vec::new();
+        let mut previous: Option<&Segment> = None;
+        for (file, (path, segment)) in segments.iter().enumerate() {
+            let opened = match File::open(path) {
+                Ok(opened) => opened,
+                // Deleted in the meantime because the disk was full.
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    previous = None;
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
+            let connected = previous.is_some_and(|p| p.continues_in(segment));
+            let Some(found) = frames(&opened, segment, file)? else {
+                previous = None;
+                continue;
+            };
+            let entry = match entries.iter().position(|e| *e == found.entry) {
+                Some(place) => place,
+                None => {
+                    entries.push(found.entry);
+                    entries.len() - 1
+                }
+            };
+            // Without its beginning nothing can be decoded up to a keyframe.
+            let mut waits = !connected;
+            for mut chunk in found.chunks {
+                chunk.entry = entry;
+                if waits {
+                    let Some(key) = chunk.frames.iter().position(|f| f.key) else {
+                        continue;
+                    };
+                    skip(&mut chunk, key);
+                    waits = false;
+                }
+                chunks.push(chunk);
+            }
+            previous = (!waits).then_some(segment);
+        }
+        limit(&mut chunks, from_ms, to_ms);
+        let (Some(first), Some(last)) = (
+            chunks.first().and_then(|c| c.frames.first()),
+            chunks.last().and_then(|c| c.frames.last()),
+        ) else {
+            return Ok(None);
+        };
+        let start_ms = first.ms;
+        let end_ms = last.ms + i64::from(last.duration) / TICKS_PER_MS;
+        if end_ms <= from_ms {
+            return Ok(None);
+        }
+        fill_pauses(&mut chunks);
+        let sources = chunks.iter().filter_map(|c| {
+            Some(Source {
+                path: segments.get(c.file)?.0.clone(),
+                at: c.at,
+                len: c.bytes(),
+            })
+        });
+        Ok(Some(Self {
+            sources: sources.collect(),
+            header: header(&entries, &chunks, start_ms),
+            start_ms,
+            end_ms,
+        }))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Entry {
+    bytes: Vec<u8>,
+    width: u32,
+    height: u32,
+}
+
+struct Found {
+    entry: Entry,
+    chunks: Vec<Chunk>,
+}
+
+fn skip(chunk: &mut Chunk, count: usize) {
+    let gone = chunk.frames.drain(..count);
+    chunk.at += gone.map(|f| u64::from(f.size)).sum::<u64>();
+}
+
+/// Everything a file holds. `None` if it is not one of ours.
+fn frames(file: &File, segment: &Segment, number_of_file: usize) -> io::Result<Option<Found>> {
+    let end = u64::try_from(segment.bytes).unwrap_or(0);
+    let end = end.min(file.metadata()?.len());
+    let mut entry = None;
+    let mut chunks = Vec::new();
+    let mut pending = None;
+    let mut at = 0;
+    while let Some(b) = box_at(file, at, end)? {
+        match &b.kind {
+            b"moov" => {
+                let moov = read(file, &b)?.unwrap_or_default();
+                entry = read_entry(&moov);
+            }
+            b"moof" => {
+                let moof = read(file, &b)?.unwrap_or_default();
+                pending = read_frames(&moof, segment);
+            }
+            b"mdat" => {
+                if let Some(frames) = pending.take() {
+                    let chunk = Chunk {
+                        file: number_of_file,
+                        at: b.body,
+                        entry: 0,
+                        frames,
+                    };
+                    // Never more than there is, whatever the table says.
+                    if chunk.bytes() <= b.end - b.body {
+                        chunks.push(chunk);
+                    }
+                }
+            }
+            _ => {}
+        }
+        at = b.end;
+    }
+    Ok(entry.map(|entry| Found { entry, chunks }))
+}
+
+fn read_entry(moov: &[u8]) -> Option<Entry> {
+    let tkhd = find(moov, &[b"trak", b"tkhd"])?;
+    let table = [b"trak", b"mdia", b"minf", b"stbl", b"stsd"];
+    Some(Entry {
+        bytes: find(moov, &table)?.get(8..)?.to_vec(),
+        width: number(tkhd, 76)?,
+        height: number(tkhd, 80)?,
+    })
+}
+
+fn read_frames(moof: &[u8], segment: &Segment) -> Option<Vec<Frame>> {
+    let tfdt = find(moof, &[b"traf", b"tfdt"])?;
+    let mut ticks = i64::from_be_bytes(tfdt.get(4..12)?.try_into().ok()?);
+    let trun = find(moof, &[b"traf", b"trun"])?;
+    let count = usize::try_from(number(trun, 4)?).ok()?;
+    let entries = trun.get(12..)?;
+    if count == 0 || entries.len() != count.checked_mul(16)? {
+        return None;
+    }
+    let mut frames = Vec::with_capacity(count);
+    for e in entries.as_chunks::<16>().0 {
+        let duration = number(e, 0)?;
+        frames.push(Frame {
+            ms: segment.start_ms + (ticks - segment.media_start) / TICKS_PER_MS,
+            duration,
+            size: number(e, 4)?,
+            key: number(e, 8)? == KEY_FLAGS,
+            offset: i32::from_be_bytes(e.get(12..16)?.try_into().ok()?),
+        });
+        ticks += i64::from(duration);
+    }
+    Some(frames)
+}
+
+/// Leaves out what is before the last keyframe up to `from_ms`, and what begins
+/// after `to_ms`.
+fn limit(chunks: &mut Vec<Chunk>, from_ms: i64, to_ms: i64) {
+    let mut begin = (0, 0);
+    'all: for (i, chunk) in chunks.iter().enumerate() {
+        for (j, frame) in chunk.frames.iter().enumerate() {
+            if frame.ms > from_ms {
+                break 'all;
+            }
+            if frame.key {
+                begin = (i, j);
+            }
+        }
+    }
+    chunks.drain(..begin.0);
+    if let Some(first) = chunks.first_mut() {
+        skip(first, begin.1);
+    }
+    for chunk in chunks.iter_mut() {
+        chunk.frames.retain(|f| f.ms < to_ms);
+    }
+    // Clocks may have been set back, so not only at the end.
+    chunks.retain(|c| !c.frames.is_empty());
+}
+
+/// While nothing was recorded, the last picture stays, so that the clip runs as
+/// fast as the time did.
+fn fill_pauses(chunks: &mut [Chunk]) {
+    for i in 1..chunks.len() {
+        let Some(next) = chunks[i].frames.first().map(|f| f.ms) else {
+            continue;
+        };
+        if let Some(last) = chunks[i - 1].frames.last_mut() {
+            let pause = next - last.ms - i64::from(last.duration) / TICKS_PER_MS;
+            if pause > PAUSE_MS {
+                let ticks = (next - last.ms).saturating_mul(TICKS_PER_MS);
+                last.duration = u32::try_from(ticks).unwrap_or(last.duration);
+            }
+        }
+    }
+}
+
+/// The same value several times in a row, as most tables want it.
+fn runs<T: PartialEq + Copy>(values: impl Iterator<Item = T>) -> Vec<(u32, T)> {
+    let mut list: Vec<(u32, T)> = Vec::new();
+    for value in values {
+        match list.last_mut() {
+            Some((count, last)) if *last == value => *count += 1,
+            _ => list.push((1, value)),
+        }
+    }
+    list
+}
+
+fn header(entries: &[Entry], chunks: &[Chunk], start_ms: i64) -> Vec<u8> {
+    // The tables are as long with the right places as without them.
+    let size = tables(entries, chunks, start_ms, 0).len() as u64;
+    let bytes: u64 = chunks.iter().map(Chunk::bytes).sum();
+    let mut out = tables(entries, chunks, start_ms, size + 16);
+    // The long form, because a clip may have more than 4 GB.
+    put(&mut out, &[1]);
+    out.extend_from_slice(b"mdat");
+    out.extend_from_slice(&(bytes + 16).to_be_bytes());
+    out
+}
+
+fn tables(entries: &[Entry], chunks: &[Chunk], start_ms: i64, first_byte: u64) -> Vec<u8> {
+    let frames = || chunks.iter().flat_map(|c| &c.frames);
+    let ticks: u64 = frames().map(|f| u64::from(f.duration)).sum();
+    let ticks = u32::try_from(ticks).unwrap_or(u32::MAX);
+    let made = u32::try_from(start_ms / 1000 + EPOCH_S).unwrap_or(0);
+    let timescale = u32::try_from(TICKS_PER_S).unwrap_or(0);
+    let width = entries.iter().map(|e| e.width).max().unwrap_or(0);
+    let height = entries.iter().map(|e| e.height).max().unwrap_or(0);
+
+    let mut out = Vec::with_capacity(4096 + 8 * frames().count());
+    boxed(&mut out, b"ftyp", |o| {
+        o.extend_from_slice(b"isom\0\0\x02\0isomiso2mp41");
+    });
+    boxed(&mut out, b"moov", |o| {
+        boxed(o, b"mvhd", |o| {
+            put(o, &[0, made, made, timescale, ticks]);
+            put(o, &[0x0001_0000, 0x0100_0000, 0, 0]);
+            put(o, &mp4::MATRIX);
+            put(o, &[0, 0, 0, 0, 0, 0, 2]);
+        });
+        boxed(o, b"trak", |o| {
+            boxed(o, b"tkhd", |o| {
+                put(o, &[3, made, made, 1, 0, ticks, 0, 0, 0, 0]);
+                put(o, &mp4::MATRIX);
+                put(o, &[width, height]);
+            });
+            boxed(o, b"mdia", |o| {
+                boxed(o, b"mdhd", |o| {
+                    put(o, &[0, made, made, timescale, ticks, 0x55c4_0000])
+                });
+                mp4::handler(o);
+                boxed(o, b"minf", |o| {
+                    mp4::media_information(o);
+                    boxed(o, b"stbl", |o| frame_tables(o, entries, chunks, first_byte));
+                });
+            });
+        });
+    });
+    out
+}
+
+fn frame_tables(o: &mut Vec<u8>, entries: &[Entry], chunks: &[Chunk], first_byte: u64) {
+    let frames = || chunks.iter().flat_map(|c| &c.frames);
+    boxed(o, b"stsd", |o| {
+        put(o, &[0, length(entries.len())]);
+        for e in entries {
+            o.extend_from_slice(&e.bytes);
+        }
+    });
+    boxed(o, b"stts", |o| {
+        let runs = runs(frames().map(|f| f.duration));
+        put(o, &[0, length(runs.len())]);
+        for (count, duration) in runs {
+            put(o, &[count, duration]);
+        }
+    });
+    if frames().any(|f| f.offset != 0) {
+        boxed(o, b"ctts", |o| {
+            let runs = runs(frames().map(|f| f.offset));
+            // Version 1 allows negative ones.
+            put(o, &[0x0100_0000, length(runs.len())]);
+            for (count, offset) in runs {
+                put(o, &[count]);
+                o.extend_from_slice(&offset.to_be_bytes());
+            }
+        });
+    }
+    boxed(o, b"stss", |o| {
+        let keys: Vec<u32> = (1..)
+            .zip(frames())
+            .filter(|(_, f)| f.key)
+            .map(|(i, _)| i)
+            .collect();
+        put(o, &[0, length(keys.len())]);
+        put(o, &keys);
+    });
+    boxed(o, b"stsc", |o| {
+        let runs = runs(chunks.iter().map(|c| (length(c.frames.len()), c.entry)));
+        put(o, &[0, length(runs.len())]);
+        let mut first = 1;
+        for (count, (frames, entry)) in runs {
+            put(o, &[first, frames, length(entry + 1)]);
+            first += count;
+        }
+    });
+    boxed(o, b"stsz", |o| {
+        put(o, &[0, 0, length(frames().count())]);
+        for f in frames() {
+            put(o, &[f.size]);
+        }
+    });
+    boxed(o, b"co64", |o| {
+        put(o, &[0, length(chunks.len())]);
+        let mut at = first_byte;
+        for c in chunks {
+            o.extend_from_slice(&at.to_be_bytes());
+            at += c.bytes();
+        }
+    });
+}
+
+impl Source {
+    /// Reads the next bytes, at most as many as fit into `buffer`. `done` have
+    /// been read already.
+    pub fn read(&self, file: &File, done: u64, buffer: &mut [u8]) -> io::Result<usize> {
+        let left = usize::try_from(self.len.saturating_sub(done)).unwrap_or(usize::MAX);
+        let most = buffer.len().min(left);
+        let n = file.read_at(&mut buffer[..most], self.at + done)?;
+        if n == 0 && most > 0 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        Ok(n)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+    use crate::mp4::{Sample, StreamInfo, fragment};
+
+    const FRAME: u32 = 9000;
+
+    /// 10 pictures per second, a keyframe every second. Each frame has another
+    /// size and content.
+    fn segment(
+        dir: &Path,
+        start_ms: i64,
+        media_start: i64,
+        seconds: i64,
+        codec: &[u8],
+    ) -> (PathBuf, Segment) {
+        let entry = [
+            &length(codec.len() + 8).to_be_bytes(),
+            b"avc1".as_slice(),
+            codec,
+        ]
+        .concat();
+        let info = StreamInfo {
+            entry,
+            codec: "avc1.640033".into(),
+            width: 640,
+            height: 480,
+        };
+        let mut data = mp4::header(&info);
+        let init_len = data.len() as i64;
+        for second in 0..seconds {
+            let samples: Vec<_> = (0..10)
+                .map(|i| Sample {
+                    duration: FRAME,
+                    offset: 0,
+                    key: i == 0,
+                    data: vec![(second * 10 + i) as u8; 20 + i as usize],
+                })
+                .collect();
+            let start = media_start + second * TICKS_PER_S;
+            data.extend(fragment(second as u32 + 1, start, &samples));
+        }
+        let path = dir.join(format!("{start_ms}.mp4"));
+        std::fs::write(&path, &data).unwrap();
+        let segment = Segment {
+            start_ms,
+            duration_ms: seconds * 1000,
+            media_start,
+            media_duration: seconds * TICKS_PER_S,
+            bytes: data.len() as i64,
+            init_len,
+            key: true,
+            codec: info.codec,
+            width: 640,
+            height: 480,
+            ..Segment::default()
+        };
+        (path, segment)
+    }
+
+    fn whole(clip: &Clip) -> Vec<u8> {
+        let mut out = clip.header.clone();
+        for s in &clip.sources {
+            let file = File::open(&s.path).unwrap();
+            let (mut done, mut buffer) = (0, [0; 7]);
+            while done < s.len {
+                let n = s.read(&file, done, &mut buffer).unwrap();
+                out.extend_from_slice(&buffer[..n]);
+                done += n as u64;
+            }
+        }
+        out
+    }
+
+    fn table<'a>(file: &'a [u8], name: &'a [u8; 4]) -> &'a [u8] {
+        let path = [b"moov", b"trak", b"mdia", b"minf", b"stbl", name];
+        find(file, &path).unwrap()
+    }
+
+    fn numbers(data: &[u8]) -> Vec<u32> {
+        let (all, rest) = data.as_chunks::<4>();
+        assert!(rest.is_empty());
+        all.iter().map(|b| u32::from_be_bytes(*b)).collect()
+    }
+
+    /// First byte of every frame, found through the tables like a player does.
+    fn contents(file: &[u8]) -> Vec<u8> {
+        let sizes = &numbers(table(file, b"stsz"))[3..];
+        let chunks = &table(file, b"co64")[8..];
+        let chunks = chunks
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|b| u64::from_be_bytes(*b));
+        let per = numbers(table(file, b"stsc"));
+        let per = per[2..].as_chunks::<3>().0;
+        let mut sizes = sizes.iter();
+        let mut found = Vec::new();
+        for (i, start) in (1..).zip(chunks) {
+            let count = per.iter().rfind(|p| p[0] <= i).unwrap()[1];
+            let mut at = start as usize;
+            for size in sizes.by_ref().take(count as usize) {
+                let frame = &file[at..at + *size as usize];
+                assert!(frame.iter().all(|b| *b == frame[0]), "one whole frame");
+                found.push(frame[0]);
+                at += *size as usize;
+            }
+        }
+        assert_eq!(sizes.next(), None);
+        found
+    }
+
+    #[test]
+    fn a_clip_begins_at_a_keyframe_and_ends_in_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = 1_700_000_000_000;
+        let list = [
+            segment(dir.path(), t, 90_000, 3, b"a"),
+            segment(dir.path(), t + 3000, 90_000 * 4, 3, b"a"),
+        ];
+        let clip = Clip::cut(&list, t + 1500, t + 3450).unwrap().unwrap();
+        assert_eq!((clip.start_ms, clip.end_ms), (t + 1000, t + 3500));
+        let file = whole(&clip);
+        assert_eq!(file.len() as u64, clip.bytes());
+        let expected: Vec<u8> = (10..30).chain(0..5).collect();
+        assert_eq!(contents(&file), expected);
+        assert_eq!(numbers(table(&file, b"stss")), [0, 3, 1, 11, 21]);
+        assert_eq!(numbers(table(&file, b"stts")), [0, 1, 25, FRAME]);
+        assert_eq!(
+            numbers(&table(&file, b"stsd")[..8]),
+            [0, 1],
+            "one kind of video"
+        );
+        let mvhd = numbers(find(&file, &[b"moov", b"mvhd"]).unwrap());
+        assert_eq!(i64::from(mvhd[1]) - EPOCH_S, (t + 1000) / 1000);
+        assert_eq!(mvhd[4], 25 * FRAME);
+    }
+
+    #[test]
+    fn a_pause_takes_as_long_as_it_did() {
+        let dir = tempfile::tempdir().unwrap();
+        // The camera came back after 7 seconds, with other settings.
+        let list = [
+            segment(dir.path(), 1000, 90_000, 1, b"a"),
+            segment(dir.path(), 9000, 0, 1, b"bb"),
+        ];
+        let clip = Clip::cut(&list, 0, 100_000).unwrap().unwrap();
+        assert_eq!((clip.start_ms, clip.end_ms), (1000, 10_000));
+        let file = whole(&clip);
+        assert_eq!(contents(&file).len(), 20);
+        let pause = 71 * FRAME;
+        assert_eq!(
+            numbers(table(&file, b"stts")),
+            [0, 3, 9, FRAME, 1, pause, 10, FRAME]
+        );
+        assert_eq!(numbers(table(&file, b"stsc")), [0, 2, 1, 10, 1, 2, 10, 2]);
+    }
+
+    #[test]
+    fn missing_and_damaged_files_are_left_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let list = [
+            segment(dir.path(), 1000, 90_000, 1, b"a"),
+            segment(dir.path(), 2000, 180_000, 1, b"a"),
+            segment(dir.path(), 3000, 270_000, 1, b"a"),
+        ];
+        std::fs::remove_file(&list[0].0).unwrap();
+        std::fs::write(&list[2].0, b"nonsense").unwrap();
+        let clip = Clip::cut(&list, 0, 100_000).unwrap().unwrap();
+        assert_eq!((clip.start_ms, clip.end_ms), (2000, 3000));
+        assert!(Clip::cut(&list, 50_000, 60_000).unwrap().is_none());
+        assert!(Clip::cut(&[], 0, 1).unwrap().is_none());
+        std::fs::write(&list[1].0, []).unwrap();
+        assert!(Clip::cut(&list, 0, 100_000).unwrap().is_none());
+        // Cut anywhere, it is an answer or nothing, never a crash.
+        let good = std::fs::read(segment(dir.path(), 5000, 0, 1, b"a").0).unwrap();
+        for n in (0..good.len()).step_by(7) {
+            std::fs::write(&list[1].0, &good[..n]).unwrap();
+            let _ = Clip::cut(&list, 0, 100_000).unwrap();
+        }
+    }
+}

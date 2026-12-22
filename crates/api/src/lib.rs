@@ -3,6 +3,7 @@
 //! Reads the databases of the recorder and the analysis and never writes to them. Everything here may
 //! fail or restart without any effect on recording.
 
+mod clip;
 mod database;
 mod found;
 mod live;
@@ -60,6 +61,8 @@ struct App {
     search: Arc<Database<Events>>,
     /// Many questions at once would take the threads that everything else needs.
     questions: Arc<Semaphore>,
+    /// Preparing clips reads all over the disk that the recorder writes to.
+    clips: Arc<Semaphore>,
 }
 
 type Shared = Arc<App>;
@@ -391,6 +394,7 @@ fn router(config: Config, web: &FilePath) -> Result<Router> {
         events: Database::new(config.storage.events_db(), Events::open_read_only),
         search: Database::new(config.storage.events_db(), Events::open_read_only),
         questions: Arc::new(Semaphore::new(2)),
+        clips: Arc::new(Semaphore::new(1)),
         config,
     });
     let pages = ServeDir::new(web);
@@ -401,6 +405,7 @@ fn router(config: Config, web: &FilePath) -> Result<Router> {
         .route("/api/cameras", get(cameras))
         .route("/api/cameras/{camera}/recordings", get(recordings))
         .route("/api/cameras/{camera}/playlist.m3u8", get(hls))
+        .route("/api/cameras/{camera}/clip.mp4", get(clip::clip))
         .route("/api/cameras/{camera}/segments/{file}", get(segment))
         .route("/api/cameras/{camera}/live", get(live_view))
         .route("/api/events", get(found::list))
@@ -439,7 +444,7 @@ pub async fn run(config: Config, web: PathBuf) -> Result<()> {
 mod tests {
     use super::*;
 
-    const T0: i64 = 1_700_000_000_000;
+    const T0: i64 = 1_200_000_000_000;
 
     struct Fixture {
         dir: tempfile::TempDir,
@@ -559,6 +564,57 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_part_of_a_recording_becomes_one_file() {
+        let f = Fixture::new("");
+        let info = media::mp4::StreamInfo {
+            entry: b"\0\0\0\x08avc1".to_vec(),
+            codec: "avc1.640033".into(),
+            width: 640,
+            height: 480,
+        };
+        let frame = |i: u8| media::mp4::Sample {
+            duration: 90_000,
+            offset: 0,
+            key: i == 0,
+            data: vec![b'a' + i; 200_000],
+        };
+        let samples: Vec<_> = (0..10).map(frame).collect();
+        let head = media::mp4::header(&info);
+        let file = [head.clone(), media::mp4::fragment(1, 0, &samples)].concat();
+        let segment = Segment {
+            camera: "cam".into(),
+            start_ms: T0,
+            duration_ms: 10_000,
+            media_duration: 900_000,
+            bytes: file.len() as i64,
+            init_len: head.len() as i64,
+            key: true,
+            done: true,
+            ..Segment::default()
+        };
+        let config = f.dir.path();
+        std::fs::write(segment.path(&config.join("rec")), &file).unwrap();
+        let mut index = Index::open(&config.join("recorder.db")).unwrap();
+        index.save([&segment]).unwrap();
+
+        let base = "/api/cameras/cam/clip.mp4";
+        let uri = format!("{base}?from={}&to={}", T0 + 2000, T0 + 3500);
+        let answer = f.get(&uri).await;
+        assert_eq!(answer.status, StatusCode::OK);
+        assert_eq!(answer.headers["content-type"], "video/mp4");
+        assert_eq!(answer.headers["content-disposition"], "attachment");
+        for letter in ['a', 'b', 'c', 'd'] {
+            let count = answer.body.matches(letter).count();
+            assert!((200_000..200_100).contains(&count), "{letter}: {count}");
+        }
+        assert!(answer.body.ends_with("ddd"), "nothing after the end");
+        let empty = f.get(&format!("{base}?from=5&to=6")).await;
+        assert_eq!(empty.status, StatusCode::NOT_FOUND);
+        let long = f.get(&format!("{base}?from=0&to=3600001")).await;
+        assert_eq!(long.status, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
     async fn nonsense_is_refused() {
         let f = Fixture::new("");
         for (uri, status) in [
@@ -612,6 +668,7 @@ mod tests {
             "/api/cameras/cam/live".to_owned(),
             format!("/api/cameras/cam/segments/{T0}.mp4"),
             "/api/cameras/cam/playlist.m3u8?from=0&to=1".to_owned(),
+            "/api/cameras/cam/clip.mp4?from=0&to=1".to_owned(),
             "/api/nope".to_owned(),
         ] {
             assert_eq!(
