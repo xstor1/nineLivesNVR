@@ -37,12 +37,36 @@ in `/usr/share/doc/nvr` of the image.
 | [retina](https://github.com/scottlamb/retina) | MIT or Apache-2.0 | receiving RTSP |
 | tokio, tokio-tungstenite, futures | MIT (or Apache-2.0) | networking |
 | axum, tower, tower-http | MIT | web server |
+| [ort](https://github.com/pykeio/ort) 2.0.0-rc.15 | MIT or Apache-2.0 | interface to ONNX Runtime |
+| libloading | ISC | loading the libraries of the graphics card |
+| [jpeg-encoder](https://github.com/vstroebel/jpeg-encoder) | (MIT or Apache-2.0) and IJG | thumbnails |
 | rusqlite with bundled SQLite | MIT; SQLite is in the public domain | index |
-| argon2, getrandom | MIT or Apache-2.0 | passwords and sessions |
+| argon2, getrandom, base64 | MIT or Apache-2.0 | passwords and sessions |
 | serde, serde_json, toml, clap, jiff, url, anyhow, tracing | MIT or Apache-2.0 | configuration, time, errors, logging |
 
 The full list with exact versions is in `Cargo.lock`; `deny.toml` enforces the licences in CI.
 
+This software is based in part on the work of the Independent JPEG Group.
+
+## Graphics card
+
+| Component | Licence | Use |
+|---|---|---|
+| [nv-codec-headers](https://github.com/FFmpeg/nv-codec-headers) | MIT | source of the declarations in `crates/gpu/src/sys.rs` |
+| [ONNX Runtime](https://github.com/microsoft/onnxruntime) 1.26 | MIT | running the model; only in the image `nvr-analyze` |
+| NVIDIA cuDNN, cuBLAS, cuFFT, cuRAND, CUDA runtime | [NVIDIA licences](https://docs.nvidia.com/cuda/eula/index.html), not open source | needed by ONNX Runtime; downloaded from PyPI when the image is built, not part of this repository |
+
+The licence texts are in `/usr/share/doc/nvr/licences` of the image. Who passes a built `nvr-analyze` image on to
+others has to follow the terms of NVIDIA for redistribution.
+
 ## Models
 
-None yet. See [ADR 0003](docs/adr/0003-detection-model.md).
+| Model | Licence | Data it was trained on |
+|---|---|---|
+| [D-FINE-S](https://huggingface.co/ustc-community/dfine-small-coco), COCO only ([D-FINE](https://github.com/Peterande/D-FINE)) | Apache-2.0 | COCO 2017 |
+
+The weights are downloaded and converted when the image is built (`models/export.py`); the repository contains none.
+Python, PyTorch, Transformers and ONNX are used only for that. See [ADR 0003](docs/adr/0003-detection-model.md).
+
+[COCO](https://cocodataset.org) val2017 is used to measure the accuracy (annotations CC BY 4.0; the pictures belong
+to their authors on Flickr). It is downloaded separately and not part of the repository.

@@ -3,13 +3,15 @@
 A local-first network video recorder with on-device object detection, written in Rust.
 `nvr` is a working title.
 
-Status: milestone M1, recording. It records, plays back and shows live video. Detection comes with M2.
-It has not been used with real cameras yet. See [docs/STATUS.md](docs/STATUS.md).
+Status: milestone M2. It records, plays back, shows live video and finds people, vehicles, dogs and cats.
+It has not been used with real cameras yet, and tests longer than minutes are still to be done. See [docs/STATUS.md](docs/STATUS.md).
 
-- **Recording comes first.** `nvr record` is a process of its own. Nothing the web or, later, the detection
+- **Recording comes first.** `nvr record` is a process of its own. Nothing the web or the detection
   does can interrupt it. Video is stored as the camera sends it, H.264 or H.265, without audio.
 - **Power cuts cost seconds.** Files are written in one-second fragments that stay playable. The index is
   rebuilt from the files if it is lost.
+- **Detection stays on the graphics card.** Pictures are decoded, scaled and analysed there, in batches over all
+  cameras. Sixteen cameras need about 0.7 GB of its memory and less than half of one CPU thread.
 - **Everything is local.** No cloud, no account, no external scripts or fonts.
 
 ## Try it
@@ -27,6 +29,28 @@ docker compose up -d
 The web is at <http://localhost:8080>. It listens on this computer only. To open it to others, add a user:
 [nvr.example.toml](nvr.example.toml) shows how.
 
+### Detection
+
+You need an NVIDIA card, driver 550 or newer and the
+[NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html).
+So far it has been run on an RTX 2060 Super only.
+
+```bash
+echo COMPOSE_PROFILES=analyze >> .env
+docker compose build                                   # downloads about 2 GB
+docker compose up -d
+```
+
+Cameras with a second stream (`sub`) are analysed. Objects, scores, zones and masks are set in `nvr.toml`,
+[nvr.example.toml](nvr.example.toml) shows them all. Events are at <http://localhost:8080/#events>.
+
+### Metrics
+
+`http://localhost:8080/metrics` has measurements for Prometheus. If a user is set, it asks for the name and
+password (`basic_auth` in the configuration of Prometheus).
+
+### Cameras
+
 TCP is the default and the recommended way to receive cameras. With UDP a busy network or computer can lose
 single frames; `nvr` then marks the segment and continues.
 
@@ -35,9 +59,12 @@ single frames; `nvr` then marks the segment and continues.
 | Path | |
 |---|---|
 | `crates/config`, `crates/index` | configuration, database of segments |
-| `crates/record` | receiving, writing, retention, recovery |
+| `crates/receive`, `crates/record` | receiving; writing, retention, recovery |
+| `crates/gpu` | decoding, scaling and the model on the graphics card; the only place with `unsafe` |
+| `crates/analyze`, `crates/events` | motion, detection, following objects; database of events |
 | `crates/api`, `web` | HTTP interface, pages |
 | `crates/testkit`, `testbed` | [simulated cameras, faults and measurements](testbed/README.md) |
+| `models` | export of the detection model and measuring of its accuracy |
 | `docs/adr` | decisions and their reasons |
 
 ```bash
