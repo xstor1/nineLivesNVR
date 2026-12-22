@@ -1,0 +1,234 @@
+//! Users, sessions and the rules for who may talk to the server.
+
+use std::collections::HashMap;
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use anyhow::{Result, anyhow};
+use argon2::Argon2;
+use argon2::password_hash::phc::PasswordHash;
+use argon2::password_hash::{PasswordHasher, PasswordVerifier};
+use axum::http::{HeaderMap, header};
+use config::User;
+
+const LIFETIME: Duration = Duration::from_secs(30 * 86_400);
+const MAX_SESSIONS: usize = 1000;
+const COOKIE: &str = "session";
+
+pub fn hash_password(password: &str) -> Result<String> {
+    let hash = Argon2::default().hash_password(password.as_bytes());
+    Ok(hash
+        .map_err(|e| anyhow!("cannot hash the password: {e}"))?
+        .to_string())
+}
+
+fn matches(password: &str, hash: &str) -> bool {
+    PasswordHash::new(hash).is_ok_and(|h| {
+        Argon2::default()
+            .verify_password(password.as_bytes(), &h)
+            .is_ok()
+    })
+}
+
+struct Session {
+    user: String,
+    expires: Instant,
+}
+
+pub struct Logins {
+    users: Vec<User>,
+    /// Checked for unknown users, so that the time does not reveal them.
+    decoy: String,
+    secure: bool,
+    sessions: Mutex<HashMap<String, Session>>,
+}
+
+impl Logins {
+    pub fn new(users: Vec<User>, https: bool) -> Result<Self> {
+        Ok(Self {
+            decoy: hash_password("nobody")?,
+            users,
+            secure: https,
+            sessions: Mutex::default(),
+        })
+    }
+
+    pub fn required(&self) -> bool {
+        !self.users.is_empty()
+    }
+
+    /// Takes a noticeable part of a second on purpose.
+    pub fn check(&self, name: &str, password: &str) -> bool {
+        match self.users.iter().find(|u| u.name == name) {
+            Some(u) => matches(password, u.password_hash.reveal()),
+            None => {
+                matches(password, &self.decoy);
+                false
+            }
+        }
+    }
+
+    /// Creates a session and returns the cookie to set.
+    pub fn open(&self, user: &str) -> Result<String> {
+        let mut bytes = [0u8; 32];
+        getrandom::fill(&mut bytes).map_err(|e| anyhow!("no random numbers: {e}"))?;
+        let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        let now = Instant::now();
+        let mut sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
+        sessions.retain(|_, s| s.expires > now);
+        if sessions.len() >= MAX_SESSIONS {
+            let oldest = sessions.iter().min_by_key(|(_, s)| s.expires);
+            if let Some(token) = oldest.map(|(t, _)| t.clone()) {
+                sessions.remove(&token);
+            }
+        }
+        let session = Session {
+            user: user.into(),
+            expires: now + LIFETIME,
+        };
+        sessions.insert(token.clone(), session);
+        Ok(self.cookie(&token, LIFETIME.as_secs()))
+    }
+
+    fn cookie(&self, token: &str, seconds: u64) -> String {
+        let secure = if self.secure { "; Secure" } else { "" };
+        format!("{COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={seconds}{secure}")
+    }
+
+    pub fn user(&self, headers: &HeaderMap) -> Option<String> {
+        let sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
+        let session = sessions.get(token(headers)?)?;
+        (session.expires > Instant::now()).then(|| session.user.clone())
+    }
+
+    /// Ends the session and returns a cookie that clears it in the browser.
+    pub fn close(&self, headers: &HeaderMap) -> String {
+        if let Some(token) = token(headers) {
+            let mut sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
+            sessions.remove(token);
+        }
+        self.cookie("", 0)
+    }
+}
+
+fn token(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .find_map(|c| c.trim().strip_prefix(COOKIE)?.strip_prefix('='))
+}
+
+/// `host[:port]` without the port.
+fn hostname(host: &str) -> &str {
+    if host.starts_with('[') {
+        return host.split_inclusive(']').next().unwrap_or(host);
+    }
+    host.split(':').next().unwrap_or(host)
+}
+
+/// Decides about a request before anything else looks at it.
+///
+/// Browsers send requests on behalf of any page they show. A foreign page must
+/// neither use the login of the viewer (`Origin`) nor reach a server without
+/// logins through a name that points to localhost (`Host`).
+pub fn acceptable(headers: &HeaderMap, login_required: bool) -> bool {
+    let text = |name| headers.get(name).and_then(|v| v.to_str().ok());
+    let Some(host) = text(header::HOST) else {
+        return false;
+    };
+    if !login_required && !matches!(hostname(host), "localhost" | "127.0.0.1" | "[::1]") {
+        return false;
+    }
+    match headers.get(header::ORIGIN) {
+        None => true,
+        Some(_) => text(header::ORIGIN)
+            .and_then(|o| o.split_once("://"))
+            .is_some_and(|(_, origin)| origin == host),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use config::Secret;
+
+    fn headers(list: &[(&str, &str)]) -> HeaderMap {
+        let mut map = HeaderMap::new();
+        for (name, value) in list {
+            let name: header::HeaderName = name.parse().unwrap();
+            map.append(name, value.parse().unwrap());
+        }
+        map
+    }
+
+    fn logins() -> Logins {
+        let user = User {
+            name: "eva".into(),
+            password_hash: Secret::new(hash_password("správné heslo").unwrap()),
+        };
+        Logins::new(vec![user], true).unwrap()
+    }
+
+    #[test]
+    fn only_the_right_password_opens() {
+        let l = logins();
+        assert!(l.check("eva", "správné heslo"));
+        assert!(!l.check("eva", "nobody"));
+        assert!(!l.check("adam", "nobody"));
+        assert!(!l.check("", ""));
+    }
+
+    #[test]
+    fn sessions_live_until_logout() {
+        let l = logins();
+        let cookie = l.open("eva").unwrap();
+        assert!(cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict"));
+        assert!(cookie.ends_with("Secure"));
+        let sent = format!("theme=dark; {}", cookie.split(';').next().unwrap());
+        let h = headers(&[("cookie", &sent)]);
+        assert_eq!(l.user(&h).as_deref(), Some("eva"));
+        l.close(&h);
+        assert_eq!(l.user(&h), None);
+        assert_eq!(l.user(&headers(&[("cookie", "session=")])), None);
+        assert_eq!(l.user(&headers(&[])), None);
+    }
+
+    #[test]
+    fn number_of_sessions_is_limited() {
+        let l = logins();
+        for _ in 0..MAX_SESSIONS + 5 {
+            l.open("eva").unwrap();
+        }
+        assert_eq!(l.sessions.lock().unwrap().len(), MAX_SESSIONS);
+    }
+
+    #[test]
+    fn without_logins_only_local_names_work() {
+        for (host, ok) in [
+            ("localhost:8080", true),
+            ("127.0.0.1:8080", true),
+            ("[::1]:8080", true),
+            ("evil.example", false),
+            ("localhost.evil.example", false),
+            ("192.168.1.5:8080", false),
+        ] {
+            assert_eq!(acceptable(&headers(&[("host", host)]), false), ok, "{host}");
+            assert!(acceptable(&headers(&[("host", host)]), true));
+        }
+        assert!(!acceptable(&headers(&[]), true));
+    }
+
+    #[test]
+    fn foreign_pages_are_refused() {
+        let check = |origin| {
+            let h = headers(&[("host", "nvr.local:8080"), ("origin", origin)]);
+            acceptable(&h, true)
+        };
+        assert!(check("http://nvr.local:8080"));
+        assert!(!check("http://evil.example"));
+        assert!(!check("http://nvr.local:9999"));
+        assert!(!check("null"));
+    }
+}

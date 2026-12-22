@@ -12,6 +12,7 @@ workspace = true
 
 [dependencies]
 anyhow = "1"
+api = { path = "../api" }
 clap = { version = "4", features = ["derive", "env"] }
 config = { path = "../config" }
 record = { path = "../record" }
