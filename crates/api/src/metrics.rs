@@ -171,6 +171,40 @@ fn analysis(p: &mut Page, now: i64, a: &AnalyzerStatus, cameras: &BTreeMap<Strin
     ] {
         p.single(name, COUNTER, help, value);
     }
+    let s = &a.search;
+    p.single(
+        "search_ready",
+        GAUGE,
+        "Whether questions are answered.",
+        u8::from(up && s.ready && s.error.is_none()),
+    );
+    p.single(
+        "search_waiting_pictures",
+        GAUGE,
+        "Pictures that cannot be searched yet.",
+        s.waiting,
+    );
+    let name = "search_pictures_total";
+    p.head(name, COUNTER, "Pictures prepared for searching.");
+    for (result, value) in [
+        ("understood", s.understood),
+        ("unreadable", s.unreadable),
+        ("dropped", s.dropped),
+    ] {
+        p.line(name, &[("result", result)], value);
+    }
+    p.single(
+        "search_busy_seconds_total",
+        COUNTER,
+        "Time spent on pictures for searching.",
+        s.seconds,
+    );
+    p.single(
+        "search_questions_total",
+        COUNTER,
+        "Questions asked.",
+        s.questions,
+    );
     p.histogram(
         "inference_seconds",
         "Time of one run of the model.",

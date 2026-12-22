@@ -5,10 +5,11 @@ use axum::extract::{Path, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::IntoResponse;
 use config::Object;
-use events::{Events, Filter};
-use serde::Deserialize;
-use serde_json::json;
+use events::{Event, Events, Filter};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
+use crate::question::{self, ask};
 use crate::{Failure, NOT_FOUND, Shared};
 
 const PAGE: u32 = 60;
@@ -30,6 +31,9 @@ pub struct Wanted {
     /// `next` of the previous page.
     before: Option<String>,
     limit: Option<u32>,
+    /// What should be in the picture, in English. The most similar events come
+    /// first and there are no further pages.
+    text: Option<String>,
 }
 
 fn names(list: Option<&str>) -> Result<Vec<&str>, Failure> {
@@ -77,8 +81,12 @@ impl Wanted {
 pub async fn list(
     State(app): State<Shared>,
     Query(wanted): Query<Wanted>,
-) -> Result<impl IntoResponse, Failure> {
+) -> Result<Json<Value>, Failure> {
     let mut filter = wanted.filter()?;
+    let text = wanted.text.as_deref().map(str::trim).unwrap_or_default();
+    if !text.is_empty() {
+        return search(&app, filter, text).await;
+    }
     let page = filter.limit as usize;
     // One more tells whether there is another page.
     filter.limit += 1;
@@ -90,6 +98,28 @@ pub async fn list(
         .filter(|_| more)
         .map(|e| format!("{}-{}", e.start_ms, e.id));
     Ok(Json(json!({ "events": events, "next": next })))
+}
+
+async fn search(app: &Shared, filter: Filter, text: &str) -> Result<Json<Value>, Failure> {
+    if filter.before.is_some() || text.chars().count() > question::LONGEST {
+        return Err(BAD);
+    }
+    let vector = ask(&app.config.storage.questions_socket(), text).await?;
+    let run = move |db: &Events| db.find(&filter, &vector);
+    let found = app.search.query(run).await?;
+    let events: Vec<_> = found
+        .into_iter()
+        .map(|(event, likeness)| Likely { event, likeness })
+        .collect();
+    Ok(Json(json!({ "events": events, "next": null })))
+}
+
+#[derive(Serialize)]
+struct Likely {
+    #[serde(flatten)]
+    event: Event,
+    /// Only good for comparing answers to the same question.
+    likeness: f32,
 }
 
 pub async fn one(

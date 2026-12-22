@@ -21,7 +21,7 @@
   import Header from "./Header.svelte";
   import Icon from "./Icon.svelte";
   import { time } from "./now.svelte.ts";
-  import { clock, startOfDay } from "./time.ts";
+  import { clock, moment } from "./time.ts";
 
   let { overview, choice, onlogout }: { overview: Overview; choice: Choice; onlogout?: () => void } = $props();
 
@@ -36,7 +36,9 @@
   let failed = $state(false);
   let busy = $state(false);
 
-  const days = $derived(byDay(events, now));
+  const groups = $derived(
+    choice.text !== undefined ? [{ start: 0, title: "Best matches", events }] : byDay(events, now),
+  );
   const cameras = $derived(new Map(overview.cameras.map((c) => [c.name, c])));
   const zones = $derived([
     ...new Set(
@@ -45,12 +47,17 @@
   ]);
   const trouble = $derived(detectionTrouble(overview, now));
   const filtered = $derived(query !== "");
+  /** The most similar first instead of the newest. */
+  const searching = $derived(choice.text !== undefined);
   const today = $derived(dateText(now));
 
   $effect(() => {
     const wanted = query;
+    const once = searching;
     let active = true;
     const load = async () => {
+      // An answer that changes while somebody looks through it only confuses.
+      if (once && loaded === wanted) return;
       const page = await getEvents(wanted).catch(() => undefined);
       if (!active) return;
       failed = !page;
@@ -58,7 +65,7 @@
       const oldest = page.events.at(-1);
       const known = events[0];
       // After a long sleep of the computer there may be a hole, so start again.
-      const joined = loaded === wanted && known && oldest && oldest.start_ms <= known.start_ms;
+      const joined = !once && loaded === wanted && known && oldest && oldest.start_ms <= known.start_ms;
       if (joined) {
         ({ shown: events, waiting } = update(events, page.events));
       } else {
@@ -108,6 +115,12 @@
     choose({ objects: on ? choice.objects.filter((o) => o !== name) : [...choice.objects, name] });
   }
 
+  function search(e: SubmitEvent) {
+    e.preventDefault();
+    const field = new FormData(e.currentTarget as HTMLFormElement).get("text");
+    choose({ text: String(field ?? "").trim() || undefined });
+  }
+
   const zoneExists = (camera: string | undefined) =>
     overview.cameras.some((c) => (!camera || c.name === camera) && c.detect?.zones.includes(choice.zone ?? ""));
 </script>
@@ -126,7 +139,7 @@
   </span>
   <span class="text">
     <b>{OBJECTS[e.object][0]}</b>
-    <span class="time digits">{clock(e.start_ms)}</span>
+    <span class="time digits">{searching ? moment(e.start_ms, now) : clock(e.start_ms)}</span>
     <span class="small mute place">{cameras.get(e.camera)?.title ?? e.camera}{e.zones.length ? `, ${e.zones.join(", ")}` : ""}</span>
     <span class="small mute">{isGoingOn(e, now) ? "Still there" : length(e.last_ms - e.start_ms)}</span>
   </span>
@@ -136,10 +149,32 @@
   {#snippet lead()}
     <a class="button icon" href="#home" aria-label="Back to all cameras" title="Back to all cameras"><Icon name="back" /></a>
   {/snippet}
-  {#snippet detail()}Everything the cameras noticed, the newest first{/snippet}
+  {#snippet detail()}{searching
+      ? "What fits the description, the best match first"
+      : "Everything the cameras noticed, the newest first"}{/snippet}
 </Header>
 
 {#if trouble}<p class="card trouble">{trouble}</p>{/if}
+
+{#if overview.analyzer?.search || searching}
+  <form class="search" role="search" onsubmit={search}>
+    <Icon name="search" size={18} />
+    <input
+      type="search"
+      name="text"
+      maxlength="300"
+      aria-label="Describe what to look for"
+      placeholder="Describe it, such as “man with a red backpack”"
+      autocomplete="off"
+      enterkeyhint="search"
+      value={choice.text ?? ""}
+      oninput={(e) => {
+        if (!e.currentTarget.value && searching) choose({ text: undefined });
+      }}
+    />
+    <button class="button main" type="submit">Search</button>
+  </form>
+{/if}
 
 <div class="filters">
   <div class="objects" role="group" aria-label="What to show">
@@ -189,10 +224,12 @@
 </div>
 
 {#if loaded !== query && !failed}
-  <p class="mute empty">Loading…</p>
+  <p class="mute empty">{searching ? "Searching…" : "Loading…"}</p>
 {:else if failed && !events.length}
   <p class="mute empty">
-    {overview.analyzer?.seen_ms ? "The list cannot be read right now. Trying again." : "Detection has not been started yet."}
+    {searching
+      ? "Searching does not work right now. Trying again."
+      : overview.analyzer?.seen_ms ? "The list cannot be read right now. Trying again." : "Detection has not been started yet."}
   </p>
 {:else if !events.length}
   <div class="empty">
@@ -208,7 +245,7 @@
       Show {waiting.length} new
     </button>
   {/if}
-  {#each days as day (day.start)}
+  {#each groups as day (day.start)}
     <section>
       <h2>{day.title}</h2>
       <div class="grid">
@@ -232,6 +269,32 @@
 <style>
   .trouble {
     padding: 12px 16px;
+  }
+  .search {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 4px 4px 4px 14px;
+    border: 1px solid var(--line);
+    border-radius: 16px;
+    background: var(--card);
+    color: var(--mute);
+  }
+  .search:focus-within {
+    border-color: var(--ink);
+  }
+  .search input {
+    flex: 1;
+    min-width: 0;
+    border: 0;
+    outline: 0;
+    background: none;
+    color: var(--ink);
+    font: inherit;
+  }
+  .search input::placeholder {
+    color: var(--mute);
+    opacity: 1;
   }
   .filters,
   .objects,
@@ -323,8 +386,14 @@
       padding: 2px 16px;
       overflow-x: auto;
     }
+    .objects > * {
+      flex: none;
+    }
+    .rest {
+      width: 100%;
+    }
     .rest > * {
-      flex: 1;
+      flex: 1 0 140px;
       min-width: 0;
     }
     .grid {

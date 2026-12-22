@@ -30,16 +30,16 @@ const event = (id: number, start_ms: number, more: Partial<Found> = {}): Found =
 });
 
 test("a choice survives the address", () => {
-  const choice = { objects: ["person" as const, "dog" as const], camera: "gate", zone: "back yard", day: at(5, 0) };
+  const choice = { objects: ["person" as const, "dog" as const], camera: "gate", zone: "back yard", day: at(5, 0), text: "café & dog" };
   const address = choiceAddress(choice);
-  assert.equal(address, "?object=person,dog&camera=gate&zone=back+yard&day=2026-12-05");
+  assert.equal(address, "?text=caf%C3%A9+%26+dog&object=person,dog&camera=gate&zone=back+yard&day=2026-12-05");
   assert.deepEqual(parseChoice(address.slice(1)), choice);
   assert.equal(choiceAddress({ objects: [] }), "");
 });
 
 test("nonsense in the address is ignored", () => {
-  const nothing = { objects: [], camera: undefined, zone: undefined, day: undefined };
-  assert.deepEqual(parseChoice("object=ghost,toString&day=soon&camera="), nothing);
+  const nothing = { objects: [], camera: undefined, zone: undefined, day: undefined, text: undefined };
+  assert.deepEqual(parseChoice("object=ghost,toString&day=soon&camera=&text=+"), nothing);
 });
 
 test("a day goes to the server as local midnights", () => {
@@ -91,7 +91,7 @@ test("trouble with the detection is told, unless it was never set up", () => {
   const camera = { title: "Gate", state: "recording", detect: { state: "running", error: null, zones: [] } };
   const overview = (analyzer: Overview["analyzer"], error: string | null = null) =>
     ({ analyzer, cameras: [{ ...camera, detect: { ...camera.detect, error } } as unknown as Camera] }) as unknown as Overview;
-  const fine = { running: true, seen_ms: at(22, 8), error: null };
+  const fine = { running: true, seen_ms: at(22, 8), error: null, search: true };
   assert.equal(detectionTrouble(overview(null), at(22, 9)), "");
   assert.equal(detectionTrouble(overview({ ...fine, running: false, seen_ms: 0 }), at(22, 9)), "");
   assert.equal(detectionTrouble(overview(fine), at(22, 9)), "");

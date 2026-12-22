@@ -41,7 +41,7 @@ export interface Overview {
   now_ms: number;
   recorder: { running: boolean; seen_ms: number; free_bytes: number; error: string | null };
   /** Missing if detection is switched off. */
-  analyzer: { running: boolean; seen_ms: number; error: string | null } | null;
+  analyzer: { running: boolean; seen_ms: number; error: string | null; /** Questions are answered. */ search: boolean } | null;
   cameras: Camera[];
 }
 

@@ -22,6 +22,8 @@ export interface Choice {
   zone?: string;
   /** Any time of the day to show. */
   day?: number;
+  /** What should be in the picture. */
+  text?: string;
 }
 
 const isObject = (name: string): name is ObjectName => Object.hasOwn(OBJECTS, name);
@@ -36,6 +38,7 @@ export function parseChoice(address: string): Choice {
     camera: values.get("camera") || undefined,
     zone: values.get("zone") || undefined,
     day: date && Number.isFinite(date) ? date : undefined,
+    text: values.get("text")?.trim() || undefined,
   };
 }
 
@@ -46,8 +49,9 @@ export function dateText(ms: number): string {
   return `${String(d.getFullYear()).padStart(4, "0")}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
 }
 
-export function choiceAddress({ objects, camera, zone, day }: Choice): string {
+export function choiceAddress({ objects, camera, zone, day, text: question }: Choice): string {
   const values = new URLSearchParams();
+  if (question) values.set("text", question);
   if (objects.length) values.set("object", objects.join(","));
   if (camera) values.set("camera", camera);
   if (zone) values.set("zone", zone);

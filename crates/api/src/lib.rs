@@ -9,6 +9,7 @@ mod live;
 mod login;
 mod metrics;
 mod playlist;
+mod question;
 
 use std::path::{Path as FilePath, PathBuf};
 use std::sync::Arc;
@@ -54,6 +55,8 @@ struct App {
     live: Arc<Semaphore>,
     index: Arc<Database<Index>>,
     events: Arc<Database<Events>>,
+    /// The same again: searching takes longer and nothing else should wait.
+    search: Arc<Database<Events>>,
 }
 
 type Shared = Arc<App>;
@@ -225,6 +228,7 @@ async fn cameras(State(app): State<Shared>) -> Result<impl IntoResponse, Failure
             "running": now_ms() - analyzer.heartbeat_ms < HEARTBEAT_MS,
             "seen_ms": analyzer.heartbeat_ms,
             "error": analyzer.error,
+            "search": analyzer.search.ready,
         })
     });
     let cameras: Vec<_> = app
@@ -359,6 +363,7 @@ fn router(config: Config, web: &FilePath) -> Result<Router> {
         live: Arc::new(Semaphore::new(MAX_LIVE)),
         index: Database::new(config.storage.recorder_db(), Index::open_read_only),
         events: Database::new(config.storage.events_db(), Events::open_read_only),
+        search: Database::new(config.storage.events_db(), Events::open_read_only),
         config,
     });
     let pages = ServeDir::new(web);
@@ -702,6 +707,76 @@ mod tests {
         }
     }
 
+    /// Plays the analysis: a question about a dog looks like the second event.
+    fn answer_questions(f: &Fixture) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let socket = f.dir.path().join("questions.sock");
+        let listener = tokio::net::UnixListener::bind(socket).unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut question = String::new();
+                stream.read_to_string(&mut question).await.unwrap();
+                let answer: &[u8] = match question.as_str() {
+                    "brown dog" => br#"{"vector":[0.0,1.0]}"#,
+                    "nonsense" => b"{",
+                    _ => br#"{"error":"broken"}"#,
+                };
+                stream.write_all(answer).await.unwrap();
+            }
+        });
+    }
+
+    #[tokio::test]
+    async fn events_can_be_found_by_a_description() {
+        let f = Fixture::new("");
+        add_events(&f);
+        let mut db = Events::open(&f.dir.path().join("events.db")).unwrap();
+        let pictures: Vec<_> = (1..=3)
+            .map(|id| events::Change::Picture(id, false, vec![id as u8]))
+            .collect();
+        db.apply(&pictures).unwrap();
+        let waiting = db.pictures(9).unwrap();
+        let learned: Vec<_> = waiting
+            .into_iter()
+            .map(|p| {
+                let vector = [vec![1.0, 0.0], vec![0.1, 0.9], vec![0.8, 0.5]];
+                let vector = vector[p.event as usize - 1].clone();
+                (p, Some(vector))
+            })
+            .collect();
+        db.understood(&learned).unwrap();
+        let dog = "/api/events?text=brown+dog";
+        // Without the analysis the rest goes on working.
+        let a = f.get(dog).await;
+        assert_eq!(a.status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(f.get("/api/events?text=+").await.status, StatusCode::OK);
+        answer_questions(&f);
+        let ids = async |uri: &str| {
+            let a = f.get(uri).await;
+            assert_eq!(a.status, StatusCode::OK, "{uri}: {}", a.body);
+            let value: serde_json::Value = serde_json::from_str(&a.body).unwrap();
+            assert!(value["next"].is_null());
+            let list = value["events"].as_array().unwrap().iter();
+            list.map(|e| (e["id"].as_i64().unwrap(), e["likeness"].as_f64().unwrap()))
+                .collect::<Vec<_>>()
+        };
+        let found = ids(dog).await;
+        assert_eq!([found[0].0, found[1].0, found[2].0], [2, 3, 1]);
+        assert!(found[0].1 > 0.85 && found[2].1 < 0.05);
+        let found = ids(&format!("{dog}&object=person&limit=1")).await;
+        assert_eq!((found.len(), found[0].0), (1, 3));
+        for text in ["nonsense", "other"] {
+            let a = f.get(&format!("/api/events?text={text}")).await;
+            assert_eq!(a.status, StatusCode::SERVICE_UNAVAILABLE);
+            assert!(!a.body.contains("broken"));
+        }
+        let long = "x".repeat(301);
+        for query in [format!("text={long}"), "text=dog&before=1-1".into()] {
+            let a = f.get(&format!("/api/events?{query}")).await;
+            assert_eq!(a.status, StatusCode::BAD_REQUEST);
+        }
+    }
+
     #[tokio::test]
     async fn one_event_has_its_way_and_picture() {
         let f = Fixture::new("");
@@ -736,6 +811,7 @@ mod tests {
             inferences: 12,
             ..Default::default()
         };
+        analyzer.search.waiting = 7;
         analyzer.stored.add(0.12);
         analyzer.stored.add(9.0);
         let mut db = Events::open(&f.dir.path().join("events.db")).unwrap();
@@ -746,6 +822,7 @@ mod tests {
             "nvr_recorder_up 0",
             "nvr_analyzer_up 1",
             "nvr_inferences_total 12",
+            "nvr_search_waiting_pictures 7",
             "nvr_camera_frames_total{camera=\"cam\"} 0",
             "nvr_detect_running{camera=\"cam\"} 1",
             "nvr_detect_frames_total{camera=\"cam\",stage=\"received\"} 70",
@@ -766,7 +843,12 @@ mod tests {
     #[tokio::test]
     async fn metrics_and_events_need_a_login_too() {
         let f = Fixture::new(&with_user());
-        for path in ["/api/events", "/api/events/1/thumbnail.jpg", "/metrics"] {
+        for path in [
+            "/api/events",
+            "/api/events?text=dog",
+            "/api/events/1/thumbnail.jpg",
+            "/metrics",
+        ] {
             let a = f.get(path).await;
             assert_eq!(a.status, StatusCode::UNAUTHORIZED, "{path}");
             assert!(!a.body.contains("nvr_"));
