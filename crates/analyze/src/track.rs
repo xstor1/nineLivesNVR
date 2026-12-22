@@ -1,0 +1,753 @@
+//! Follows objects from picture to picture and turns them into events.
+//!
+//! Association works like ByteTrack: certain detections are paired first, then
+//! uncertain ones may continue an object that is already known, but never start
+//! a new one. Because pictures are only a few per second, boxes are enlarged
+//! before they are compared, so that a fast object still overlaps itself.
+
+use std::collections::VecDeque;
+
+use config::{CameraDetect, Object};
+use events::{Area, Change, Event, Point};
+
+use crate::assign::assign;
+use crate::detect::{Detection, overlap};
+
+/// Detections above this can start following an object.
+const CERTAIN: f32 = 0.5;
+/// Enlargement of boxes on each side, relative to their size.
+const REACH: f32 = 0.5;
+/// Smallest overlap of enlarged boxes that still means the same object.
+const SAME: f32 = 0.15;
+/// Uncertain detections have to fit better.
+const SAME_UNCERTAIN: f32 = 0.5;
+/// Pictures with the object before an event may begin.
+const CONFIRMED: u32 = 3;
+/// A moving object that is not seen for this long is gone.
+const GONE_MS: i64 = 3_000;
+/// One that stands still may be hidden or missed by the model for longer.
+const GONE_STILL_MS: i64 = 60_000;
+/// Without a noticeable move for this long an object stands still.
+const STILL_MS: i64 = 10_000;
+/// An event ends when its object stands still for this long. If it moves
+/// again, that is a new event.
+const END_STILL_MS: i64 = 60_000;
+/// People and animals make an event even without moving if they stay this long.
+const NOTICED_MS: i64 = 3_000;
+/// Points of the way are at most this far apart in time, unless nothing is seen.
+const POINT_MS: i64 = 1_000;
+/// ... or in space, relative to the picture.
+const POINT_MOVE: f32 = 0.02;
+/// Places remembered from before the event begins.
+const HISTORY: usize = 64;
+/// A new thumbnail has to be this much better than the last one.
+const BETTER: f32 = 1.15;
+/// How often a running event is saved without another reason.
+const SAVE_MS: i64 = 5_000;
+
+/// When a picture was taken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Taken {
+    pub wall_ms: i64,
+    /// By a clock that nobody sets.
+    pub mono_ms: i64,
+}
+
+/// What has to be stored after one picture.
+#[derive(Debug, Default)]
+pub struct Update {
+    pub changes: Vec<Change>,
+    /// Events for which this picture is the best so far, with the place to show.
+    pub thumbnails: Vec<(i64, Area)>,
+    pub started: u32,
+}
+
+/// Similar classes are often confused, but a dog never turns into a car.
+fn kind(object: Object) -> u8 {
+    match object {
+        Object::Person => 0,
+        Object::Car | Object::Bicycle | Object::Motorcycle => 1,
+        Object::Dog | Object::Cat => 2,
+    }
+}
+
+fn centre(a: &Area) -> (f32, f32) {
+    (a.x + a.w / 2.0, a.y + a.h / 2.0)
+}
+
+fn enlarged(a: &Area) -> Area {
+    Area {
+        x: a.x - a.w * REACH,
+        y: a.y - a.h * REACH,
+        w: a.w * (1.0 + 2.0 * REACH),
+        h: a.h * (1.0 + 2.0 * REACH),
+    }
+}
+
+/// Whether something at `a` moved to `b`, more than boxes tremble.
+fn moved(a: &Area, b: &Area) -> bool {
+    let ((x0, y0), (x1, y1)) = (centre(a), centre(b));
+    let far = |d: f32, size: f32| d.abs() > 0.35 * size;
+    far(x1 - x0, a.w.min(b.w)) || far(y1 - y0, a.h.min(b.h)) || overlap(a, b) < 0.4
+}
+
+/// Position and speed, smoothed with constant weights (an alpha-beta filter,
+/// which is what a Kalman filter settles to at a steady rate).
+#[derive(Debug, Clone)]
+struct Motion {
+    /// Centre x and y, width, height.
+    state: [f32; 4],
+    per_s: [f32; 4],
+    at_ms: i64,
+}
+
+impl Motion {
+    const POSITION: f32 = 0.7;
+    const SPEED: f32 = 0.35;
+    /// Beyond this a prediction is only a guess.
+    const FURTHEST_S: f32 = 1.0;
+
+    fn new(area: &Area, at_ms: i64) -> Self {
+        let (x, y) = centre(area);
+        Self {
+            state: [x, y, area.w, area.h],
+            per_s: [0.0; 4],
+            at_ms,
+        }
+    }
+    fn at(&self, at_ms: i64) -> Area {
+        let s = ((at_ms - self.at_ms) as f32 / 1000.0).clamp(0.0, Self::FURTHEST_S);
+        let [x, y, _, _]: [f32; 4] = std::array::from_fn(|i| self.state[i] + self.per_s[i] * s);
+        // Sizes change slowly and must stay positive, so they are not predicted.
+        let [_, _, w, h] = self.state;
+        Area {
+            x: x - w / 2.0,
+            y: y - h / 2.0,
+            w,
+            h,
+        }
+    }
+    fn add(&mut self, area: &Area, at_ms: i64) {
+        let seconds = (at_ms - self.at_ms) as f32 / 1000.0;
+        let expected = self.at(at_ms);
+        let (ex, ey) = centre(&expected);
+        let (x, y) = centre(area);
+        let measured = [x, y, area.w, area.h];
+        let expected = [ex, ey, expected.w, expected.h];
+        for i in 0..4 {
+            let error = measured[i] - expected[i];
+            self.state[i] = expected[i] + Self::POSITION * error;
+            if i < 2 && seconds > 0.02 {
+                self.per_s[i] += Self::SPEED * error / seconds;
+            }
+        }
+        self.at_ms = at_ms;
+    }
+}
+
+struct Open {
+    event: Event,
+    last_point: Point,
+    saved_ms: i64,
+}
+
+struct Track {
+    motion: Motion,
+    /// Sum of scores for each class.
+    votes: [f32; Object::ALL.len()],
+    seen: u32,
+    first: Taken,
+    last: Taken,
+    /// Where the object was when it last moved noticeably, and when that was.
+    anchor: Area,
+    moved_ms: i64,
+    /// Moved since it was first seen or since its last event ended.
+    has_moved: bool,
+    /// An event was made for it before.
+    had_event: bool,
+    best: Point,
+    thumbnail_quality: f32,
+    zones: Vec<String>,
+    history: VecDeque<Point>,
+    open: Option<Open>,
+}
+
+impl Track {
+    fn new(d: &Detection, at: Taken) -> Self {
+        let point = Point {
+            time_ms: at.wall_ms,
+            area: d.area,
+            score: d.score,
+        };
+        Self {
+            motion: Motion::new(&d.area, at.mono_ms),
+            votes: [0.0; Object::ALL.len()],
+            seen: 0,
+            first: at,
+            last: at,
+            anchor: d.area,
+            moved_ms: at.mono_ms,
+            has_moved: false,
+            had_event: false,
+            best: point,
+            thumbnail_quality: 0.0,
+            zones: Vec::new(),
+            history: VecDeque::new(),
+            open: None,
+        }
+    }
+
+    fn object(&self) -> Object {
+        let best = Object::ALL
+            .into_iter()
+            .zip(self.votes)
+            .max_by(|a, b| a.1.total_cmp(&b.1));
+        best.map_or(Object::Person, |(o, _)| o)
+    }
+
+    fn still(&self, now_ms: i64) -> bool {
+        now_ms - self.moved_ms > STILL_MS
+    }
+
+    fn see(&mut self, d: &Detection, at: Taken, settings: &CameraDetect) {
+        self.motion.add(&d.area, at.mono_ms);
+        for (object, votes) in Object::ALL.into_iter().zip(&mut self.votes) {
+            if object == d.object {
+                *votes += d.score;
+            }
+        }
+        self.seen += 1;
+        self.last = at;
+        if moved(&self.anchor, &d.area) {
+            self.anchor = d.area;
+            self.moved_ms = at.mono_ms;
+            self.has_moved = true;
+        }
+        let point = Point {
+            time_ms: at.wall_ms,
+            area: d.area,
+            score: d.score,
+        };
+        if d.score > self.best.score {
+            self.best = point;
+        }
+        let (x, y) = foot(&d.area);
+        for zone in &settings.zones {
+            if zone.area.contains(x, y) && !self.zones.contains(&zone.name) {
+                self.zones.push(zone.name.clone());
+            }
+        }
+        if self.open.is_none() {
+            if self.history.len() == HISTORY {
+                self.history.pop_front();
+            }
+            self.history.push_back(point);
+        }
+    }
+
+    /// Whether an event should begin now.
+    fn notable(&self, settings: &CameraDetect) -> bool {
+        let object = self.object();
+        let certain = settings
+            .objects
+            .get(&object)
+            .is_some_and(|score| self.best.score >= *score);
+        let stayed = kind(object) != 1
+            && !self.had_event
+            && self.last.mono_ms - self.first.mono_ms >= NOTICED_MS;
+        certain
+            && self.seen >= CONFIRMED
+            && (self.has_moved || stayed)
+            && !(settings.only_zones && self.zones.is_empty())
+    }
+}
+
+/// Where an object stands, which decides about zones and masks.
+fn foot(a: &Area) -> (f32, f32) {
+    (a.x + a.w / 2.0, a.y + a.h)
+}
+
+/// How well a thumbnail would show the object.
+fn quality(d: &Detection) -> f32 {
+    let a = &d.area;
+    let cut = a.x < 0.005 || a.y < 0.005 || a.x + a.w > 0.995 || a.y + a.h > 0.995;
+    d.score * (a.w * a.h).sqrt() * if cut { 0.6 } else { 1.0 }
+}
+
+/// All objects of one camera.
+pub struct Tracker {
+    camera: String,
+    settings: CameraDetect,
+    tracks: Vec<Track>,
+}
+
+impl Tracker {
+    pub fn new(camera: &str, settings: CameraDetect) -> Self {
+        Self {
+            camera: camera.into(),
+            settings,
+            tracks: Vec::new(),
+        }
+    }
+
+    /// Whether the next picture has to be looked at even without motion.
+    pub fn wants_look(&self, mono_ms: i64) -> bool {
+        self.tracks.iter().any(|t| !t.still(mono_ms))
+    }
+
+    /// `new_id` gives numbers to events.
+    pub fn update(
+        &mut self,
+        at: Taken,
+        detections: &[Detection],
+        new_id: &mut impl FnMut() -> i64,
+    ) -> Update {
+        let mut result = Update::default();
+        self.expire(at, &mut result);
+
+        let usable: Vec<&Detection> = detections
+            .iter()
+            .filter(|d| {
+                let (x, y) = foot(&d.area);
+                // A foot on the edge of the picture is still inside.
+                let masked = |m: &config::Polygon| m.contains(x, y.min(0.999));
+                self.settings.objects.contains_key(&d.object)
+                    && !self.settings.masks.iter().any(masked)
+            })
+            .collect();
+        let (certain, uncertain): (Vec<_>, Vec<_>) =
+            usable.into_iter().partition(|d| d.score >= CERTAIN);
+
+        let all: Vec<usize> = (0..self.tracks.len()).collect();
+        let (left_tracks, new) = self.pair(at, &all, &certain, SAME, &mut result);
+        // Something not seen for a while should not continue by an uncertain guess.
+        let recent: Vec<usize> = left_tracks
+            .into_iter()
+            .filter(|t| at.mono_ms - self.tracks[*t].last.mono_ms < 1_000)
+            .collect();
+        self.pair(at, &recent, &uncertain, SAME_UNCERTAIN, &mut result);
+
+        for d in new {
+            let mut track = Track::new(d, at);
+            track.see(d, at, &self.settings);
+            self.tracks.push(track);
+        }
+        self.begin(at, new_id, &mut result);
+        result
+    }
+
+    /// Continues tracks with the detections that fit. Returns what is left.
+    fn pair<'d>(
+        &mut self,
+        at: Taken,
+        tracks: &[usize],
+        detections: &[&'d Detection],
+        lowest: f32,
+        result: &mut Update,
+    ) -> (Vec<usize>, Vec<&'d Detection>) {
+        let similarity: Vec<Vec<f32>> = tracks
+            .iter()
+            .map(|t| {
+                let track = &self.tracks[*t];
+                let expected = enlarged(&track.motion.at(at.mono_ms));
+                let kind_of_track = kind(track.object());
+                detections
+                    .iter()
+                    .map(|d| {
+                        if kind(d.object) == kind_of_track {
+                            overlap(&expected, &enlarged(&d.area))
+                        } else {
+                            0.0
+                        }
+                    })
+                    .collect()
+            })
+            .collect();
+        let pairs = assign(&similarity, lowest);
+        for (t, d) in &pairs {
+            let track = &mut self.tracks[tracks[*t]];
+            track.see(detections[*d], at, &self.settings);
+            continue_event(track, detections[*d], at, result);
+        }
+        let tracks = tracks
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !pairs.iter().any(|(t, _)| t == i))
+            .map(|(_, t)| *t)
+            .collect();
+        let detections = detections
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !pairs.iter().any(|(_, d)| d == i))
+            .map(|(_, d)| *d)
+            .collect();
+        (tracks, detections)
+    }
+
+    fn begin(&mut self, at: Taken, new_id: &mut impl FnMut() -> i64, result: &mut Update) {
+        for track in &mut self.tracks {
+            if track.open.is_some() || track.last != at || !track.notable(&self.settings) {
+                continue;
+            }
+            let id = new_id();
+            let history = std::mem::take(&mut track.history);
+            let start_ms = history.front().map_or(at.wall_ms, |p| p.time_ms);
+            let event = Event {
+                id,
+                camera: self.camera.clone(),
+                object: track.object(),
+                start_ms: start_ms.min(at.wall_ms),
+                last_ms: at.wall_ms,
+                end_ms: None,
+                score: track.best.score,
+                best_ms: track.best.time_ms,
+                area: track.best.area,
+                zones: track.zones.clone(),
+            };
+            result.started += 1;
+            result.changes.push(Change::Event(event.clone()));
+            let last_point = history.back().copied().unwrap_or(track.best);
+            let points = history.into_iter().map(|p| Change::Point(id, p));
+            result.changes.extend(points);
+            result.thumbnails.push((id, last_point.area));
+            track.thumbnail_quality = quality(&Detection {
+                object: event.object,
+                score: last_point.score,
+                area: last_point.area,
+            });
+            track.had_event = true;
+            track.open = Some(Open {
+                event,
+                last_point,
+                saved_ms: at.mono_ms,
+            });
+        }
+    }
+
+    /// Ends events and forgets objects that are gone.
+    fn expire(&mut self, at: Taken, result: &mut Update) {
+        self.tracks.retain_mut(|track| {
+            let unseen = at.mono_ms - track.last.mono_ms;
+            let limit = if track.still(track.last.mono_ms) {
+                GONE_STILL_MS
+            } else {
+                GONE_MS
+            };
+            let gone = unseen > limit;
+            if gone || at.mono_ms - track.moved_ms > END_STILL_MS {
+                end(track, result);
+            }
+            !gone
+        });
+    }
+
+    /// Ends everything, for example when the program stops.
+    pub fn finish(&mut self) -> Update {
+        let mut result = Update::default();
+        for track in &mut self.tracks {
+            end(track, &mut result);
+        }
+        self.tracks.clear();
+        result
+    }
+}
+
+fn continue_event(track: &mut Track, d: &Detection, at: Taken, result: &mut Update) {
+    let object = track.object();
+    let Some(open) = &mut track.open else { return };
+    let event = &mut open.event;
+    let changed = event.object != object
+        || event.score < track.best.score
+        || event.zones.len() != track.zones.len();
+    event.object = object;
+    event.last_ms = at.wall_ms.max(event.start_ms);
+    event.score = track.best.score;
+    event.best_ms = track.best.time_ms;
+    event.area = track.best.area;
+    event.zones.clone_from(&track.zones);
+    if changed || at.mono_ms - open.saved_ms >= SAVE_MS {
+        open.saved_ms = at.mono_ms;
+        result.changes.push(Change::Event(event.clone()));
+    }
+    let ((x0, y0), (x1, y1)) = (centre(&open.last_point.area), centre(&d.area));
+    let far = (x1 - x0).abs().max((y1 - y0).abs()) > POINT_MOVE;
+    let passed = at.wall_ms - open.last_point.time_ms;
+    if far || !(0..POINT_MS).contains(&passed) {
+        open.last_point = Point {
+            time_ms: at.wall_ms,
+            area: d.area,
+            score: d.score,
+        };
+        result
+            .changes
+            .push(Change::Point(event.id, open.last_point));
+    }
+    let quality = quality(d);
+    if quality > track.thumbnail_quality * BETTER {
+        track.thumbnail_quality = quality;
+        result.thumbnails.push((event.id, d.area));
+    }
+}
+
+fn end(track: &mut Track, result: &mut Update) {
+    if let Some(Open { mut event, .. }) = track.open.take() {
+        event.end_ms = Some(event.last_ms);
+        result.changes.push(Change::Event(event));
+        track.has_moved = false;
+        track.thumbnail_quality = 0.0;
+        track.best.score = 0.0;
+        track.zones.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use config::{Polygon, Zone};
+
+    use super::*;
+
+    fn settings() -> CameraDetect {
+        CameraDetect {
+            fps: 5.0,
+            objects: Object::ALL.into_iter().map(|o| (o, 0.6)).collect(),
+            motion_threshold: 20.0,
+            masks: vec![],
+            zones: vec![],
+            only_zones: false,
+        }
+    }
+
+    fn see(object: Object, score: f32, x: f32, y: f32) -> Detection {
+        let area = Area {
+            x,
+            y,
+            w: 0.1,
+            h: 0.2,
+        };
+        Detection {
+            object,
+            score,
+            area,
+        }
+    }
+
+    /// Runs the tracker at 5 pictures per second and keeps the last state of
+    /// every event, as the database would.
+    struct Bench {
+        tracker: Tracker,
+        ms: i64,
+        next: i64,
+        events: BTreeMap<i64, Event>,
+        points: Vec<(i64, Point)>,
+        thumbnails: Vec<i64>,
+    }
+
+    impl Bench {
+        fn new(settings: CameraDetect) -> Self {
+            Self {
+                tracker: Tracker::new("gate", settings),
+                ms: 0,
+                next: 1,
+                events: BTreeMap::new(),
+                points: vec![],
+                thumbnails: vec![],
+            }
+        }
+        fn step(&mut self, detections: &[Detection]) {
+            self.ms += 200;
+            let at = Taken {
+                wall_ms: 1_000_000 + self.ms,
+                mono_ms: self.ms,
+            };
+            let next = &mut self.next;
+            let update = self.tracker.update(at, detections, &mut || {
+                *next += 1;
+                *next - 1
+            });
+            self.keep(update);
+        }
+        fn keep(&mut self, update: Update) {
+            for change in update.changes {
+                match change {
+                    Change::Event(e) => drop(self.events.insert(e.id, e)),
+                    Change::Point(id, p) => self.points.push((id, p)),
+                    Change::Thumbnail(..) => {}
+                }
+            }
+            self.thumbnails
+                .extend(update.thumbnails.iter().map(|t| t.0));
+        }
+        fn quiet(&mut self, seconds: i64) {
+            for _ in 0..seconds * 5 {
+                self.step(&[]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_passing_person_is_one_event() {
+        let mut b = Bench::new(settings());
+        for i in 0..20 {
+            // Two pictures without a detection and an uncertain one do no harm.
+            let score = if i == 9 { 0.3 } else { 0.5 + i as f32 / 50.0 };
+            let person = see(Object::Person, score, 0.1 + i as f32 * 0.03, 0.4);
+            b.step(if i == 5 || i == 6 {
+                &[]
+            } else {
+                std::slice::from_ref(&person)
+            });
+        }
+        assert_eq!(b.events.len(), 1);
+        assert_eq!(b.events[&1].end_ms, None);
+        b.quiet(4);
+        let e = &b.events[&1];
+        // The event includes the pictures from before it was certain.
+        assert_eq!((e.start_ms, e.end_ms), (1_000_200, Some(1_004_000)));
+        assert_eq!((e.object, e.best_ms), (Object::Person, 1_004_000));
+        assert!((e.score - 0.88).abs() < 1e-5);
+        assert_eq!(b.points[0].1.time_ms, 1_000_200);
+        assert_eq!(b.points.len(), 18);
+        assert_eq!(b.thumbnails[0], 1);
+    }
+
+    #[test]
+    fn people_who_meet_keep_their_identity() {
+        let mut b = Bench::new(settings());
+        for i in 0..30 {
+            let x = i as f32 * 0.03;
+            b.step(&[
+                see(Object::Person, 0.8, x, 0.4),
+                see(Object::Person, 0.8, 0.87 - x, 0.45),
+            ]);
+        }
+        b.quiet(4);
+        assert_eq!(b.events.len(), 2);
+        let ways = |id| {
+            let xs: Vec<f32> = b
+                .points
+                .iter()
+                .filter(|p| p.0 == id)
+                .map(|p| p.1.area.x)
+                .collect();
+            (xs[0], xs[xs.len() - 1])
+        };
+        let (a, c) = (ways(1), ways(2));
+        assert!(
+            (a.1 - a.0).abs() > 0.8 && (c.1 - c.0).abs() > 0.8,
+            "{a:?} {c:?}"
+        );
+    }
+
+    #[test]
+    fn a_fast_car_is_followed() {
+        let mut b = Bench::new(settings());
+        // It moves by more than its own length from picture to picture.
+        for i in 0..7 {
+            b.step(&[see(Object::Car, 0.8, 0.02 + i as f32 * 0.13, 0.4)]);
+        }
+        b.quiet(4);
+        assert_eq!(b.events.len(), 1);
+        assert_eq!(b.points.len(), 7);
+    }
+
+    #[test]
+    fn parked_cars_are_not_events_until_they_leave() {
+        let mut b = Bench::new(settings());
+        for i in 0..300 {
+            // The box trembles and sometimes the model misses the car.
+            let tremble = (i % 3) as f32 * 0.005;
+            let car = see(Object::Car, 0.8, 0.4 + tremble, 0.4);
+            b.step(if i % 7 == 0 {
+                &[]
+            } else {
+                std::slice::from_ref(&car)
+            });
+        }
+        assert!(b.events.is_empty());
+        assert!(!b.tracker.wants_look(b.ms));
+        for i in 0..10 {
+            b.step(&[see(Object::Car, 0.8, 0.4 + i as f32 * 0.05, 0.4)]);
+        }
+        b.quiet(4);
+        assert_eq!(b.events.len(), 1);
+    }
+
+    #[test]
+    fn an_arriving_car_ends_its_event_when_parked() {
+        let mut b = Bench::new(settings());
+        for i in 0..400 {
+            let x = (0.1 + i as f32 * 0.04).min(0.5);
+            b.step(&[see(Object::Car, 0.8, x, 0.4)]);
+        }
+        assert_eq!(b.events.len(), 1);
+        let e = &b.events[&1];
+        let length = e.end_ms.unwrap() - e.start_ms;
+        assert!((60_000..65_000).contains(&length), "{length}");
+    }
+
+    #[test]
+    fn a_standing_person_is_noticed_once() {
+        let mut b = Bench::new(settings());
+        for _ in 0..500 {
+            b.step(&[see(Object::Person, 0.7, 0.4, 0.4)]);
+        }
+        assert_eq!(b.events.len(), 1);
+        assert!(b.events[&1].end_ms.is_some());
+    }
+
+    #[test]
+    fn flashes_and_doubts_are_not_events() {
+        let mut b = Bench::new(settings());
+        b.step(&[see(Object::Person, 0.9, 0.1, 0.1)]);
+        b.quiet(4);
+        for i in 0..20 {
+            // Never certain enough for this camera.
+            b.step(&[see(Object::Dog, 0.55, i as f32 * 0.03, 0.4)]);
+        }
+        b.quiet(4);
+        assert!(b.events.is_empty());
+    }
+
+    #[test]
+    fn masks_and_zones_go_by_the_feet() {
+        let top = Polygon(vec![[0.0, 0.0], [1.0, 0.0], [1.0, 0.5], [0.0, 0.5]]);
+        let bottom = Polygon(vec![[0.0, 0.7], [1.0, 0.7], [1.0, 1.0], [0.0, 1.0]]);
+        let zone = Zone {
+            name: "yard".into(),
+            area: bottom,
+        };
+        let limited = CameraDetect {
+            masks: vec![top],
+            zones: vec![zone],
+            only_zones: true,
+            ..settings()
+        };
+        let walk = |b: &mut Bench, y: f32| {
+            for i in 0..15 {
+                b.step(&[see(Object::Person, 0.8, 0.1 + i as f32 * 0.04, y)]);
+            }
+            b.quiet(4);
+        };
+        let mut b = Bench::new(limited);
+        walk(&mut b, 0.2); // feet at 0.4, masked
+        walk(&mut b, 0.4); // feet at 0.6, outside the zone
+        assert!(b.events.is_empty());
+        walk(&mut b, 0.6); // feet at 0.8
+        assert_eq!(b.events.len(), 1);
+        assert_eq!(b.events[&1].zones, ["yard"]);
+    }
+
+    #[test]
+    fn stopping_ends_open_events() {
+        let mut b = Bench::new(settings());
+        for i in 0..10 {
+            b.step(&[see(Object::Cat, 0.8, 0.1 + i as f32 * 0.03, 0.4)]);
+        }
+        let rest = b.tracker.finish();
+        b.keep(rest);
+        assert_eq!(b.events[&1].end_ms, Some(1_002_000));
+        assert!(b.tracker.finish().changes.is_empty());
+    }
+}

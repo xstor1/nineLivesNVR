@@ -32,6 +32,12 @@ struct Cli {
 enum Command {
     /// Receive all cameras and record them.
     Record,
+    /// Find objects in the substreams and store events. Needs an NVIDIA card.
+    Analyze {
+        /// Look at every chosen picture, even without motion, to measure speed.
+        #[arg(long)]
+        every_picture: bool,
+    },
     /// Serve the web interface.
     Api {
         /// Directory with the web pages.
@@ -52,7 +58,7 @@ enum Command {
 fn start_logging() {
     // Libraries stay silent: their messages may contain camera addresses.
     // What matters is reported by this program in its own words.
-    let own = "off,nvr=info,record=info,api=info";
+    let own = "off,nvr=info,receive=info,record=info,analyze=info,api=info";
     let level = std::env::var("NVR_LOG").unwrap_or_else(|_| "info".into());
     let filter = match level.as_str() {
         "debug" | "warn" | "error" => own.replace("info", &level),
@@ -97,6 +103,7 @@ fn execute(cli: Cli) -> Result<()> {
     let config = Config::load(&cli.config)?;
     match cli.command {
         Command::Record => block_on(2, record::run(config)),
+        Command::Analyze { every_picture } => block_on(2, analyze::run(config, every_picture)),
         Command::Api { web } => block_on(2, api::run(config, web)),
         Command::Check => {
             println!(

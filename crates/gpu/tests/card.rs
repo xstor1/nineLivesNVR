@@ -263,3 +263,41 @@ fn measures_motion_where_it_is() {
     assert_eq!(update(&still)[22 * 40 + 2], 8);
     assert_eq!(update(&still)[22 * 40 + 2], 0);
 }
+
+/// Speed and memory of a model: `NVR_MODEL=… NVR_RUNTIME=… cargo test -p gpu
+/// --release --test card speed -- --ignored --nocapture`.
+#[test]
+#[ignore = "needs a graphics card, a model and ONNX Runtime"]
+fn speed_of_a_model() {
+    let variable = |name: &str| std::env::var_os(name).map(std::path::PathBuf::from);
+    let (Some(file), Some(library)) = (variable("NVR_MODEL"), variable("NVR_RUNTIME")) else {
+        return eprintln!("NVR_MODEL or NVR_RUNTIME is not set");
+    };
+    let (cuda, _, _) = card();
+    let runtime = gpu::Runtime::load(&library).unwrap();
+    let mut model = gpu::Model::load(&runtime, &cuda, &file).unwrap();
+    eprintln!("{}", model.facts());
+    let mut tensor = Tensor::new(&cuda, 8, 640).unwrap();
+    for count in [1, 2, 4, 8] {
+        for _ in 0..5 {
+            model.run(&mut tensor, count).unwrap();
+        }
+        let started = std::time::Instant::now();
+        let runs = 200 / count;
+        for _ in 0..runs {
+            model.run(&mut tensor, count).unwrap();
+        }
+        let ms = started.elapsed().as_secs_f64() * 1000.0 / runs as f64;
+        eprintln!(
+            "{count} pictures: {ms:.1} ms, {:.0}/s",
+            count as f64 * 1000.0 / ms
+        );
+    }
+    let table = std::process::Command::new("nvidia-smi")
+        .args(["--query-gpu=memory.used", "--format=csv,noheader"])
+        .output();
+    eprintln!(
+        "whole card: {}",
+        String::from_utf8_lossy(&table.unwrap().stdout)
+    );
+}
