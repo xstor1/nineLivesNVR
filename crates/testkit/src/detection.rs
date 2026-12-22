@@ -42,6 +42,7 @@ pub struct Counts {
     pub dropped_queue: u64,
     pub dropped_memory: u64,
     pub dropped_late: u64,
+    pub dropped_error: u64,
     pub events: BTreeMap<String, u64>,
 }
 
@@ -69,6 +70,7 @@ impl Counts {
                 (&mut self.dropped_queue, c.dropped_queue, o.dropped_queue),
                 (&mut self.dropped_memory, c.dropped_memory, o.dropped_memory),
                 (&mut self.dropped_late, c.dropped_late, o.dropped_late),
+                (&mut self.dropped_error, c.dropped_error, o.dropped_error),
             ] {
                 *sum += new.saturating_sub(old);
             }
@@ -98,7 +100,10 @@ impl Counts {
     fn dropped_percent(&self) -> f64 {
         let part = |n: u64, all: u64| n as f64 / all.max(1) as f64 * 100.0;
         part(self.dropped_queue, self.received)
-            + part(self.dropped_memory + self.dropped_late, self.selected)
+            + part(
+                self.dropped_memory + self.dropped_late + self.dropped_error,
+                self.selected,
+            )
     }
 }
 
@@ -251,6 +256,7 @@ impl DetectionReport {
             ("dropped before decoding", c.dropped_queue),
             ("dropped without free memory", c.dropped_memory),
             ("dropped for a newer picture", c.dropped_late),
+            ("lost by an error", c.dropped_error),
             ("events", c.events.values().sum()),
         ] {
             writeln!(t, "| {what} | {value} |")?;

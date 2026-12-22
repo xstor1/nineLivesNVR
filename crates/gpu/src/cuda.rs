@@ -151,6 +151,16 @@ impl Cuda {
     }
 }
 
+/// Ends the process at once. The usual end lets libraries clean up, which never
+/// finishes when the card does not answer.
+pub fn exit_now(code: i32) -> ! {
+    unsafe extern "C" {
+        fn _exit(code: std::ffi::c_int) -> !;
+    }
+    // SAFETY: declared as in the C library; it takes no pointers and never returns.
+    unsafe { _exit(code) }
+}
+
 impl Drop for Cuda {
     fn drop(&mut self) {
         // SAFETY: matches the `primary_retain` in `open`. Everything that uses

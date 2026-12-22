@@ -50,6 +50,8 @@ const POINT_MS: i64 = 1_000;
 const POINT_MOVE: f32 = 0.02;
 /// Places remembered from before the event begins.
 const HISTORY: usize = 64;
+/// ... and none older than this, because a parked car is looked at only now and then.
+const HISTORY_MS: i64 = 15_000;
 /// A new thumbnail has to be this much better than the last one.
 const BETTER: f32 = 1.15;
 /// How often a running event is saved without another reason.
@@ -260,7 +262,8 @@ impl Track {
             }
         }
         if self.open.is_none() {
-            if self.history.len() == HISTORY {
+            let old = |p: &Point| (point.time_ms - p.time_ms).abs() > HISTORY_MS;
+            while self.history.len() >= HISTORY || self.history.front().is_some_and(old) {
                 self.history.pop_front();
             }
             self.history.push_back(point);
@@ -658,6 +661,26 @@ mod tests {
         assert_eq!(b.points[0].1.time_ms, 1_000_200);
         assert_eq!(b.points.len(), 18);
         assert_eq!(b.thumbnails[0], 1);
+    }
+
+    #[test]
+    fn an_event_does_not_begin_long_before_the_movement() {
+        let mut b = Bench::new(settings());
+        for _ in 0..60 {
+            b.step(&[see(Object::Car, 0.8, 0.1, 0.4)]);
+        }
+        // Nothing moves, so the parked car is now looked at only every ten seconds.
+        for _ in 0..30 {
+            b.step(&[see(Object::Car, 0.8, 0.1, 0.4)]);
+            b.ms += 9_800;
+        }
+        assert!(b.events.is_empty());
+        let leaves = b.ms;
+        for i in 0..20 {
+            b.step(&[see(Object::Car, 0.8, 0.1 + i as f32 * 0.03, 0.4)]);
+        }
+        let early = 1_000_000 + leaves - b.events[&1].start_ms;
+        assert!((0..=HISTORY_MS).contains(&early), "{early} ms early");
     }
 
     #[test]

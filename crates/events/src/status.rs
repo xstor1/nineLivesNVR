@@ -42,6 +42,8 @@ pub struct DetectStatus {
     pub dropped_memory: u64,
     /// Chosen frames replaced by a newer one before the model got to them.
     pub dropped_late: u64,
+    /// Frames lost because decoding or the model failed.
+    pub dropped_error: u64,
     /// Changes of light that were not taken for motion.
     pub light_changes: u64,
     pub events: u64,

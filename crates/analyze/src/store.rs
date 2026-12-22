@@ -1,13 +1,13 @@
 //! Writes events to the database in a thread of its own.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use events::{Area, Change, Events};
-use tracing::{error, warn};
+use tracing::{error, info, warn};
 
 use crate::queue::lock;
 use crate::state::State;
@@ -19,8 +19,10 @@ const STATUS_EVERY: Duration = Duration::from_secs(2);
 const FORGET_EVERY: Duration = Duration::from_secs(60);
 /// Deleted at once, so that new events do not wait long.
 const FORGET_AT_ONCE: u32 = 500;
-/// Changes kept while the database does not work, more than an hour of them.
-const MOST_WAITING: usize = 100_000;
+/// Memory for changes kept while the database does not work, hours of them.
+const MOST_WAITING: usize = 64 << 20;
+/// How often storing is tried again when the process ends.
+const LAST_TRIES: u32 = 2;
 
 /// What came out of one picture.
 pub struct Message {
@@ -32,11 +34,21 @@ pub struct Message {
     pub received: Option<Instant>,
 }
 
-/// Opens the database. A damaged one is put aside: events are worth less than
-/// going on.
-pub fn open(path: &Path) -> Result<Events> {
-    let error = match Events::open(path) {
-        Ok(events) => return Ok(events),
+/// Opens the database and returns the number for the next event. A damaged one is
+/// put aside: events are worth less than going on.
+pub fn open(path: &Path) -> Result<(Events, i64)> {
+    // Damage often shows only when the tables are used.
+    let ready = || {
+        let events = Events::open(path)?;
+        let unfinished = events.end_unfinished()?;
+        if unfinished > 0 {
+            info!("{unfinished} events were open when the analysis last stopped");
+        }
+        let next_id = events.next_id()?;
+        Ok((events, next_id))
+    };
+    let error = match ready() {
+        Ok(ready) => return Ok(ready),
         Err(e) => e,
     };
     if !index::Index::is_corrupt(&error) {
@@ -51,10 +63,28 @@ pub fn open(path: &Path) -> Result<Events> {
     for extension in ["db-wal", "db-shm"] {
         let _ = std::fs::remove_file(path.with_extension(extension));
     }
-    Events::open(path).with_context(|| format!("cannot create {}", path.display()))
+    ready().with_context(|| format!("cannot create {}", path.display()))
+}
+
+fn size(change: &Change) -> usize {
+    match change {
+        Change::Thumbnail(_, jpeg) => jpeg.len() + 64,
+        _ => 256,
+    }
+}
+
+/// How many of the oldest changes have to go so that the rest fits into `most` bytes.
+fn excess(changes: &[Change], most: usize) -> usize {
+    let mut bytes = 0;
+    let fits = changes.iter().rev().take_while(|c| {
+        bytes += size(c);
+        bytes <= most
+    });
+    changes.len() - fits.count()
 }
 
 pub struct Store {
+    pub path: PathBuf,
     pub events: Events,
     pub state: Arc<State>,
     pub keep_days: f64,
@@ -68,6 +98,7 @@ impl Store {
         let mut next_status = Instant::now();
         let mut next_forget = Instant::now();
         let mut failed = false;
+        let mut tries_left = LAST_TRIES;
         loop {
             let mut next = messages.recv_timeout(Duration::from_millis(500));
             let until = Instant::now() + COLLECT;
@@ -92,12 +123,21 @@ impl Store {
                         }
                         failed = true;
                         received.clear();
-                        let excess = waiting.len().saturating_sub(MOST_WAITING);
+                        let excess = excess(&waiting, MOST_WAITING);
                         waiting.drain(..excess);
                         lock(&self.state.analyzer).lost_changes += excess as u64;
+                        self.renew_if_damaged(&e);
                         std::thread::sleep(Duration::from_millis(500));
                     }
                 }
+            }
+            if ended && !waiting.is_empty() {
+                if tries_left > 0 {
+                    tries_left -= 1;
+                    continue;
+                }
+                error!("{} changes of events could not be stored", waiting.len());
+                lock(&self.state.analyzer).lost_changes += waiting.len() as u64;
             }
             if ended || Instant::now() >= next_status {
                 next_status = Instant::now() + STATUS_EVERY;
@@ -113,8 +153,20 @@ impl Store {
                     // There may be more.
                     Ok(n) if n == FORGET_AT_ONCE as usize => next_forget = Instant::now(),
                     Ok(_) => {}
-                    Err(e) => warn!("cannot delete old events: {e}"),
+                    Err(e) => {
+                        warn!("cannot delete old events: {e}");
+                        self.renew_if_damaged(&e);
+                    }
                 }
+            }
+        }
+    }
+
+    fn renew_if_damaged(&mut self, error: &events::Error) {
+        if index::Index::is_corrupt(error) {
+            match open(&self.path) {
+                Ok((events, _)) => self.events = events,
+                Err(e) => warn!("{e:#}"),
             }
         }
     }
@@ -173,7 +225,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("events.db");
         let store = Store {
-            events: open(&path).unwrap(),
+            path: path.clone(),
+            events: open(&path).unwrap().0,
             state: Arc::default(),
             keep_days: 1.0,
         };
@@ -202,7 +255,63 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("events.db");
         std::fs::write(&path, vec![7; 10_000]).unwrap();
-        assert_eq!(open(&path).unwrap().next_id().unwrap(), 1);
+        assert_eq!(open(&path).unwrap().1, 1);
         assert!(dir.path().join("events.damaged").exists());
+    }
+
+    /// Fills the database and then destroys everything but its first page, which
+    /// is enough for opening it.
+    fn damage_inside(path: &Path) {
+        let (mut events, _) = open(path).unwrap();
+        let points: Vec<_> = (0..5_000).map(|i| point(i / 100, i)).collect();
+        events.apply(&points).unwrap();
+        drop(events);
+        let mut file = std::fs::read(path).unwrap();
+        file[4096..].fill(7);
+        std::fs::write(path, file).unwrap();
+    }
+
+    #[test]
+    fn damage_inside_the_database_does_not_stop_the_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("events.db");
+        damage_inside(&path);
+        assert!(Events::open(&path).is_ok());
+        assert_eq!(open(&path).unwrap().1, 1);
+        assert!(dir.path().join("events.damaged").exists());
+    }
+
+    #[test]
+    fn a_database_damaged_while_running_is_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("events.db");
+        damage_inside(&path);
+        let store = Store {
+            path: path.clone(),
+            events: Events::open(&path).unwrap(),
+            state: Arc::default(),
+            keep_days: 1.0,
+        };
+        let (sender, receiver) = sync_channel(4);
+        let message = Message {
+            changes: vec![point(1, 5)],
+            thumbnails: vec![],
+            raw: None,
+            received: None,
+        };
+        sender.send(message).unwrap();
+        drop(sender);
+        store.run(&receiver);
+        let events = Events::open_read_only(&path).unwrap();
+        assert_eq!(events.points(1).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn the_oldest_changes_go_first_when_memory_is_full() {
+        let picture = |n| Change::Thumbnail(n, vec![0; 936]);
+        let changes = [picture(1), picture(2), picture(3)];
+        assert_eq!(excess(&changes, 10_000), 0);
+        assert_eq!(excess(&changes, 2_500), 1);
+        assert_eq!(excess(&changes, 10), 3);
     }
 }

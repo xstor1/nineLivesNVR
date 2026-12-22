@@ -22,16 +22,17 @@ mod store;
 mod thumbnail;
 mod track;
 
+use std::fs::File;
 use std::sync::Arc;
 use std::sync::mpsc::{SyncSender, sync_channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use config::{CameraDetect, Config};
 use gpu::{Cuda, Kernels, Runtime};
 use tokio::signal::unix::{SignalKind, signal};
-use tracing::{debug, info, warn};
+use tracing::{debug, error, info, warn};
 
 pub use crate::detect::{CardDetector, Detection, Detector};
 
@@ -52,6 +53,12 @@ const LINGER: Duration = Duration::from_millis(15);
 const MESSAGES: usize = 256;
 /// After this many failures in a row only a new process can help.
 const MOST_FAILURES: u32 = 10;
+/// The card is given up if one call takes longer. Usual are a few milliseconds.
+const STUCK: Duration = Duration::from_secs(30);
+/// Loading the model takes seconds, more on a busy computer.
+const PREPARE: Duration = Duration::from_secs(180);
+/// Time for threads to end, less than Docker allows.
+const END: Duration = Duration::from_secs(8);
 
 fn thread<T: Send + 'static>(
     name: String,
@@ -61,6 +68,17 @@ fn thread<T: Send + 'static>(
         .name(name)
         .spawn(work)
         .context("cannot start a thread")
+}
+
+/// Waits for a thread, but not for ever.
+fn ends<T>(thread: &JoinHandle<T>, until: Instant) -> bool {
+    while !thread.is_finished() {
+        if Instant::now() >= until {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    true
 }
 
 /// Analyses all cameras until the process is asked to stop.
@@ -81,14 +99,21 @@ pub async fn run(config: Config, every_picture: bool) -> Result<()> {
     });
     lock(&state.analyzer).started_ms = receive::now_ms();
 
-    let events = store::open(&config.storage.events_db())?;
-    let unfinished = events.end_unfinished()?;
-    if unfinished > 0 {
-        info!("{unfinished} events were open when the analysis last stopped");
-    }
-    let next_id = events.next_id()?;
+    // Two of them would give the same numbers to different events.
+    let data = &config.storage.data;
+    std::fs::create_dir_all(data).with_context(|| format!("cannot create {}", data.display()))?;
+    let lock_file = File::create(data.join("analyze.lock")).context("cannot create a lock file")?;
+    ensure!(
+        lock_file.try_lock().is_ok(),
+        "another analysis already uses {}",
+        data.display()
+    );
+
+    let path = config.storage.events_db();
+    let (events, next_id) = store::open(&path)?;
     let (messages, incoming) = sync_channel(MESSAGES);
     let store = Store {
+        path,
         events,
         state: state.clone(),
         keep_days: config.detect.keep_days,
@@ -100,15 +125,25 @@ pub async fn run(config: Config, every_picture: bool) -> Result<()> {
     let mut eyes = Vec::new();
     let mut inputs = tokio::task::JoinSet::new();
     let mut thinking = None;
+    let mut gives_up = false;
     let result = if cameras.is_empty() {
         warn!("no camera has a substream to analyse");
         tokio::select! { _ = terminate.recv() => {}, _ = interrupt.recv() => {} }
         Ok(())
     } else {
-        let prepared = prepare(&config, &state);
-        match prepared {
-            Err(e) => Err(e),
-            Ok((cuda, kernels, detector)) => {
+        let work = {
+            let (config, state) = (config.clone(), state.clone());
+            move || prepare(&config, &state)
+        };
+        let work = tokio::task::spawn_blocking(work);
+        match tokio::time::timeout(PREPARE, work).await {
+            Err(_) => {
+                gives_up = true;
+                Err(anyhow!("the graphics card does not answer"))
+            }
+            Ok(Err(e)) => Err(anyhow!("the preparation crashed: {e}")),
+            Ok(Ok(Err(e))) => Err(e),
+            Ok(Ok(Ok((cuda, kernels, detector)))) => {
                 let settings = cameras.iter().map(|(c, d)| (c.name.clone(), d.clone()));
                 let mut mind = Mind {
                     detector,
@@ -143,7 +178,14 @@ pub async fn run(config: Config, every_picture: bool) -> Result<()> {
                     tokio::select! {
                         _ = terminate.recv() => break Ok(()),
                         _ = interrupt.recv() => break Ok(()),
+                        ended = inputs.join_next() => {
+                            break Err(anyhow!("receiving stopped unexpectedly: {ended:?}"));
+                        }
                         _ = check.tick() => {
+                            if state.stuck(STUCK) {
+                                gives_up = true;
+                                break Err(anyhow!("the graphics card does not answer"));
+                            }
                             let ended = |t: &JoinHandle<_>| t.is_finished();
                             if thinking.as_ref().is_some_and(JoinHandle::is_finished)
                                 || eyes.iter().any(ended)
@@ -167,22 +209,33 @@ pub async fn run(config: Config, every_picture: bool) -> Result<()> {
     queues.iter().for_each(|q| q.close());
     slate.close();
     let mut result = result;
-    if let Some(thinking) = thinking {
-        match thinking.join() {
+    let until = Instant::now() + if gives_up { Duration::ZERO } else { END };
+    for thread in eyes.into_iter().chain(thinking) {
+        if !ends(&thread, until) {
+            gives_up = true;
+            continue;
+        }
+        match thread.join() {
             Ok(Ok(())) => {}
             Ok(Err(e)) => {
                 lock(&state.analyzer).error = Some(format!("{e:#}"));
                 result = Err(e);
             }
-            Err(_) => result = Err(anyhow!("the detection crashed")),
+            Err(_) => result = Err(anyhow!("a thread of the analysis crashed")),
         }
     }
-    for eye in eyes {
-        let _ = eye.join();
-    }
-    // The last events are stored once nobody can send any more.
+    // The last events are stored once nobody can send any more. A thread that
+    // hangs still could, then there is time for what was sent before.
     drop(messages);
-    let _ = storing.join();
+    let time = if gives_up { END / 2 } else { 2 * END };
+    if !ends(&storing, Instant::now() + time) || gives_up {
+        if let Err(e) = &result {
+            error!("{e:#}");
+        }
+        error!("a part of the analysis does not end, giving up");
+        gpu::exit_now(1);
+    }
+    drop(lock_file);
     result
 }
 
@@ -251,9 +304,15 @@ impl<D: Detector> Mind<D> {
     fn look(&mut self, looks: &[(usize, Look)]) -> Result<()> {
         let images: Vec<_> = looks.iter().map(|(_, l)| &l.image).collect();
         let started = Instant::now();
-        let detections = match self.detector.detect(&images) {
+        let busy = self.state.busy.start();
+        let detections = self.detector.detect(&images);
+        drop(busy);
+        let detections = match detections {
             Ok(detections) => detections,
             Err(e) => {
+                for (camera, _) in looks {
+                    self.state.cameras[*camera].update(|s| s.dropped_error += 1);
+                }
                 self.failures += 1;
                 if self.failures >= MOST_FAILURES {
                     return Err(e.context("the detection keeps failing"));
@@ -308,7 +367,10 @@ impl<D: Detector> Mind<D> {
                 height: look.image.height,
                 colour: look.image.colour,
                 stretch: look.stretch,
-                data: look.image.download()?,
+                data: {
+                    let _busy = self.state.busy.start();
+                    look.image.download()?
+                },
             }),
             _ => None,
         };

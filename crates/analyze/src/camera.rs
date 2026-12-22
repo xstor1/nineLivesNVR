@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use config::{Camera, CameraDetect};
 use events::DetectState;
 use gpu::{Codec, Cuda, Decoder, Image, Kernels, Motion, Pool};
@@ -215,7 +215,8 @@ struct Watch {
 }
 
 impl Eye {
-    pub fn run(self) {
+    /// Ends when the queue is closed, or with an error if the card is lost.
+    pub fn run(self) -> Result<()> {
         let mut decoder: Option<(Codec, Decoder)> = None;
         let pool = Pool::new(&self.cuda, PICTURES);
         let mut clock: Option<Clock> = None;
@@ -225,21 +226,26 @@ impl Eye {
         let mut needs_key = false;
         let mut problem = String::new();
         while let Some(item) = self.queue.pop() {
+            let _busy = self.state.busy.start();
             let packet = match item {
                 Item::Frame(packet) => packet,
                 Item::Gap => {
                     clock = None;
                     frames.clear();
-                    if let Some((_, d)) = &mut decoder
-                        && d.interrupted().is_err()
-                    {
-                        decoder = None;
+                    if let Some((_, d)) = &mut decoder {
+                        let before = d.counters();
+                        let result = d.interrupted();
+                        self.count(before, d.counters(), 0);
+                        if result.is_err() {
+                            decoder = None;
+                        }
                     }
                     self.slate_put(Job::Lost);
                     continue;
                 }
             };
             if needs_key && !packet.key {
+                self.state.update(|s| s.dropped_error += 1);
                 continue;
             }
             needs_key = false;
@@ -256,9 +262,12 @@ impl Eye {
             }
             frames.push_back((packet.arrival.pts, taken, packet.received));
 
+            // Lost if something fails: this frame, or the pictures that came out.
+            let mut lost = 1;
             let result = self
                 .decode(&packet, &mut decoder, &pool)
                 .and_then(|pictures| {
+                    lost = pictures.len() as u64;
                     for picture in pictures {
                         let Some(at) = frames.iter().position(|f| f.0 == picture.timestamp) else {
                             continue;
@@ -290,10 +299,18 @@ impl Eye {
                         } else {
                             self.state.update(|s| s.quiet += 1);
                         }
+                        lost -= 1;
                     }
                     Ok(())
                 });
+            if lost > 0 {
+                self.state.update(|s| s.dropped_error += lost);
+            }
             if let Err(e) = result {
+                // Without a working card every camera fails for ever. Only a new
+                // process can get a new connection to it.
+                let card = self.cuda.finish();
+                card.with_context(|| format!("the graphics card stopped working: {e:#}"))?;
                 // The stream continues when a new group of frames begins.
                 (decoder, needs_key) = (None, true);
                 let text = format!("{e:#}");
@@ -302,11 +319,23 @@ impl Eye {
                     problem.clone_from(&text);
                 }
                 self.state.update(|s| s.error = Some(text));
+                // Events must not stay open while nobody is looking.
+                self.slate_put(Job::Lost);
             } else if !problem.is_empty() && packet.key {
                 problem.clear();
                 self.state.update(|s| s.error = None);
             }
         }
+        Ok(())
+    }
+
+    fn count(&self, before: gpu::Counters, after: gpu::Counters, pictures: usize) {
+        self.state.update(|s| {
+            s.decoded += after.decoded - before.decoded;
+            s.damaged += after.damaged - before.damaged;
+            s.dropped_memory += after.dropped - before.dropped;
+            s.selected += pictures as u64 + after.dropped - before.dropped;
+        });
     }
 
     fn slate_put(&self, job: Job) {
@@ -338,14 +367,8 @@ impl Eye {
         };
         let before = decoder.counters();
         let result = decoder.push(&packet.data, packet.arrival.pts);
-        let after = decoder.counters();
-        self.state.update(|s| {
-            s.decoded += after.decoded - before.decoded;
-            s.damaged += after.damaged - before.damaged;
-            s.dropped_memory += after.dropped - before.dropped;
-            let pictures = result.as_ref().map_or(0, Vec::len) as u64;
-            s.selected += pictures + after.dropped - before.dropped;
-        });
+        let pictures = result.as_ref().map_or(0, Vec::len);
+        self.count(before, decoder.counters(), pictures);
         result
     }
 

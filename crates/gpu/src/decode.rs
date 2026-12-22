@@ -224,10 +224,6 @@ impl Decoder {
         pool: Pool,
         wanted: impl FnMut(i64) -> bool + Send + 'static,
     ) -> Result<Self> {
-        let mut decoder = Self {
-            parser: null_mut(),
-            state: null_mut(),
-        };
         let state = Box::new(State {
             cuda: cuda.clone(),
             api: VideoApi::load()?,
@@ -243,7 +239,11 @@ impl Decoder {
             problem: None,
         });
         let create_parser = state.api.create_parser;
-        decoder.state = Box::into_raw(state);
+        // From here on dropping it cleans up, so nothing may fail before.
+        let mut decoder = Self {
+            parser: null_mut(),
+            state: Box::into_raw(state),
+        };
         let mut params = ParserParams {
             codec: codec.number(),
             max_surfaces: 1,
@@ -398,6 +398,7 @@ impl State {
             // SAFETY: the parser asks for a new format only between pictures.
             unsafe { (self.api.destroy_decoder)(self.decoder) };
             self.decoder = null_mut();
+            self.format = None;
         }
         let d = format.display;
         let (width, height) = ((d.right - d.left).max(0), (d.bottom - d.top).max(0));
@@ -475,8 +476,8 @@ impl State {
             reserved2: [null_mut(); 8],
         };
         let (mut address, mut pitch): (DevicePtr, c_uint) = (0, 0);
-        // SAFETY: the decoder exists, because the parser announces the format
-        // before the first picture. All pointers are valid for the calls.
+        // SAFETY: the decoder exists, because `format` is set only together
+        // with it. All pointers are valid for the calls.
         let (code, status_code) = unsafe {
             let code = (self.api.map)(
                 self.decoder,
@@ -493,7 +494,9 @@ impl State {
             self.counters.damaged += 1;
             Ok(None)
         } else {
-            self.copy(address, pitch as usize, &format)
+            let copied = self.copy(address, pitch as usize, &format);
+            // Copying may go on after the call; the picture has to stay for it.
+            self.cuda.finish().and(copied)
         };
         // SAFETY: the picture was mapped above and is unmapped exactly once.
         let code = unsafe { (self.api.unmap)(self.decoder, address) };

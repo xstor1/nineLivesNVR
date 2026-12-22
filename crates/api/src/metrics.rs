@@ -130,7 +130,7 @@ fn recording(p: &mut Page, now: i64, r: &RecorderStatus, cameras: &BTreeMap<Stri
             "Packets lost on the way.",
             |c| c.lost_packets,
         ),
-        ("camera_connections_total", "Successful connections.", |c| {
+        ("camera_connections_total", "Attempts to connect.", |c| {
             c.connections
         }),
         ("camera_write_errors_total", "Failed writes.", |c| {
@@ -184,7 +184,10 @@ fn analysis(p: &mut Page, now: i64, a: &AnalyzerStatus, cameras: &BTreeMap<Strin
     p.cameras(
         cameras,
         ("detect_running", GAUGE, "Whether the camera is analysed."),
-        |c| Some(u8::from(up && c.state == DetectState::Running)),
+        |c| {
+            let running = c.state == DetectState::Running && c.error.is_none();
+            Some(u8::from(up && running))
+        },
     );
     let name = "detect_frames_total";
     p.head(name, COUNTER, "Frames that got to a stage of the analysis.");
@@ -211,13 +214,14 @@ fn analysis(p: &mut Page, now: i64, a: &AnalyzerStatus, cameras: &BTreeMap<Strin
             ("queue", c.dropped_queue),
             ("memory", c.dropped_memory),
             ("late", c.dropped_late),
+            ("error", c.dropped_error),
         ] {
             p.line(name, &[("camera", camera), ("reason", reason)], value);
         }
     }
     type Counter = (&'static str, &'static str, fn(&DetectStatus) -> u64);
     let counters: [Counter; 3] = [
-        ("detect_connections_total", "Successful connections.", |c| {
+        ("detect_connections_total", "Attempts to connect.", |c| {
             c.connections
         }),
         ("detect_events_total", "Events that began.", |c| c.events),
@@ -241,12 +245,7 @@ async fn allowed(app: &Shared, headers: &HeaderMap) -> bool {
     let Some((name, password)) = crate::login::basic(headers) else {
         return false;
     };
-    let Ok(_turn) = app.login_queue.acquire().await else {
-        return false;
-    };
-    let app = app.clone();
-    let check = move || app.logins.check(&name, password.reveal());
-    tokio::task::spawn_blocking(check).await.unwrap_or(false)
+    crate::check_password(app, name, password).await == Some(true)
 }
 
 pub async fn metrics(State(app): State<Shared>, headers: HeaderMap) -> Response {

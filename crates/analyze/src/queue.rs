@@ -137,10 +137,14 @@ impl<T> Slate<T> {
         }
     }
 
-    /// Returns the picture that has waited in vain, if there was one.
+    /// Returns the picture that has waited in vain, if there was one. The camera
+    /// keeps its place in the line, or one that is fast would never get a turn.
     pub fn put(&self, camera: usize, job: T) -> Option<T> {
         let mut state = lock(&self.state);
-        let old = state.slots.get_mut(camera)?.replace((Instant::now(), job));
+        let slot = state.slots.get_mut(camera)?;
+        let old = slot.take();
+        let since = old.as_ref().map_or_else(Instant::now, |(since, _)| *since);
+        *slot = Some((since, job));
         self.changed.notify_one();
         old.map(|(_, job)| job)
     }
@@ -281,6 +285,12 @@ mod tests {
         let started = Instant::now();
         assert_eq!(slate.take(2, Duration::from_millis(30)), [(1, "b2")]);
         assert!(started.elapsed() >= Duration::from_millis(25));
+        // Being replaced does not move a camera to the end of the line.
+        slate.put(3, "d1");
+        std::thread::sleep(Duration::from_millis(2));
+        slate.put(0, "a");
+        slate.put(3, "d2");
+        assert_eq!(slate.take(1, Duration::from_secs(9)), [(3, "d2")]);
         slate.close();
         assert!(slate.take(2, Duration::ZERO).is_empty());
     }
