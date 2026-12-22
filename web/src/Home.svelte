@@ -96,7 +96,6 @@
   /* Something is in front of the camera right now. */
   a.busy {
     border-color: var(--ink);
-    box-shadow: 0 0 0 1px var(--ink);
   }
   .name {
     display: flex;

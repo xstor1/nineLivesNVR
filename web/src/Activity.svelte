@@ -172,7 +172,7 @@
         {/each}
       </tbody>
     </table>
-    <p class="small mute">The darker or stronger the field, the more events began in that hour. Choose one to see them.</p>
+    <p class="small mute">The stronger the shade, the more events began in that hour. Choose a field to see them. <span class="phone">The first row is the time before noon.</span></p>
   </section>
 {/if}
 
@@ -273,7 +273,13 @@
     text-align: center;
     --behind: var(--bg);
   }
+  .phone {
+    display: none;
+  }
   @media (max-width: 760px) {
+    .phone {
+      display: inline;
+    }
     section {
       padding: 12px;
     }

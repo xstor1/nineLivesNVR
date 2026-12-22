@@ -24,7 +24,7 @@
   import Picture from "./Picture.svelte";
   import Player from "./Player.svelte";
   import SaveBar from "./SaveBar.svelte";
-  import { around } from "./save.ts";
+  import { around, aroundEvent } from "./save.ts";
   import { isOffline, lastSeen, offlineSince, present, summary, trouble } from "./status.ts";
   import TimeBar from "./TimeBar.svelte";
   import {
@@ -327,7 +327,7 @@
     return recorded.some(([a, b]) => b > from && a < to);
   }
   function openSave() {
-    chosen = chosen ? undefined : around(at, now);
+    chosen = chosen ? undefined : event ? aroundEvent(event, now) : around(at, now);
   }
   /** As large as the camera sends it, and never squeezed. */
   async function picture(): Promise<Blob | undefined> {
@@ -407,7 +407,7 @@
     {:else}Live now{/if}
   {/snippet}
   {#snippet actions()}
-    {#if detected}<a class="button" href="#events?camera={name}">Events</a>{/if}
+    {#if detected}<a class="button desk" href="#events?camera={name}">Events</a>{/if}
     <button
       class="button icon"
       type="button"
@@ -585,6 +585,7 @@
           <button type="button" aria-pressed={span === length} onclick={() => (span = length)}>{title}</button>
         {/each}
       </div>
+      {#if detected}<a class="button events" href="#events?camera={name}">All events of this camera</a>{/if}
     </div>
   </section>
 
@@ -706,6 +707,9 @@
   .note span + button {
     margin-left: 0;
   }
+  .events {
+    display: none;
+  }
   .about {
     display: flex;
     align-items: center;
@@ -763,8 +767,8 @@
   .speed {
     grid-area: speed;
     justify-self: end;
-    width: 78px;
-    padding: 0 8px;
+    width: 84px;
+    padding: 0 28px 0 12px;
   }
   .live {
     grid-area: live;
@@ -891,14 +895,22 @@
     .desk {
       display: none;
     }
+    .events {
+      grid-area: events;
+      display: inline-grid;
+    }
     .about {
       padding: 10px 14px 0;
     }
     .words {
+      display: -webkit-box;
       white-space: normal;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 3;
+      line-clamp: 3;
     }
     .controls {
-      grid-template: "time live" auto "bar bar" auto "spans spans" auto "moves speed" auto / 1fr auto;
+      grid-template: "time live" auto "bar bar" auto "spans spans" auto "moves speed" auto "events events" auto / 1fr auto;
       padding: 14px 14px 16px;
     }
     .moves .button {

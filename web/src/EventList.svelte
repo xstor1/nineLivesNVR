@@ -137,7 +137,21 @@
 
   /** Loads more when the end of the list comes near. */
   function reaching(node: HTMLElement) {
-    const observer = new IntersectionObserver((e) => e[0]?.isIntersecting && older(), { rootMargin: "600px" });
+    let near = false;
+    const load = async () => {
+      // Many events may become one card, and then the end stays where it is. It is not worth loading everything.
+      for (let i = 0; i < 5 && near && next; i++) {
+        await older();
+        await new Promise(requestAnimationFrame);
+      }
+    };
+    const observer = new IntersectionObserver(
+      (e) => {
+        near = e.at(-1)?.isIntersecting ?? false;
+        void load();
+      },
+      { rootMargin: "600px" },
+    );
     observer.observe(node);
     return () => observer.disconnect();
   }
@@ -187,8 +201,8 @@
     <a class="button icon" href="#home" aria-label="Back to all cameras" title="Back to all cameras"><Icon name="back" /></a>
   {/snippet}
   {#snippet detail()}{searching
-      ? "The closest to the description first"
-      : filtered ? "What fits the filters, the newest first" : "Everything the cameras noticed, the newest first"}{/snippet}
+      ? "Closest to the description first"
+      : filtered ? "Filtered, newest first" : "Newest first"}{/snippet}
   {#snippet actions()}
     <a class="button" href="#activity">Activity</a>
   {/snippet}
@@ -204,7 +218,7 @@
       name="text"
       maxlength="300"
       aria-label="Describe what to look for"
-      placeholder="Such as “man with a red backpack”"
+      placeholder="Try “man with a red bag”"
       autocomplete="off"
       enterkeyhint="search"
       value={choice.text ?? ""}
@@ -387,19 +401,6 @@
   .text > :nth-child(even) {
     text-align: right;
   }
-  /* A day does not fit beside the name. */
-  .text.long > .time {
-    grid-row: 3;
-    grid-column: 1 / -1;
-    font-size: 13px;
-    line-height: 18px;
-    text-align: left;
-  }
-  .text.long > :nth-child(4) {
-    grid-row: 1;
-    grid-column: 2;
-    line-height: 20px;
-  }
   .text > .about {
     grid-column: 1 / -1;
     display: -webkit-box;
@@ -439,5 +440,38 @@
     .text {
       padding: 8px 11px 9px;
     }
+  }
+  /* A day does not fit beside the name, and on a phone hardly anything does. */
+  @media (max-width: 760px) {
+    .text > .time {
+      grid-row: 3;
+      grid-column: 1 / -1;
+      font-size: 13px;
+      line-height: 18px;
+      text-align: left;
+    }
+    .text > :nth-child(4) {
+      grid-row: 1;
+      grid-column: 2;
+      line-height: 20px;
+    }
+    .text > .place {
+      grid-column: 1 / -1;
+    }
+  }
+  .text.long > .time {
+    grid-row: 3;
+    grid-column: 1 / -1;
+    font-size: 13px;
+    line-height: 18px;
+    text-align: left;
+  }
+  .text.long > :nth-child(4) {
+    grid-row: 1;
+    grid-column: 2;
+    line-height: 20px;
+  }
+  .text.long > .place {
+    grid-column: 1 / -1;
   }
 </style>

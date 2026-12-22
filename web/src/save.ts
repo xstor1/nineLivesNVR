@@ -12,6 +12,12 @@ export function around(at: number, now: number): Range {
   return [to - 2 * AROUND, to];
 }
 
+/** A whole event with a little before and after it. */
+export function aroundEvent(e: { start_ms: number; last_ms: number }, now: number): Range {
+  const from = e.start_ms - 5 * SECOND;
+  return [from, Math.min(e.last_ms + 5 * SECOND, now, from + LONGEST)];
+}
+
 /** Moves one end. If it passes the other one, that goes along. */
 export function moveStart([from, to]: Range, ms: number, now: number): Range {
   const kept = Math.min(Math.max(to - from, SECOND), LONGEST);

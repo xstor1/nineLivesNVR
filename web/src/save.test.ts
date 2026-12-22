@@ -1,12 +1,18 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { around, fileName, lasts, LONGEST, moveEnd, moveStart } from "./save.ts";
+import { around, aroundEvent, fileName, lasts, LONGEST, moveEnd, moveStart } from "./save.ts";
 
 const now = 10_000_000;
 
 test("a minute around the moment, nothing from the future", () => {
   assert.deepEqual(around(5_000_000, now), [4_970_000, 5_030_000]);
   assert.deepEqual(around(now, now), [now - 60_000, now]);
+});
+
+test("an event is saved with its surroundings", () => {
+  assert.deepEqual(aroundEvent({ start_ms: 100_000, last_ms: 120_000 }, now), [95_000, 125_000]);
+  assert.deepEqual(aroundEvent({ start_ms: 100_000, last_ms: 120_000 }, 121_000), [95_000, 121_000]);
+  assert.deepEqual(aroundEvent({ start_ms: 5000, last_ms: 9 * LONGEST }, 99 * LONGEST), [0, LONGEST]);
 });
 
 test("an end that passes the other one takes it along", () => {
