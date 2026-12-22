@@ -153,6 +153,9 @@ def ship(out, name, folder):
         )
     for file in ("tokens.bin", "pieces.bin"):
         shutil.copy(out / f"{name}-{file}", folder / file)
+    # The weights would be readable for their owner only.
+    for file in folder.iterdir():
+        file.chmod(0o644)
 
 
 def main():
