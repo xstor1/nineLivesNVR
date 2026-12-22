@@ -1,0 +1,19 @@
+[package]
+name = "receive"
+description = "Connects to camera streams and keeps track of their time"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+config = { path = "../config" }
+futures = { version = "0.3", default-features = false }
+index = { path = "../index" }
+retina = "0.4.22"
+tokio = { version = "1", features = ["rt", "time"] }
+tracing = "0.1"

@@ -8,7 +8,6 @@ mod camera;
 mod disk;
 mod mp4;
 mod shared;
-mod timeline;
 mod writer;
 
 use std::fs::File;
@@ -19,14 +18,15 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail, ensure};
 use config::{Config, Transport};
 use index::{Index, RecorderStatus};
+use receive::now_ms;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::{Semaphore, mpsc, oneshot};
 use tokio::task::JoinSet;
 use tracing::{error, info, warn};
 
-use crate::camera::{QUEUE_FRAMES, QUEUE_KB, Receiver};
+use crate::camera::{QUEUE_FRAMES, QUEUE_KB, Recording};
 use crate::disk::Retention;
-use crate::shared::{CameraState, Shared, lock, now_ms};
+use crate::shared::{CameraState, Shared, lock};
 use crate::writer::Writer;
 
 const COMMIT_EVERY: Duration = Duration::from_secs(1);
@@ -108,7 +108,7 @@ pub async fn run(config: Config) -> Result<()> {
         let (queue, incoming) = mpsc::channel(QUEUE_FRAMES);
         let writer = Writer::new(shared.clone(), state.clone());
         writers.push(thread(&camera.name, move || writer.run(incoming))?);
-        let receiver = Receiver {
+        let receiver = Recording {
             camera: camera.clone(),
             state: state.clone(),
             queue,

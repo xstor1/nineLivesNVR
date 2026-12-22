@@ -10,12 +10,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use index::{MAX_SEGMENT_MS, Segment, TICKS_PER_S};
+use receive::{Arrival, JUMP_MS, Timeline, to_ms};
 use tokio::sync::{OwnedSemaphorePermit, mpsc};
 use tracing::{error, warn};
 
 use crate::mp4::{self, Sample, StreamInfo};
 use crate::shared::{CameraState, Shared, lock};
-use crate::timeline::{Arrival, JUMP_MS, Timeline, to_ms};
 
 /// Files stay within this time as long as the camera sends enough keyframes.
 const SEGMENT_MS: i64 = 10_000;

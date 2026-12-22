@@ -10,10 +10,11 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use config::Config;
 use index::{Index, Segment};
+use receive::now_ms;
 use tracing::{error, info, warn};
 
 use crate::mp4;
-use crate::shared::{Shared, lock, now_ms};
+use crate::shared::{Shared, lock};
 
 /// Opens the index for writing. A damaged one is put aside and built again.
 pub fn open_index(path: &Path) -> Result<Index> {
