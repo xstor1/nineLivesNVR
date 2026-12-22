@@ -1,0 +1,21 @@
+[package]
+name = "events"
+description = "Database of detected events"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+config = { path = "../config" }
+index = { path = "../index" }
+rusqlite = "0.44"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"

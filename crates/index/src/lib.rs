@@ -172,34 +172,44 @@ fn segment(row: &Row<'_>) -> Result<Segment> {
 const COLUMNS: &str = "camera, start_ms, duration_ms, media_start, media_duration, bytes, \
     init_len, key, done, lost_packets, codec, width, height";
 
+/// Opens a database of this program for its only writer and upgrades it. Each
+/// migration raises the version by one.
+pub fn open(path: &Path, migrations: &[&str]) -> Result<Connection> {
+    let mut conn = Connection::open(path)?;
+    conn.busy_timeout(Duration::from_secs(5))?;
+    conn.pragma_update(None, "journal_mode", "WAL")?;
+    // A power failure may take the last seconds, but does not damage the file.
+    conn.pragma_update(None, "synchronous", "NORMAL")?;
+    let version: u32 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    if version as usize > migrations.len() {
+        return Err(Error::InvalidParameterName(format!(
+            "database version {version} was made by a newer program"
+        )));
+    }
+    for (number, sql) in (1u32..).zip(migrations).skip(version as usize) {
+        let tx = conn.transaction()?;
+        tx.execute_batch(sql)?;
+        tx.pragma_update(None, "user_version", number)?;
+        tx.commit()?;
+    }
+    Ok(conn)
+}
+
+pub fn open_read_only(path: &Path) -> Result<Connection> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = Connection::open_with_flags(path, flags)?;
+    conn.busy_timeout(Duration::from_secs(2))?;
+    Ok(conn)
+}
+
 impl Index {
     /// Opens the database for writing and upgrades it if needed.
     pub fn open(path: &Path) -> Result<Self> {
-        let mut conn = Connection::open(path)?;
-        conn.busy_timeout(Duration::from_secs(5))?;
-        conn.pragma_update(None, "journal_mode", "WAL")?;
-        // Losing the last seconds of the index is harmless, files are the truth.
-        conn.pragma_update(None, "synchronous", "NORMAL")?;
-        let version: u32 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        if version as usize > MIGRATIONS.len() {
-            return Err(Error::InvalidParameterName(format!(
-                "database version {version} was made by a newer program"
-            )));
-        }
-        for (number, sql) in (1u32..).zip(MIGRATIONS).skip(version as usize) {
-            let tx = conn.transaction()?;
-            tx.execute_batch(sql)?;
-            tx.pragma_update(None, "user_version", number)?;
-            tx.commit()?;
-        }
-        Ok(Self { conn })
+        open(path, MIGRATIONS).map(|conn| Self { conn })
     }
 
     pub fn open_read_only(path: &Path) -> Result<Self> {
-        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-        let conn = Connection::open_with_flags(path, flags)?;
-        conn.busy_timeout(Duration::from_secs(2))?;
-        Ok(Self { conn })
+        open_read_only(path).map(|conn| Self { conn })
     }
 
     /// Whether `error` means that the file is damaged, not just unavailable.

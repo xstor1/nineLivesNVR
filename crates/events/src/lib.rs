@@ -1,0 +1,449 @@
+//! Database of events: what was seen, where and when.
+//!
+//! Only `analyze` writes to it. Times are wall clock time in milliseconds since
+//! 1970, the same as in the index of recordings, so an event leads directly to
+//! the place in the recording.
+
+mod status;
+
+use std::path::Path;
+
+use config::Object;
+use rusqlite::{Connection, OptionalExtension, Row, params, types::Value};
+use serde::Serialize;
+
+pub use index::{Error, Result};
+pub use status::{AnalyzerStatus, DetectState, DetectStatus, Histogram};
+
+const MIGRATIONS: &[&str] = &["
+    CREATE TABLE event (
+        id       INTEGER PRIMARY KEY,
+        camera   TEXT    NOT NULL,
+        object   TEXT    NOT NULL,
+        start_ms INTEGER NOT NULL,
+        last_ms  INTEGER NOT NULL,
+        end_ms   INTEGER,
+        score    REAL    NOT NULL,
+        best_ms  INTEGER NOT NULL,
+        x REAL NOT NULL, y REAL NOT NULL, w REAL NOT NULL, h REAL NOT NULL,
+        zones    TEXT    NOT NULL
+    );
+    CREATE INDEX event_by_time ON event (start_ms, id);
+    CREATE INDEX event_by_camera ON event (camera, start_ms, id);
+    CREATE INDEX event_open ON event (id) WHERE end_ms IS NULL;
+    CREATE TABLE point (
+        event   INTEGER NOT NULL,
+        time_ms INTEGER NOT NULL,
+        x REAL NOT NULL, y REAL NOT NULL, w REAL NOT NULL, h REAL NOT NULL,
+        score   REAL    NOT NULL,
+        PRIMARY KEY (event, time_ms)
+    ) WITHOUT ROWID;
+    CREATE TABLE thumbnail (
+        event INTEGER PRIMARY KEY,
+        jpeg  BLOB NOT NULL
+    );
+    CREATE TABLE status (
+        name TEXT PRIMARY KEY,
+        json TEXT NOT NULL
+    ) WITHOUT ROWID;
+"];
+
+/// Left, top, width and height relative to the picture, from 0 to 1.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize)]
+pub struct Area {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Event {
+    pub id: i64,
+    pub camera: String,
+    pub object: Object,
+    pub start_ms: i64,
+    /// When the object was seen for the last time so far.
+    pub last_ms: i64,
+    /// `None` while it goes on.
+    pub end_ms: Option<i64>,
+    /// The highest score of all detections and where and when it was.
+    pub score: f32,
+    pub best_ms: i64,
+    pub area: Area,
+    /// Zones the object has been in, in the order of entering.
+    pub zones: Vec<String>,
+}
+
+/// One place of the way an object took.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct Point {
+    pub time_ms: i64,
+    #[serde(flatten)]
+    pub area: Area,
+    pub score: f32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Change {
+    /// A new event or a new state of a known one.
+    Event(Event),
+    Point(i64, Point),
+    Thumbnail(i64, Vec<u8>),
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Filter {
+    /// Empty lists do not limit anything.
+    pub cameras: Vec<String>,
+    pub objects: Vec<Object>,
+    pub zone: Option<String>,
+    pub min_score: Option<f32>,
+    /// Events that overlap this time.
+    pub from_ms: Option<i64>,
+    pub to_ms: Option<i64>,
+    /// Continues after the last event of the previous page.
+    pub before: Option<(i64, i64)>,
+    pub limit: u32,
+}
+
+const COLUMNS: &str =
+    "id, camera, object, start_ms, last_ms, end_ms, score, best_ms, x, y, w, h, zones";
+
+fn area(row: &Row<'_>, first: usize) -> Result<Area> {
+    Ok(Area {
+        x: row.get(first)?,
+        y: row.get(first + 1)?,
+        w: row.get(first + 2)?,
+        h: row.get(first + 3)?,
+    })
+}
+
+fn event(row: &Row<'_>) -> Result<Event> {
+    let object: String = row.get(2)?;
+    let zones: String = row.get(12)?;
+    Ok(Event {
+        id: row.get(0)?,
+        camera: row.get(1)?,
+        object: Object::from_name(&object)
+            .ok_or_else(|| Error::InvalidParameterName(format!("unknown object {object:?}")))?,
+        start_ms: row.get(3)?,
+        last_ms: row.get(4)?,
+        end_ms: row.get(5)?,
+        score: row.get(6)?,
+        best_ms: row.get(7)?,
+        area: area(row, 8)?,
+        zones: serde_json::from_str(&zones).unwrap_or_default(),
+    })
+}
+
+pub struct Events {
+    conn: Connection,
+}
+
+impl Events {
+    pub fn open(path: &Path) -> Result<Self> {
+        index::open(path, MIGRATIONS).map(|conn| Self { conn })
+    }
+    pub fn open_read_only(path: &Path) -> Result<Self> {
+        index::open_read_only(path).map(|conn| Self { conn })
+    }
+
+    pub fn next_id(&self) -> Result<i64> {
+        let sql = "SELECT coalesce(max(id), 0) + 1 FROM event";
+        self.conn.query_row(sql, [], |r| r.get(0))
+    }
+
+    /// Ends events that a crash or a power failure left open.
+    pub fn end_unfinished(&self) -> Result<usize> {
+        let sql = "UPDATE event SET end_ms = last_ms WHERE end_ms IS NULL";
+        self.conn.execute(sql, [])
+    }
+
+    pub fn apply(&mut self, changes: &[Change]) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        for change in changes {
+            match change {
+                Change::Event(e) => {
+                    let zones = serde_json::to_string(&e.zones).unwrap_or_else(|_| "[]".into());
+                    let a = e.area;
+                    tx.prepare_cached(&format!(
+                        "INSERT OR REPLACE INTO event ({COLUMNS}) \
+                         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)"
+                    ))?
+                    .execute(params![
+                        e.id,
+                        e.camera,
+                        e.object.name(),
+                        e.start_ms,
+                        e.last_ms,
+                        e.end_ms,
+                        e.score,
+                        e.best_ms,
+                        a.x,
+                        a.y,
+                        a.w,
+                        a.h,
+                        zones
+                    ])?;
+                }
+                Change::Point(event, p) => {
+                    let a = p.area;
+                    tx.prepare_cached("INSERT OR REPLACE INTO point VALUES (?,?,?,?,?,?,?)")?
+                        .execute(params![event, p.time_ms, a.x, a.y, a.w, a.h, p.score])?;
+                }
+                Change::Thumbnail(event, jpeg) => {
+                    tx.prepare_cached("INSERT OR REPLACE INTO thumbnail VALUES (?,?)")?
+                        .execute(params![event, jpeg])?;
+                }
+            }
+        }
+        tx.commit()
+    }
+
+    /// The newest events first.
+    pub fn list(&self, filter: &Filter) -> Result<Vec<Event>> {
+        let mut terms = vec!["1".to_owned()];
+        let mut values: Vec<Value> = Vec::new();
+        let mut one_of = |column: &str, list: Vec<String>| {
+            if !list.is_empty() {
+                terms.push(format!("{column} IN ({})", vec!["?"; list.len()].join(",")));
+                values.extend(list.into_iter().map(Value::from));
+            }
+        };
+        one_of("camera", filter.cameras.clone());
+        let objects = filter.objects.iter().map(|o| o.name().to_owned());
+        one_of("object", objects.collect());
+        if let Some(zone) = &filter.zone {
+            terms.push("EXISTS (SELECT 1 FROM json_each(zones) WHERE value = ?)".into());
+            values.push(zone.clone().into());
+        }
+        if let Some(score) = filter.min_score {
+            terms.push("score >= ?".into());
+            values.push(f64::from(score).into());
+        }
+        if let Some(from) = filter.from_ms {
+            terms.push("last_ms >= ?".into());
+            values.push(from.into());
+        }
+        if let Some(to) = filter.to_ms {
+            terms.push("start_ms < ?".into());
+            values.push(to.into());
+        }
+        if let Some((start_ms, id)) = filter.before {
+            terms.push("(start_ms, id) < (?, ?)".into());
+            values.extend([start_ms.into(), id.into()]);
+        }
+        values.push(i64::from(filter.limit).into());
+        let sql = format!(
+            "SELECT {COLUMNS} FROM event WHERE {} ORDER BY start_ms DESC, id DESC LIMIT ?",
+            terms.join(" AND ")
+        );
+        self.conn
+            .prepare_cached(&sql)?
+            .query_map(rusqlite::params_from_iter(values), event)?
+            .collect()
+    }
+
+    pub fn get(&self, id: i64) -> Result<Option<Event>> {
+        let sql = format!("SELECT {COLUMNS} FROM event WHERE id = ?");
+        self.conn.query_row(&sql, [id], event).optional()
+    }
+
+    pub fn points(&self, id: i64) -> Result<Vec<Point>> {
+        let sql = "SELECT time_ms, x, y, w, h, score FROM point WHERE event = ? ORDER BY time_ms";
+        let read = |row: &Row<'_>| {
+            Ok(Point {
+                time_ms: row.get(0)?,
+                area: area(row, 1)?,
+                score: row.get(5)?,
+            })
+        };
+        self.conn
+            .prepare_cached(sql)?
+            .query_map([id], read)?
+            .collect()
+    }
+
+    pub fn thumbnail(&self, id: i64) -> Result<Option<Vec<u8>>> {
+        let sql = "SELECT jpeg FROM thumbnail WHERE event = ?";
+        self.conn.query_row(sql, [id], |r| r.get(0)).optional()
+    }
+
+    /// Deletes at most `limit` finished events older than the given time.
+    pub fn forget_before(&mut self, time_ms: i64, limit: u32) -> Result<usize> {
+        let tx = self.conn.transaction()?;
+        let ids: Vec<i64> = tx
+            .prepare_cached(
+                "SELECT id FROM event WHERE start_ms < ? AND end_ms IS NOT NULL \
+                 ORDER BY start_ms LIMIT ?",
+            )?
+            .query_map(params![time_ms, limit], |r| r.get(0))?
+            .collect::<Result<_>>()?;
+        for sql in [
+            "DELETE FROM point WHERE event = ?",
+            "DELETE FROM thumbnail WHERE event = ?",
+            "DELETE FROM event WHERE id = ?",
+        ] {
+            let mut statement = tx.prepare_cached(sql)?;
+            for id in &ids {
+                statement.execute([id])?;
+            }
+        }
+        tx.commit()?;
+        Ok(ids.len())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample(id: i64, camera: &str, object: Object, start_ms: i64) -> Event {
+        Event {
+            id,
+            camera: camera.into(),
+            object,
+            start_ms,
+            last_ms: start_ms + 500,
+            end_ms: Some(start_ms + 500),
+            score: 0.75,
+            best_ms: start_ms + 100,
+            area: Area {
+                x: 0.1,
+                y: 0.2,
+                w: 0.3,
+                h: 0.4,
+            },
+            zones: vec!["gate \"A\"".into()],
+        }
+    }
+
+    fn open() -> (tempfile::TempDir, Events) {
+        let dir = tempfile::tempdir().unwrap();
+        let events = Events::open(&dir.path().join("events.db")).unwrap();
+        (dir, events)
+    }
+
+    #[test]
+    fn events_come_back_as_they_were_saved() {
+        let (dir, mut events) = open();
+        assert_eq!(events.next_id().unwrap(), 1);
+        let mut e = sample(1, "gate", Object::Dog, 1000);
+        e.end_ms = None;
+        let point = |t| Point {
+            time_ms: t,
+            area: e.area,
+            score: 0.5,
+        };
+        events
+            .apply(&[
+                Change::Event(e.clone()),
+                Change::Point(1, point(1200)),
+                Change::Point(1, point(1000)),
+                Change::Thumbnail(1, vec![1, 2, 3]),
+            ])
+            .unwrap();
+        let reader = Events::open_read_only(&dir.path().join("events.db")).unwrap();
+        assert_eq!(reader.get(1).unwrap(), Some(e.clone()));
+        assert_eq!(reader.points(1).unwrap(), [point(1000), point(1200)]);
+        assert_eq!(reader.thumbnail(1).unwrap(), Some(vec![1, 2, 3]));
+        assert_eq!(reader.get(2).unwrap(), None);
+        // After a crash the event ends when the object was last seen.
+        assert_eq!(events.end_unfinished().unwrap(), 1);
+        assert_eq!(reader.get(1).unwrap().unwrap().end_ms, Some(1500));
+        assert_eq!(events.next_id().unwrap(), 2);
+    }
+
+    #[test]
+    fn filters_and_pages_fit_together() {
+        let (_dir, mut events) = open();
+        let changes: Vec<_> = (0..20)
+            .map(|i| {
+                let camera = if i % 2 == 0 { "a" } else { "b" };
+                let object = if i % 5 == 0 {
+                    Object::Car
+                } else {
+                    Object::Person
+                };
+                // Two events at a time share a start.
+                Change::Event(sample(i, camera, object, i / 2 * 1000))
+            })
+            .collect();
+        events.apply(&changes).unwrap();
+        let ids =
+            |f: &Filter| -> Vec<i64> { events.list(f).unwrap().iter().map(|e| e.id).collect() };
+        let mut filter = Filter {
+            limit: 7,
+            ..Filter::default()
+        };
+        let mut all = Vec::new();
+        loop {
+            let page = events.list(&filter).unwrap();
+            let Some(last) = page.last() else { break };
+            filter.before = Some((last.start_ms, last.id));
+            all.extend(page.iter().map(|e| e.id));
+        }
+        assert_eq!(all, (0..20).rev().collect::<Vec<_>>());
+
+        let base = Filter {
+            limit: 100,
+            ..Filter::default()
+        };
+        let cars = Filter {
+            cameras: vec!["a".into()],
+            objects: vec![Object::Car, Object::Cat],
+            ..base.clone()
+        };
+        assert_eq!(ids(&cars), [10, 0]);
+        // Events that merely reach into the time are included.
+        let time = Filter {
+            from_ms: Some(2500),
+            to_ms: Some(4000),
+            ..base.clone()
+        };
+        assert_eq!(ids(&time), [7, 6, 5, 4]);
+        let zone = |name: &str| Filter {
+            zone: Some(name.into()),
+            ..base.clone()
+        };
+        assert_eq!(ids(&zone("gate \"A\"")).len(), 20);
+        assert!(ids(&zone("gate")).is_empty());
+        assert!(
+            ids(&Filter {
+                min_score: Some(0.8),
+                ..base.clone()
+            })
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn old_events_are_forgotten_completely() {
+        let (_dir, mut events) = open();
+        let mut open_event = sample(3, "a", Object::Cat, 0);
+        open_event.end_ms = None;
+        let area = Area::default();
+        events
+            .apply(&[
+                Change::Event(sample(1, "a", Object::Cat, 1000)),
+                Change::Point(
+                    1,
+                    Point {
+                        time_ms: 1000,
+                        area,
+                        score: 0.5,
+                    },
+                ),
+                Change::Thumbnail(1, vec![1]),
+                Change::Event(sample(2, "a", Object::Cat, 5000)),
+                Change::Event(open_event),
+            ])
+            .unwrap();
+        assert_eq!(events.forget_before(5000, 100).unwrap(), 1);
+        assert_eq!(events.get(1).unwrap(), None);
+        assert!(events.points(1).unwrap().is_empty());
+        assert_eq!(events.thumbnail(1).unwrap(), None);
+        assert!(events.get(2).unwrap().is_some() && events.get(3).unwrap().is_some());
+    }
+}
