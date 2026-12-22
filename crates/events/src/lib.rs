@@ -4,6 +4,7 @@
 //! 1970, the same as in the index of recordings, so an event leads directly to
 //! the place in the recording.
 
+mod search;
 mod status;
 
 use std::path::Path;
@@ -13,9 +14,11 @@ use rusqlite::{Connection, OptionalExtension, Row, params, types::Value};
 use serde::Serialize;
 
 pub use index::{Error, Result};
-pub use status::{AnalyzerStatus, DetectState, DetectStatus, Histogram};
+pub use search::{MOST_PICTURES, Picture};
+pub use status::{AnalyzerStatus, DetectState, DetectStatus, Histogram, SearchStatus};
 
-const MIGRATIONS: &[&str] = &["
+const MIGRATIONS: &[&str] = &[
+    "
     CREATE TABLE event (
         id       INTEGER PRIMARY KEY,
         camera   TEXT    NOT NULL,
@@ -46,7 +49,25 @@ const MIGRATIONS: &[&str] = &["
         name TEXT PRIMARY KEY,
         json TEXT NOT NULL
     ) WITHOUT ROWID;
-"];
+",
+    "
+    CREATE TABLE picture (
+        id    INTEGER PRIMARY KEY AUTOINCREMENT,
+        event INTEGER NOT NULL,
+        scene INTEGER NOT NULL,
+        jpeg  BLOB    NOT NULL
+    );
+    CREATE INDEX picture_by_event ON picture (event);
+    CREATE TABLE vector (
+        event   INTEGER NOT NULL,
+        picture INTEGER NOT NULL,
+        scene   INTEGER NOT NULL,
+        data    BLOB    NOT NULL,
+        PRIMARY KEY (event, picture)
+    ) WITHOUT ROWID;
+    CREATE TABLE search_model (name TEXT NOT NULL);
+",
+];
 
 /// Left, top, width and height relative to the picture, from 0 to 1.
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize)]
@@ -90,6 +111,8 @@ pub enum Change {
     Event(Event),
     Point(i64, Point),
     Thumbnail(i64, Vec<u8>),
+    /// A JPEG for searching, of the object or of the whole scene (`true`).
+    Picture(i64, bool, Vec<u8>),
 }
 
 #[derive(Debug, Clone, Default)]
@@ -135,6 +158,42 @@ fn event(row: &Row<'_>) -> Result<Event> {
         area: area(row, 8)?,
         zones: serde_json::from_str(&zones).unwrap_or_default(),
     })
+}
+
+/// The filter as a condition in SQL, except for the limit.
+fn terms(filter: &Filter) -> (String, Vec<Value>) {
+    let mut terms = vec!["1".to_owned()];
+    let mut values: Vec<Value> = Vec::new();
+    let mut one_of = |column: &str, list: Vec<String>| {
+        if !list.is_empty() {
+            terms.push(format!("{column} IN ({})", vec!["?"; list.len()].join(",")));
+            values.extend(list.into_iter().map(Value::from));
+        }
+    };
+    one_of("camera", filter.cameras.clone());
+    let objects = filter.objects.iter().map(|o| o.name().to_owned());
+    one_of("object", objects.collect());
+    if let Some(zone) = &filter.zone {
+        terms.push("EXISTS (SELECT 1 FROM json_each(zones) WHERE value = ?)".into());
+        values.push(zone.clone().into());
+    }
+    if let Some(score) = filter.min_score {
+        terms.push("score >= ?".into());
+        values.push(f64::from(score).into());
+    }
+    if let Some(from) = filter.from_ms {
+        terms.push("last_ms >= ?".into());
+        values.push(from.into());
+    }
+    if let Some(to) = filter.to_ms {
+        terms.push("start_ms < ?".into());
+        values.push(to.into());
+    }
+    if let Some((start_ms, id)) = filter.before {
+        terms.push("(start_ms, id) < (?, ?)".into());
+        values.extend([start_ms.into(), id.into()]);
+    }
+    (terms.join(" AND "), values)
 }
 
 pub struct Events {
@@ -196,6 +255,11 @@ impl Events {
                     tx.prepare_cached("INSERT OR REPLACE INTO thumbnail VALUES (?,?)")?
                         .execute(params![event, jpeg])?;
                 }
+                Change::Picture(event, scene, jpeg) => {
+                    let sql = "INSERT INTO picture (event, scene, jpeg) VALUES (?,?,?)";
+                    tx.prepare_cached(sql)?
+                        .execute(params![event, scene, jpeg])?;
+                }
             }
         }
         tx.commit()
@@ -203,41 +267,10 @@ impl Events {
 
     /// The newest events first.
     pub fn list(&self, filter: &Filter) -> Result<Vec<Event>> {
-        let mut terms = vec!["1".to_owned()];
-        let mut values: Vec<Value> = Vec::new();
-        let mut one_of = |column: &str, list: Vec<String>| {
-            if !list.is_empty() {
-                terms.push(format!("{column} IN ({})", vec!["?"; list.len()].join(",")));
-                values.extend(list.into_iter().map(Value::from));
-            }
-        };
-        one_of("camera", filter.cameras.clone());
-        let objects = filter.objects.iter().map(|o| o.name().to_owned());
-        one_of("object", objects.collect());
-        if let Some(zone) = &filter.zone {
-            terms.push("EXISTS (SELECT 1 FROM json_each(zones) WHERE value = ?)".into());
-            values.push(zone.clone().into());
-        }
-        if let Some(score) = filter.min_score {
-            terms.push("score >= ?".into());
-            values.push(f64::from(score).into());
-        }
-        if let Some(from) = filter.from_ms {
-            terms.push("last_ms >= ?".into());
-            values.push(from.into());
-        }
-        if let Some(to) = filter.to_ms {
-            terms.push("start_ms < ?".into());
-            values.push(to.into());
-        }
-        if let Some((start_ms, id)) = filter.before {
-            terms.push("(start_ms, id) < (?, ?)".into());
-            values.extend([start_ms.into(), id.into()]);
-        }
+        let (terms, mut values) = terms(filter);
         values.push(i64::from(filter.limit).into());
         let sql = format!(
-            "SELECT {COLUMNS} FROM event WHERE {} ORDER BY start_ms DESC, id DESC LIMIT ?",
-            terms.join(" AND ")
+            "SELECT {COLUMNS} FROM event WHERE {terms} ORDER BY start_ms DESC, id DESC LIMIT ?"
         );
         self.conn
             .prepare_cached(&sql)?
@@ -283,6 +316,8 @@ impl Events {
         for sql in [
             "DELETE FROM point WHERE event = ?",
             "DELETE FROM thumbnail WHERE event = ?",
+            "DELETE FROM picture WHERE event = ?",
+            "DELETE FROM vector WHERE event = ?",
             "DELETE FROM event WHERE id = ?",
         ] {
             let mut statement = tx.prepare_cached(sql)?;

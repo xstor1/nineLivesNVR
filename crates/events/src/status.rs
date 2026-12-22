@@ -102,6 +102,25 @@ pub struct AnalyzerStatus {
     pub stored: Histogram,
     /// Events that could not be stored and were lost.
     pub lost_changes: u64,
+    pub search: SearchStatus,
+}
+
+/// Preparing events for searching.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SearchStatus {
+    /// Questions can be answered.
+    pub ready: bool,
+    pub error: Option<String>,
+    /// Pictures that wait for the model.
+    pub waiting: u32,
+    pub understood: u64,
+    pub unreadable: u64,
+    /// Thrown away because too many waited.
+    pub dropped: u64,
+    pub questions: u64,
+    /// Time the model spent on pictures.
+    pub seconds: f64,
 }
 
 /// Row name of [`AnalyzerStatus`]; cannot be the name of a camera.
