@@ -2,6 +2,7 @@
 
 mod collect;
 mod config;
+mod detection;
 mod docker;
 mod eval;
 mod frames;
@@ -53,6 +54,8 @@ enum Cmd {
         name: String,
         #[arg(long, default_value = "testbed:local")]
         image: String,
+        #[arg(long, default_value = "nvr-analyze:local")]
+        analyze_image: String,
         #[arg(
             long,
             default_value = "ghcr.io/blakeblackshear/frigate:stable-tensorrt"
@@ -105,6 +108,7 @@ fn execute(command: Cmd) -> Result<bool> {
             scenario,
             name,
             image,
+            analyze_image,
             frigate_image,
             frigate_model,
             max_gb,
@@ -124,6 +128,7 @@ fn execute(command: Cmd) -> Result<bool> {
                 clips_dir,
                 out: data.join("runs").join(name),
                 image,
+                analyze_image,
                 frigate_image,
                 frigate_model,
                 max_gb,

@@ -1969,6 +1969,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "events",
  "nvml-wrapper",
  "serde",
  "serde_json",

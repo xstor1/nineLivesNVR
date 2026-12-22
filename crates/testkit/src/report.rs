@@ -8,6 +8,7 @@ use std::path::Path;
 use anyhow::Result;
 use serde::Serialize;
 
+use crate::detection::DetectionReport;
 use crate::gaps::Analysis;
 use crate::monitor::Series;
 
@@ -55,6 +56,7 @@ pub struct Report {
     pub recorder_stopped: bool,
     pub faults: Vec<FaultReport>,
     pub cameras: Vec<CameraReport>,
+    pub detection: Option<DetectionReport>,
     pub resources: BTreeMap<String, Stats>,
 }
 
@@ -90,6 +92,7 @@ impl Report {
             && unreadable == 0
             && !self.recorder_stopped
             && lost.fold(0.0, f64::max) <= MAX_LOST_S
+            && self.detection.as_ref().is_none_or(DetectionReport::passed)
     }
 
     pub fn write(&self, dir: &Path) -> Result<()> {
@@ -183,16 +186,23 @@ impl Report {
                     "| {:.0} s | {} | {} | {:.0} s | {} |",
                     f.start - self.start,
                     f.kind,
-                    f.camera.as_deref().unwrap_or("recorder"),
+                    f.camera.as_deref().unwrap_or(match f.kind.as_str() {
+                        "kill_analyzer" => "analyzer",
+                        _ => "recorder",
+                    }),
                     f.end - f.start,
                     match (f.recovery_s, f.lost_before_s) {
                         (Some(s), Some(lost)) => format!("{s:.1} s, lost {lost:.1} s before"),
                         (Some(s), None) => format!("{s:.1} s"),
                         _ if f.kind == "clock_step" => "not applicable".into(),
+                        _ if f.kind == "kill_analyzer" => "not interrupted".into(),
                         _ => "not at all".into(),
                     }
                 )?;
             }
+        }
+        if let Some(detection) = &self.detection {
+            t += &detection.markdown()?;
         }
         writeln!(
             t,
@@ -249,6 +259,7 @@ mod tests {
                 unreadable_segments,
                 analysis: Analysis::default(),
             }],
+            detection: None,
             resources: BTreeMap::new(),
         };
         assert!(report(0, false).passed());

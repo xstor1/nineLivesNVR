@@ -164,16 +164,18 @@ impl Monitor {
             if let Ok(decoder) = device.decoder_utilization() {
                 values.push(("gpu", "nvdec_percent", f64::from(decoder.utilization)));
             }
-            if let (Ok(processes), Some(own)) =
-                (device.running_compute_processes(), pids.get("recorder"))
-            {
+            let processes = device.running_compute_processes();
+            for name in ["recorder", "analyzer"] {
+                let (Ok(processes), Some(own)) = (&processes, pids.get(name)) else {
+                    continue;
+                };
                 let used = processes.iter().filter(|p| own.contains(&p.pid));
                 let used = used.map(|p| match p.used_gpu_memory {
                     UsedGpuMemory::Used(bytes) => bytes as f64 / MB,
                     UsedGpuMemory::Unavailable => 0.0,
                 });
                 // Adding zero turns the -0.0 of an empty sum into 0.0.
-                values.push(("recorder", "vram_mb", used.sum::<f64>() + 0.0));
+                values.push((name, "vram_mb", used.sum::<f64>() + 0.0));
             }
         }
         for (source, metric, value) in values {

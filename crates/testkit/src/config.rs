@@ -128,6 +128,8 @@ pub enum FaultKind {
     },
     /// The recorder is killed without a chance to clean up and started again.
     Kill,
+    /// The same for the analysis. Recording must not notice.
+    KillAnalyzer,
 }
 
 impl FaultKind {
@@ -138,7 +140,7 @@ impl FaultKind {
             | Self::PacketLoss { duration_s, .. }
             | Self::ResolutionChange { duration_s }
             | Self::ClockStep { duration_s, .. } => *duration_s,
-            Self::Restart | Self::Kill => 0,
+            Self::Restart | Self::Kill | Self::KillAnalyzer => 0,
         }
     }
     pub fn label(&self) -> &'static str {
@@ -148,6 +150,7 @@ impl FaultKind {
             Self::PacketLoss { .. } => "packet_loss",
             Self::Restart => "restart",
             Self::Kill => "kill",
+            Self::KillAnalyzer => "kill_analyzer",
             Self::ResolutionChange { .. } => "resolution_change",
             Self::ClockStep { .. } => "clock_step",
         }
@@ -155,7 +158,7 @@ impl FaultKind {
 }
 
 /// `at_s` counts from the start of the measured period. Clock steps and kills hit
-/// the recorder and therefore have no camera; every other fault needs one.
+/// nvr and therefore have no camera; every other fault needs one.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Fault {
     pub at_s: u64,
@@ -176,8 +179,21 @@ pub struct Scenario {
     pub cooldown_s: u64,
     /// Limit for `nvr record`, which then deletes its oldest recordings.
     pub max_gb: Option<f64>,
+    /// Runs `nvr analyze` beside `nvr record`.
+    pub analyze: Option<Analyze>,
     #[serde(default)]
     pub fault: Vec<Fault>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Analyze {
+    /// Pictures per second and camera.
+    pub fps: f64,
+    /// Finds out how many pictures the card can do: every chosen one goes
+    /// through the model, with motion or without.
+    #[serde(default)]
+    pub capacity: bool,
 }
 
 fn load<T: DeserializeOwned>(path: &Path) -> Result<T> {
@@ -275,6 +291,10 @@ impl Scenario {
     fn validate(&self, cameras: &[Camera]) -> Result<()> {
         check_name(&self.name)?;
         ensure!(self.duration_s > 0, "duration_s must be positive");
+        ensure!(
+            self.analyze.is_none() || self.sut == Sut::Nvr,
+            "analyze works only with nvr"
+        );
         let by_name: BTreeMap<_, _> = cameras.iter().map(|c| (c.name.as_str(), c)).collect();
         for f in &self.fault {
             let what = f.kind.label();
@@ -295,7 +315,13 @@ impl Scenario {
                 (FaultKind::Kill, None) => {
                     ensure!(self.sut == Sut::Nvr, "kill needs the nvr recorder");
                 }
-                (FaultKind::ClockStep { .. } | FaultKind::Kill, Some(_)) => {
+                (FaultKind::KillAnalyzer, None) => {
+                    ensure!(self.analyze.is_some(), "kill_analyzer needs analyze");
+                }
+                (
+                    FaultKind::ClockStep { .. } | FaultKind::Kill | FaultKind::KillAnalyzer,
+                    Some(_),
+                ) => {
                     bail!("{what} affects the recorder, remove `camera`")
                 }
                 (_, None) => bail!("{what} at {} s needs a camera", f.at_s),
@@ -348,6 +374,7 @@ mod tests {
             ),
             ("at_s=1\ncamera='nope'\nkind='restart'", "unknown camera"),
             ("at_s=1\nkind='restart'", "needs a camera"),
+            ("at_s=1\nkind='kill_analyzer'", "needs analyze"),
             (
                 "at_s=1\ncamera='cam01'\nkind='resolution_change'\nduration_s=5",
                 "alt",

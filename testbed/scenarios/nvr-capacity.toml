@@ -1,0 +1,11 @@
+# How many pictures per second the card can do: twice as many as 16 cameras need,
+# and none is left out for lack of motion.
+name = "nvr-capacity"
+sut = "nvr"
+warmup_s = 20
+duration_s = 60
+cooldown_s = 15
+
+[analyze]
+fps = 10
+capacity = true

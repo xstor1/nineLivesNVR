@@ -12,6 +12,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result, bail, ensure};
 
 use crate::config::{Camera, Clips, FaultKind, Scenario, Sut};
+use crate::detection::Watch;
 use crate::docker::{self, Container};
 use crate::frames::{SourceClip, output};
 use crate::gaps::{self, Window};
@@ -33,6 +34,7 @@ pub struct Options {
     pub clips_dir: PathBuf,
     pub out: PathBuf,
     pub image: String,
+    pub analyze_image: String,
     pub frigate_image: String,
     pub frigate_model: Option<PathBuf>,
     pub max_gb: f64,
@@ -163,6 +165,9 @@ impl Options {
         if let Some(max) = self.scenario.max_gb {
             text += &format!("max_gb = {max}\n");
         }
+        if let Some(analyze) = &self.scenario.analyze {
+            text += &format!("\n[detect]\nfps = {:?}\n", analyze.fps);
+        }
         for c in &self.cameras {
             text += &format!(
                 "\n[[camera]]\nname = \"{0}\"\nmain = \"rtsp://{0}:8554/main\"\n\
@@ -245,6 +250,35 @@ impl Options {
         }
         Ok(container)
     }
+
+    /// Uses the configuration written for the recorder.
+    fn start_analyzer(&self, dir: &Path) -> Result<Option<Container>> {
+        let Some(analyze) = &self.scenario.analyze else {
+            return Ok(None);
+        };
+        let container = Container::new("analyzer");
+        let mut options = strings(&["--init", "--memory", "4g", "--gpus", "all", "--user", "0"]);
+        options.extend(strings(&[
+            "-e",
+            "NVIDIA_DRIVER_CAPABILITIES=compute,video,utility",
+        ]));
+        for mount in [
+            format!("{}:/recordings:ro", dir.display()),
+            format!("{}:/data", self.out.join("nvr-data").display()),
+            format!(
+                "{}:/etc/nvr/nvr.toml:ro",
+                self.out.join("nvr.toml").display()
+            ),
+        ] {
+            options.extend(["-v".into(), mount]);
+        }
+        let mut args = strings(&["analyze"]);
+        if analyze.capacity {
+            args.push("--every-picture".into());
+        }
+        container.start(&options, &self.analyze_image, &args)?;
+        Ok(Some(container))
+    }
 }
 
 /// Starts (`on`) or ends a fault.
@@ -252,6 +286,7 @@ fn switch(
     kind: &FaultKind,
     camera: Option<&Container>,
     recorder: &Container,
+    analyzer: Option<&Container>,
     on: bool,
 ) -> Result<()> {
     let camera = || camera.context("fault without a camera");
@@ -282,7 +317,12 @@ fn switch(
             recorder.action(&["kill", "-s", "KILL"])?;
             recorder.action(&["start"])
         }
-        (FaultKind::Kill, false) => Ok(()),
+        (FaultKind::KillAnalyzer, true) => {
+            let analyzer = analyzer.context("no analysis to kill")?;
+            analyzer.action(&["kill", "-s", "KILL"])?;
+            analyzer.action(&["start"])
+        }
+        (FaultKind::Kill | FaultKind::KillAnalyzer, false) => Ok(()),
         (FaultKind::ClockStep { offset_s, .. }, _) => {
             let offset = if on { *offset_s } else { 0 };
             // In one step: libfaketime ends the process if it finds the file empty.
@@ -307,8 +347,10 @@ pub fn run(options: &Options) -> Result<bool> {
     docker::ensure_network()?;
     let result = execute(options);
     // Most needed when the test failed, so not only after a complete run.
-    if let Ok(log) = Container::new("recorder").logs() {
-        fs::write(options.out.join("recorder.log"), log)?;
+    for name in ["recorder", "analyzer"] {
+        if let Ok(log) = Container::new(name).logs() {
+            fs::write(options.out.join(format!("{name}.log")), log)?;
+        }
     }
     let cleanup = docker::remove_all();
     let passed = result?;
@@ -359,9 +401,15 @@ fn measure(
     }
     sleep(Duration::from_secs(3));
     let recorder = options.start_recorder(recording_dir)?;
+    let analyzer = options.start_analyzer(recording_dir)?;
     println!("warming up for {} s", scenario.warmup_s);
     sleep(Duration::from_secs(scenario.warmup_s));
     ensure!(recorder.running()?, "the recorder stopped during warm-up");
+    let analyzer_stopped = || match &analyzer {
+        Some(a) => a.running().map(|running| !running),
+        None => Ok(false),
+    };
+    ensure!(!analyzer_stopped()?, "the analysis stopped during warm-up");
 
     let clock = Instant::now();
     let start = now();
@@ -371,6 +419,12 @@ fn measure(
         cameras.values().map(Container::id).collect::<Result<_>>()?,
     );
     monitor.watch("recorder", vec![recorder.id()?]);
+    if let Some(analyzer) = &analyzer {
+        monitor.watch("analyzer", vec![analyzer.id()?]);
+    }
+    let events_db = options.out.join("nvr-data/events.db");
+    let mut detection = Watch::default();
+    let mut detection_stopped = false;
 
     let mut events: Vec<(u64, usize, bool)> = Vec::new();
     for (i, f) in scenario.fault.iter().enumerate() {
@@ -389,7 +443,10 @@ fn measure(
         while let Some((_, i, on)) = events.next_if(|e| e.0 <= clock.elapsed().as_secs()) {
             let fault = &scenario.fault[i];
             let camera = fault.camera.as_deref().and_then(|c| cameras.get(c));
-            let who = fault.camera.as_deref().unwrap_or("recorder");
+            let who = fault.camera.as_deref().unwrap_or(match fault.kind {
+                FaultKind::KillAnalyzer => "analyzer",
+                _ => "recorder",
+            });
             let word = if on { "begins" } else { "ends" };
             println!(
                 "{:>5} s  {} {who} {word}",
@@ -397,7 +454,10 @@ fn measure(
                 fault.kind.label()
             );
             let before = now();
-            switch(&fault.kind, camera, &recorder, on)
+            if fault.kind == FaultKind::KillAnalyzer && on {
+                detection.killed(before);
+            }
+            switch(&fault.kind, camera, &recorder, analyzer.as_ref(), on)
                 .with_context(|| format!("{} on {who}", fault.kind.label()))?;
             let active = faults.entry(i).or_insert_with(|| ActiveFault {
                 kind: fault.kind.clone(),
@@ -408,9 +468,13 @@ fn measure(
             active.end = now();
         }
         monitor.sample()?;
+        if analyzer.is_some() {
+            detection.look(&events_db, now());
+        }
         if round.is_multiple_of(5) {
             options.check_disk()?;
             recorder_stopped |= !recorder.running()?;
+            detection_stopped |= analyzer_stopped()?;
             if scenario.sut == Sut::Frigate {
                 let stats = recorder.exec(&["curl", "-s", "-m", "3", "localhost:5000/api/stats"]);
                 for (metric, value) in frigate::stats(&stats.unwrap_or_default()) {
@@ -426,17 +490,28 @@ fn measure(
     println!("letting the recorder finish for {} s", scenario.cooldown_s);
     sleep(Duration::from_secs(scenario.cooldown_s));
     recorder_stopped |= !recorder.running()?;
+    detection_stopped |= analyzer_stopped()?;
+    if let Some(analyzer) = &analyzer {
+        analyzer.action(&["stop", "-t", "30"])?;
+    }
     recorder.action(&["stop", "-t", "30"])?;
     let recorded_gb = used_gb(recording_dir)?;
 
     println!("comparing recordings with the source");
     let faults: Vec<_> = faults.into_values().collect();
     let (cameras, faults) = compare(options, recording_dir, &collected()?, (start, end), &faults)?;
+    let vram = ("analyzer".to_owned(), "vram_mb".to_owned());
+    let vram = monitor.series.get(&vram).cloned().unwrap_or_default();
+    let detection = scenario.analyze.as_ref().map(|a| {
+        let max = vram.into_iter().fold(0.0, f64::max);
+        detection.report(a.capacity, end - start, Some(max), detection_stopped)
+    });
     let report = Report {
         scenario: scenario.name.clone(),
         recorder: match scenario.sut {
             Sut::Reference => "FFmpeg reference recorder (checks the test environment)".into(),
             Sut::Frigate => format!("Frigate, {}", options.frigate_image),
+            Sut::Nvr if detection.is_some() => "nvr record and nvr analyze".into(),
             Sut::Nvr => "nvr record".into(),
         },
         command: std::env::args().collect::<Vec<_>>().join(" "),
@@ -447,6 +522,7 @@ fn measure(
         recorder_stopped,
         faults,
         cameras,
+        detection,
         resources: summarize(&monitor.series),
     };
     report.write(&options.out)?;
@@ -503,7 +579,8 @@ fn compare(
         let own = |f: &ActiveFault| f.camera.as_deref().is_none_or(|name| name == c.name);
         let windows: Vec<_> = faults
             .iter()
-            .filter(|f| own(f))
+            // Nothing on the side of the analysis may excuse a gap.
+            .filter(|f| own(f) && f.kind != FaultKind::KillAnalyzer)
             .map(|f| Window {
                 // What a killed recorder loses is limited separately.
                 start: f.start
@@ -525,7 +602,13 @@ fn compare(
             .iter()
             .enumerate()
             // Moving the clock does not interrupt the cameras.
-            .filter(|(_, f)| own(f) && !matches!(f.kind, FaultKind::ClockStep { .. }))
+            .filter(|(_, f)| {
+                own(f)
+                    && !matches!(
+                        f.kind,
+                        FaultKind::ClockStep { .. } | FaultKind::KillAnalyzer
+                    )
+            })
             .map(|(i, f)| {
                 let lost = (f.kind == FaultKind::Kill).then(|| gaps::lost_before(frames, f.start));
                 (i, gaps::recovery(&clips, frames, f.end), lost)

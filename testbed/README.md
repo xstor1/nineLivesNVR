@@ -14,6 +14,9 @@ Only Docker is needed on the host. With the NVIDIA Container Toolkit, GPU use is
 | `clean` | no faults; any reported problem is an error of the environment |
 | `smoke` | every kind of fault once, about four minutes |
 | `full` | ten minutes with repeated and overlapping faults (default) |
+| `nvr-smoke`, `nvr-full`, `nvr-day` | the same faults against `nvr record`, which is also killed |
+| `nvr-detect` | `nvr-full` with `nvr analyze` on all cameras; needs an NVIDIA card |
+| `nvr-capacity` | how many pictures per second the card can do |
 | `frigate` | the same cameras recorded by a separate Frigate instance |
 
 Results are written to `testbed/data/runs/<time>-<scenario>/`: `report.md`, `summary.json`,
