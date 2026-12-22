@@ -1,0 +1,23 @@
+{
+  "name": "nvr-web",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "svelte-check --fail-on-warnings && vite build",
+    "test": "node --test --experimental-strip-types src/*.test.ts"
+  },
+  "dependencies": {
+    "hls.js": "^1.7.5"
+  },
+  "devDependencies": {
+    "@sveltejs/ts-content-mapper": "^0.2.2",
+    "@sveltejs/vite-plugin-svelte": "7.4",
+    "@types/node": "^22.20.8",
+    "svelte": "5.63",
+    "svelte-check": "4.8",
+    "typescript": "^7.1.2",
+    "vite": "8.4"
+  }
+}

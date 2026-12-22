@@ -1,0 +1,112 @@
+/** Live video over a WebSocket, played through Media Source Extensions. */
+
+export type LiveState = "loading" | "playing" | "unavailable" | "unsupported";
+
+const CODECS = ["avc1.640029", "avc1.64002A", "avc1.640033", "hvc1.1.6.L153.B0", "mp4a.40.2"];
+const RETRY_MS = 5000;
+/** A viewer further behind than this is moved to the present. */
+const MAX_DELAY_S = 4;
+const KEEP_S = 20;
+const MAX_QUEUE = 200;
+
+type Source = typeof MediaSource;
+
+export function watch(
+  video: HTMLVideoElement,
+  camera: string,
+  report: (state: LiveState) => void,
+): () => void {
+  const Source: Source | undefined =
+    (window as unknown as { ManagedMediaSource?: Source }).ManagedMediaSource ?? window.MediaSource;
+  if (!Source) {
+    report("unsupported");
+    return () => {};
+  }
+  let stopped = false;
+  let retry: number | undefined;
+  let close = () => {};
+
+  const connect = () => {
+    report("loading");
+    const media = new Source();
+    const url = URL.createObjectURL(media);
+    const socket = new WebSocket(
+      `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/api/cameras/${camera}/live`,
+    );
+    socket.binaryType = "arraybuffer";
+    let buffer: SourceBuffer | undefined;
+    let queue: ArrayBuffer[] = [];
+    let ended = false;
+
+    const end = (state: LiveState) => {
+      if (ended) return;
+      ended = true;
+      socket.close();
+      video.removeAttribute("src");
+      video.load();
+      URL.revokeObjectURL(url);
+      if (stopped) return;
+      report(state);
+      if (state !== "unsupported") retry = window.setTimeout(connect, RETRY_MS);
+    };
+    close = () => end("loading");
+
+    const feed = () => {
+      if (!buffer || buffer.updating || media.readyState !== "open") return;
+      try {
+        const have = video.buffered;
+        const newest = have.length ? have.end(have.length - 1) : 0;
+        if (have.length && newest - have.start(0) > 2 * KEEP_S) {
+          buffer.remove(0, newest - KEEP_S);
+          return;
+        }
+        if (have.length && newest - video.currentTime > MAX_DELAY_S) {
+          video.currentTime = newest - 0.5;
+        }
+        const next = queue.shift();
+        if (next) buffer.appendBuffer(next);
+      } catch {
+        end("unavailable");
+      }
+    };
+
+    const greet = () => {
+      if (socket.readyState !== WebSocket.OPEN || media.readyState !== "open") return;
+      const playable = CODECS.filter((c) => Source.isTypeSupported(`video/mp4; codecs="${c}"`));
+      socket.send(JSON.stringify({ type: "mse", value: playable.join() }));
+    };
+    media.addEventListener("sourceopen", greet, { once: true });
+    socket.onopen = greet;
+    socket.onclose = () => end("unavailable");
+    socket.onmessage = ({ data }) => {
+      if (typeof data === "string") {
+        const message = JSON.parse(data) as { type: string; value: string };
+        if (message.type !== "mse") return end("unavailable");
+        if (!Source.isTypeSupported(message.value)) return end("unsupported");
+        buffer = media.addSourceBuffer(message.value);
+        buffer.mode = "segments";
+        buffer.addEventListener("updateend", feed);
+        report("playing");
+        return;
+      }
+      queue.push(data as ArrayBuffer);
+      // The tab cannot keep up. Pieces cannot be skipped, so start again.
+      if (queue.length > MAX_QUEUE) {
+        queue = [];
+        return end("unavailable");
+      }
+      feed();
+    };
+    video.disableRemotePlayback = true;
+    video.src = url;
+    // Muted video may start by itself; if not, the picture just stays still.
+    video.play().catch(() => {});
+  };
+
+  connect();
+  return () => {
+    stopped = true;
+    window.clearTimeout(retry);
+    close();
+  };
+}
