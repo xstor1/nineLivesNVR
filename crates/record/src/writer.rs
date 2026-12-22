@@ -1,0 +1,538 @@
+//! Writes the frames of one camera into segments.
+//!
+//! Runs in its own thread. When the disk refuses to write, the thread keeps
+//! trying and frames wait in the queue in front of it. Nothing is dropped here.
+
+use std::fs::File;
+use std::io;
+use std::os::unix::fs::FileExt;
+use std::sync::Arc;
+use std::time::Duration;
+
+use index::{MAX_SEGMENT_MS, Segment, TICKS_PER_S};
+use tokio::sync::{OwnedSemaphorePermit, mpsc};
+use tracing::{error, warn};
+
+use crate::mp4::{self, Sample, StreamInfo};
+use crate::shared::{CameraState, Shared, lock};
+use crate::timeline::{Arrival, Timeline, to_ms};
+
+/// Files stay within this time as long as the camera sends enough keyframes.
+const SEGMENT_MS: i64 = 10_000;
+const FRAGMENT_TICKS: i64 = TICKS_PER_S;
+const FRAGMENT_BYTES: usize = 8 << 20;
+const RETRY: Duration = Duration::from_secs(1);
+/// After this many failures a new file is tried; the old one may be the problem.
+const RETRIES_PER_FILE: u32 = 5;
+/// While shutting down, a broken disk must not block forever.
+const RETRIES_AT_STOP: u32 = 5;
+
+pub struct Frame {
+    pub arrival: Arrival,
+    pub key: bool,
+    pub lost_packets: u16,
+    pub data: Vec<u8>,
+    /// Set on the first frame and whenever the stream changes.
+    pub info: Option<Arc<StreamInfo>>,
+    /// Space taken in the queue, released when the writer takes the frame over.
+    pub space: Option<OwnedSemaphorePermit>,
+}
+
+pub enum Message {
+    Frame(Frame),
+    /// The connection ended.
+    End,
+}
+
+struct Pending {
+    decode: i64,
+    display: i64,
+    key: bool,
+    data: Vec<u8>,
+}
+
+/// The file being written.
+struct Open {
+    file: Arc<File>,
+    segment: Segment,
+}
+
+pub struct Writer {
+    shared: Arc<Shared>,
+    camera: Arc<CameraState>,
+    info: Option<Arc<StreamInfo>>,
+    timeline: Option<Timeline>,
+    open: Option<Open>,
+    /// Complete samples of the current fragment.
+    samples: Vec<Sample>,
+    samples_start: i64,
+    samples_bytes: usize,
+    /// The last frame; its duration is known only when the next one arrives.
+    pending: Option<Pending>,
+    last_duration: i64,
+    last_key: Option<i64>,
+    key_distance: i64,
+    fragments: u32,
+    lost_packets: i64,
+}
+
+impl Writer {
+    pub fn new(shared: Arc<Shared>, camera: Arc<CameraState>) -> Self {
+        Self {
+            shared,
+            camera,
+            info: None,
+            timeline: None,
+            open: None,
+            samples: Vec::new(),
+            samples_start: 0,
+            samples_bytes: 0,
+            pending: None,
+            last_duration: TICKS_PER_S / 25,
+            last_key: None,
+            key_distance: 0,
+            fragments: 0,
+            lost_packets: 0,
+        }
+    }
+
+    pub fn run(mut self, mut queue: mpsc::Receiver<Message>) {
+        while let Some(message) = queue.blocking_recv() {
+            match message {
+                Message::Frame(frame) => self.frame(frame),
+                Message::End => self.end_run(),
+            }
+        }
+        self.end_run();
+    }
+
+    pub fn frame(&mut self, mut frame: Frame) {
+        drop(frame.space.take());
+        if let Some(info) = frame.info.take()
+            && self.info.as_ref() != Some(&info)
+        {
+            self.end_run();
+            self.info = Some(info);
+        }
+        if self
+            .timeline
+            .as_ref()
+            .is_some_and(|t| t.broken_by(frame.arrival))
+        {
+            warn!(camera = %self.camera.name, "the camera's clock jumped");
+            self.end_run();
+        }
+
+        let timeline = self
+            .timeline
+            .get_or_insert_with(|| Timeline::start(frame.arrival));
+        let (decode, display) = timeline.add(frame.arrival);
+        self.complete_pending(decode);
+
+        let started = self.segment_start();
+        if let Some(start) = started
+            && self.should_split(to_ms(decode - start), frame.key)
+        {
+            self.close_segment();
+            let continues = self.timeline.as_mut().is_none_or(Timeline::correct);
+            if !continues && frame.key {
+                // The wall clock moved: begin again with this frame at zero.
+                self.end_run();
+                self.frame(frame);
+                return;
+            }
+        }
+        if frame.key {
+            if let Some(last) = self.last_key {
+                self.key_distance = decode - last;
+            }
+            self.last_key = Some(decode);
+        }
+        if self.samples.is_empty() {
+            self.samples_start = decode;
+        }
+        self.lost_packets += i64::from(frame.lost_packets);
+        self.pending = Some(Pending {
+            decode,
+            display,
+            key: frame.key,
+            data: frame.data,
+        });
+    }
+
+    /// Media time at which the current segment began.
+    fn segment_start(&self) -> Option<i64> {
+        match &self.open {
+            Some(open) => Some(open.segment.media_start),
+            None if self.samples.is_empty() => None,
+            None => Some(self.samples_start),
+        }
+    }
+
+    /// `age_ms` is the length of the segment before the current frame.
+    fn should_split(&self, age_ms: i64, key: bool) -> bool {
+        age_ms >= MAX_SEGMENT_MS || (key && age_ms + to_ms(self.key_distance) > SEGMENT_MS)
+    }
+
+    fn complete_pending(&mut self, next_decode: i64) {
+        let Some(p) = self.pending.take() else { return };
+        self.last_duration = next_decode - p.decode;
+        self.samples_bytes += p.data.len();
+        self.samples.push(Sample {
+            duration: u32::try_from(self.last_duration).unwrap_or(0),
+            offset: i32::try_from(p.display - p.decode).unwrap_or(0),
+            key: p.key,
+            data: p.data,
+        });
+        if next_decode - self.samples_start >= FRAGMENT_TICKS
+            || self.samples_bytes >= FRAGMENT_BYTES
+        {
+            self.flush();
+        }
+    }
+
+    /// Ends the run of connected frames, for example after a lost connection.
+    fn end_run(&mut self) {
+        if let Some(p) = &self.pending {
+            // Nothing follows, so assume the frame is as long as the last one,
+            // but do not turn a long pause into video.
+            let next = p.decode + self.last_duration.clamp(1, TICKS_PER_S);
+            self.complete_pending(next);
+        }
+        self.close_segment();
+        self.timeline = None;
+        self.last_key = None;
+        self.key_distance = 0;
+    }
+
+    fn close_segment(&mut self) {
+        self.flush();
+        if let Some(mut open) = self.open.take() {
+            lock(&self.shared.open_files).remove(&self.camera.name);
+            open.segment.done = true;
+            // A failed write may have left something behind the last fragment.
+            let bytes = u64::try_from(open.segment.bytes).unwrap_or(0);
+            if let Err(e) = open.file.set_len(bytes) {
+                warn!(camera = %self.camera.name, "cannot trim a segment: {e}");
+            }
+            self.shared.change(open.segment);
+        }
+        self.fragments = 0;
+    }
+
+    /// Writes the collected samples, trying again until it works.
+    fn flush(&mut self) {
+        if self.samples.is_empty() {
+            return;
+        }
+        let samples = std::mem::take(&mut self.samples);
+        self.samples_bytes = 0;
+        let duration: i64 = samples.iter().map(|s| i64::from(s.duration)).sum();
+        self.fragments += 1;
+        let data = mp4::fragment(self.fragments, self.samples_start, &samples);
+        let mut failures = 0;
+        while let Err(e) = self.store(&data, duration, samples[0].key) {
+            failures += 1;
+            self.camera.update(|s| {
+                s.write_errors += 1;
+                s.error = Some(format!("cannot write the recording: {e}"));
+            });
+            if failures == 1 {
+                error!(camera = %self.camera.name, "cannot write, trying again: {e}");
+            }
+            if self.shared.stopping() && failures >= RETRIES_AT_STOP {
+                error!(camera = %self.camera.name, "{duration} ticks of video were not written");
+                break;
+            }
+            if failures % RETRIES_PER_FILE == 0
+                && let Some(mut open) = self.open.take()
+            {
+                open.segment.done = true;
+                self.shared.change(open.segment);
+            }
+            self.shared.need_space.raise();
+            std::thread::sleep(RETRY);
+        }
+        if failures > 0 {
+            self.camera.update(|s| s.error = None);
+        }
+        self.samples_start += duration;
+    }
+
+    fn store(&mut self, data: &[u8], duration: i64, key: bool) -> io::Result<()> {
+        if self.open.is_none() {
+            self.open = Some(self.create(key)?);
+        }
+        let Some(open) = &mut self.open else {
+            return Ok(());
+        };
+        let end = u64::try_from(open.segment.bytes).unwrap_or(0);
+        open.file.write_all_at(data, end)?;
+        let s = &mut open.segment;
+        s.bytes += i64::try_from(data.len()).unwrap_or(0);
+        s.media_duration += duration;
+        s.duration_ms = to_ms(s.media_duration);
+        s.lost_packets += std::mem::take(&mut self.lost_packets);
+        self.shared.change(s.clone());
+        self.camera.update(|c| c.bytes += data.len() as u64);
+        Ok(())
+    }
+
+    fn create(&self, key: bool) -> io::Result<Open> {
+        let (Some(info), Some(timeline)) = (&self.info, &self.timeline) else {
+            return Err(io::Error::other("the stream has no parameters"));
+        };
+        self.shared.check_disk()?;
+        let mut start_ms = timeline.wall_ms(self.samples_start);
+        let (path, file) = loop {
+            let path = index::path(&self.shared.root, &self.camera.name, start_ms);
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            self.shared.own(path.clone());
+            match File::options()
+                .write(true)
+                .read(true)
+                .create_new(true)
+                .open(&path)
+            {
+                Ok(file) => break (path, file),
+                // The clock went back. Never overwrite, move by a millisecond.
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => start_ms += 1,
+                Err(e) => {
+                    self.shared.disown(&path);
+                    return Err(e);
+                }
+            }
+        };
+        let header = mp4::header(info);
+        if let Err(e) = file.write_all_at(&header, 0) {
+            let _ = std::fs::remove_file(&path);
+            self.shared.disown(&path);
+            return Err(e);
+        }
+        let file = Arc::new(file);
+        lock(&self.shared.open_files).insert(self.camera.name.clone(), file.clone());
+        let bytes = i64::try_from(header.len()).unwrap_or(0);
+        Ok(Open {
+            file,
+            segment: Segment {
+                camera: self.camera.name.clone(),
+                start_ms,
+                media_start: self.samples_start,
+                bytes,
+                init_len: bytes,
+                key,
+                codec: info.codec.clone(),
+                width: i64::from(info.width),
+                height: i64::from(info.height),
+                ..Segment::default()
+            },
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mp4::tests::info;
+
+    struct Fixture {
+        dir: tempfile::TempDir,
+        shared: Arc<Shared>,
+        writer: Writer,
+        wall_ms: i64,
+        pts_ms: i64,
+        first: bool,
+    }
+
+    /// Whole seconds, so that hours and files are predictable.
+    const T0: i64 = 1_700_000_000_000;
+
+    impl Fixture {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let camera = Arc::new(CameraState::new("cam"));
+            let shared = Arc::new(Shared::new(dir.path(), vec![camera.clone()]).unwrap());
+            Self {
+                writer: Writer::new(shared.clone(), camera),
+                dir,
+                shared,
+                wall_ms: T0,
+                pts_ms: 0,
+                first: true,
+            }
+        }
+        fn message(&mut self, key: bool) -> Frame {
+            Frame {
+                arrival: Arrival {
+                    pts: self.pts_ms * 90,
+                    wall_ms: self.wall_ms,
+                },
+                key,
+                lost_packets: 0,
+                data: vec![1; 1000],
+                info: std::mem::take(&mut self.first).then(|| Arc::new(info())),
+                space: None,
+            }
+        }
+        /// Ten frames per second with a keyframe every `gop` frames.
+        fn play(&mut self, frames: usize, gop: usize) {
+            for i in 0..frames {
+                let f = self.message(i % gop == 0);
+                self.writer.frame(f);
+                self.pts_ms += 100;
+                self.wall_ms += 100;
+            }
+        }
+        fn segments(&self) -> Vec<Segment> {
+            self.shared.take_changes()
+        }
+        /// Every indexed segment must describe exactly what is in its file.
+        fn check(&self, segments: &[Segment]) {
+            for s in segments {
+                let file = File::open(s.path(self.dir.path())).unwrap();
+                let c = mp4::scan(&file).unwrap().unwrap();
+                assert_eq!(c.bytes as i64, s.bytes);
+                assert_eq!(c.header as i64, s.init_len);
+                assert_eq!((c.start, c.duration), (s.media_start, s.media_duration));
+                assert_eq!((c.key, &c.codec), (s.key, &s.codec));
+                assert_eq!(file.metadata().unwrap().len(), c.bytes);
+            }
+        }
+    }
+
+    fn times(list: &[Segment]) -> Vec<(i64, i64)> {
+        list.iter()
+            .map(|s| (s.start_ms - T0, s.duration_ms))
+            .collect()
+    }
+
+    #[test]
+    fn segments_begin_at_keyframes_and_follow_each_other() {
+        let mut f = Fixture::new();
+        f.play(250, 20);
+        f.writer.end_run();
+        let list = f.segments();
+        assert_eq!(
+            times(&list),
+            [(0, 10_000), (10_000, 10_000), (20_000, 5000)]
+        );
+        assert!(list.iter().all(|s| s.key && s.done));
+        assert!(list[0].continues_in(&list[1]) && list[1].continues_in(&list[2]));
+        f.check(&list);
+    }
+
+    #[test]
+    fn frames_reach_the_disk_every_second_without_keyframes() {
+        let mut f = Fixture::new();
+        f.play(300, 10_000);
+        let list = f.segments();
+        assert_eq!(list.len(), 1);
+        assert!(!list[0].done);
+        assert!(list[0].duration_ms >= 28_900, "{}", list[0].duration_ms);
+        f.check(&list);
+    }
+
+    #[test]
+    fn a_stream_without_keyframes_is_split_nevertheless() {
+        let mut f = Fixture::new();
+        f.play(3100, 10_000);
+        f.writer.end_run();
+        let list = f.segments();
+        assert_eq!(times(&list), [(0, 300_000), (300_000, 10_000)]);
+        assert_eq!((list[0].key, list[1].key), (true, false));
+        assert!(list[0].continues_in(&list[1]));
+        f.check(&list);
+    }
+
+    #[test]
+    fn reconnecting_starts_a_new_run_at_the_right_time() {
+        let mut f = Fixture::new();
+        f.play(30, 10);
+        f.writer.end_run();
+        f.wall_ms += 7000;
+        f.pts_ms = 123_456;
+        f.play(30, 10);
+        f.writer.end_run();
+        let list = f.segments();
+        assert_eq!(times(&list), [(0, 3000), (10_000, 3000)]);
+        assert!(!list[0].continues_in(&list[1]));
+        f.check(&list);
+    }
+
+    #[test]
+    fn a_change_of_the_stream_opens_a_new_file() {
+        let mut f = Fixture::new();
+        f.play(30, 10);
+        let mut other = info();
+        other.width = 1920;
+        let mut m = f.message(true);
+        m.info = Some(Arc::new(other));
+        f.writer.frame(m);
+        f.writer.end_run();
+        let list = f.segments();
+        assert_eq!(
+            list.iter().map(|s| s.width).collect::<Vec<_>>(),
+            [3840, 1920]
+        );
+        f.check(&list);
+    }
+
+    #[test]
+    fn a_clock_going_back_never_overwrites_a_recording() {
+        let mut f = Fixture::new();
+        f.play(100, 10);
+        f.wall_ms -= 10_000;
+        f.play(100, 10);
+        f.writer.end_run();
+        f.wall_ms = T0;
+        f.play(20, 10);
+        f.writer.end_run();
+        let list = f.segments();
+        f.check(&list);
+        let total: i64 = list.iter().map(|s| s.duration_ms).sum();
+        assert_eq!(total, 22_000);
+    }
+
+    #[test]
+    fn the_wall_clock_is_followed_after_it_moved() {
+        let mut f = Fixture::new();
+        f.play(100, 10);
+        f.wall_ms += 3_600_000;
+        f.play(200, 10);
+        f.writer.end_run();
+        let list = f.segments();
+        let last = list.last().unwrap();
+        assert_eq!(last.end_ms(), f.wall_ms, "{:?}", times(&list));
+        f.check(&list);
+    }
+
+    #[test]
+    fn writing_continues_after_the_disk_failed() {
+        let mut f = Fixture::new();
+        f.play(100, 10);
+        // Make the directory of the next file impossible to create.
+        let camera = f.dir.path().join("cam");
+        let aside = f.dir.path().join("aside");
+        std::fs::rename(&camera, &aside).unwrap();
+        std::fs::write(&camera, "").unwrap();
+        let repair = std::thread::spawn({
+            let camera = camera.clone();
+            move || {
+                std::thread::sleep(Duration::from_millis(1500));
+                std::fs::remove_file(&camera).unwrap();
+                std::fs::rename(&aside, &camera).unwrap();
+            }
+        });
+        f.play(100, 10);
+        repair.join().unwrap();
+        f.writer.end_run();
+        let list = f.segments();
+        let total: i64 = list.iter().map(|s| s.duration_ms).sum();
+        assert_eq!(total, 20_000, "nothing is lost");
+        f.check(&list);
+        assert!(f.shared.cameras[0].get().write_errors > 0);
+        assert_eq!(f.shared.cameras[0].get().error, None);
+    }
+}

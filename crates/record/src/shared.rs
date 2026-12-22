@@ -1,0 +1,171 @@
+//! State shared by the threads of the recorder.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs::File;
+use std::io;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use index::{CameraStatus, Segment, State};
+
+pub fn now_ms() -> i64 {
+    let since = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
+}
+
+/// A panic elsewhere must not spread: all guarded data stays usable.
+pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Lets a thread sleep until something happens or time is up.
+#[derive(Default)]
+pub struct Signal {
+    raised: Mutex<bool>,
+    changed: Condvar,
+}
+
+impl Signal {
+    pub fn raise(&self) {
+        *lock(&self.raised) = true;
+        self.changed.notify_all();
+    }
+    pub fn wait(&self, time: Duration) {
+        let raised = lock(&self.raised);
+        let mut raised = self
+            .changed
+            .wait_timeout_while(raised, time, |r| !*r)
+            .unwrap_or_else(PoisonError::into_inner)
+            .0;
+        *raised = false;
+    }
+}
+
+pub struct CameraState {
+    pub name: String,
+    status: Mutex<CameraStatus>,
+}
+
+impl CameraState {
+    pub fn new(name: &str) -> Self {
+        let status = CameraStatus {
+            since_ms: now_ms(),
+            ..CameraStatus::default()
+        };
+        Self {
+            name: name.into(),
+            status: Mutex::new(status),
+        }
+    }
+    pub fn update(&self, change: impl FnOnce(&mut CameraStatus)) {
+        change(&mut lock(&self.status));
+    }
+    pub fn enter(&self, state: State) {
+        self.update(|s| {
+            if s.state != state {
+                s.state = state;
+                s.since_ms = now_ms();
+            }
+        });
+    }
+    pub fn get(&self) -> CameraStatus {
+        lock(&self.status).clone()
+    }
+}
+
+pub struct Shared {
+    pub root: PathBuf,
+    device: u64,
+    /// Changes of segments not yet in the index, by identity. Repeated changes
+    /// of one segment replace each other, so this cannot grow without limit.
+    changes: Mutex<BTreeMap<(String, i64), Segment>>,
+    /// Files made by this process that are not yet finished in the index.
+    /// The comparison of index and disk must leave them alone.
+    owned: Mutex<HashSet<PathBuf>>,
+    /// The file each camera is writing, to be synced regularly.
+    pub open_files: Mutex<HashMap<String, Arc<File>>>,
+    pub cameras: Vec<Arc<CameraState>>,
+    /// Problem with the disk or the index that concerns all cameras.
+    pub disk_error: Mutex<Option<String>>,
+    pub index_error: Mutex<Option<String>>,
+    /// Asks retention to look for space at once.
+    pub need_space: Signal,
+    stop: AtomicBool,
+    index_may_finish: AtomicBool,
+}
+
+impl Shared {
+    pub fn new(root: &Path, cameras: Vec<Arc<CameraState>>) -> io::Result<Self> {
+        Ok(Self {
+            root: root.to_owned(),
+            device: std::fs::metadata(root)?.dev(),
+            changes: Mutex::default(),
+            owned: Mutex::default(),
+            open_files: Mutex::default(),
+            cameras,
+            disk_error: Mutex::default(),
+            index_error: Mutex::default(),
+            need_space: Signal::default(),
+            stop: AtomicBool::new(false),
+            index_may_finish: AtomicBool::new(false),
+        })
+    }
+
+    /// After a disk drops out, its mount point is an empty directory of another
+    /// disk. Recording there would fill the system disk.
+    pub fn check_disk(&self) -> io::Result<()> {
+        if std::fs::metadata(&self.root)?.dev() == self.device {
+            Ok(())
+        } else {
+            Err(io::Error::other("the recording disk is not mounted"))
+        }
+    }
+
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::SeqCst);
+        self.need_space.raise();
+    }
+    pub fn stopping(&self) -> bool {
+        self.stop.load(Ordering::SeqCst)
+    }
+
+    /// All writers are done, the index needs only one more commit.
+    pub fn finish_index(&self) {
+        self.index_may_finish.store(true, Ordering::SeqCst);
+    }
+    pub fn index_may_finish(&self) -> bool {
+        self.index_may_finish.load(Ordering::SeqCst)
+    }
+
+    pub fn own(&self, path: PathBuf) {
+        lock(&self.owned).insert(path);
+    }
+    pub fn owns(&self, path: &Path) -> bool {
+        lock(&self.owned).contains(path)
+    }
+    pub fn disown(&self, path: &Path) {
+        lock(&self.owned).remove(path);
+    }
+
+    pub fn change(&self, segment: Segment) {
+        let key = (segment.camera.clone(), segment.start_ms);
+        lock(&self.changes).insert(key, segment);
+    }
+    pub fn take_changes(&self) -> Vec<Segment> {
+        std::mem::take(&mut *lock(&self.changes))
+            .into_values()
+            .collect()
+    }
+    /// Puts changes back that could not be saved, unless newer ones exist.
+    pub fn return_changes(&self, segments: Vec<Segment>) {
+        let mut changes = lock(&self.changes);
+        for s in segments {
+            changes.entry((s.camera.clone(), s.start_ms)).or_insert(s);
+        }
+    }
+}
