@@ -26,6 +26,11 @@ const SAME_UNCERTAIN: f32 = 0.5;
 const SAME_OTHER_KIND: f32 = 0.5;
 /// Share of the votes one class needs before an event may begin.
 const AGREED: f32 = 0.6;
+/// The model sometimes sees a person and a part of the same person. The smaller
+/// one lies this much inside the larger one ...
+const INSIDE: f32 = 0.85;
+/// ... and is not much smaller. Somebody in front of somebody else usually is.
+const PART: f32 = 0.4;
 /// Pictures with the object before an event may begin.
 const CONFIRMED: u32 = 3;
 /// A moving object that is not seen for this long is gone.
@@ -96,6 +101,14 @@ fn moved(a: &Area, b: &Area) -> bool {
     far(x1 - x0, a.w.min(b.w)) || far(y1 - y0, a.h.min(b.h)) || overlap(a, b) < 0.4
 }
 
+/// Whether one of the boxes is probably a part of the same object as the other.
+fn same_object(a: &Area, b: &Area) -> bool {
+    let width = (a.x + a.w).min(b.x + b.w) - a.x.max(b.x);
+    let height = (a.y + a.h).min(b.y + b.h) - a.y.max(b.y);
+    let common = width.max(0.0) * height.max(0.0);
+    common >= INSIDE * (a.w * a.h).min(b.w * b.h) && overlap(a, b) >= PART
+}
+
 /// Position and speed, smoothed with constant weights (an alpha-beta filter,
 /// which is what a Kalman filter settles to at a steady rate).
 #[derive(Debug, Clone)]
@@ -163,6 +176,8 @@ struct Track {
     seen: u32,
     first: Taken,
     last: Taken,
+    /// Where it was seen last.
+    area: Area,
     /// Where the object was when it last moved noticeably, and when that was.
     anchor: Area,
     moved_ms: i64,
@@ -190,6 +205,7 @@ impl Track {
             seen: 0,
             first: at,
             last: at,
+            area: d.area,
             anchor: d.area,
             moved_ms: at.mono_ms,
             has_moved: false,
@@ -223,6 +239,7 @@ impl Track {
         }
         self.seen += 1;
         self.last = at;
+        self.area = d.area;
         if moved(&self.anchor, &d.area) {
             self.anchor = d.area;
             self.moved_ms = at.mono_ms;
@@ -403,10 +420,23 @@ impl Tracker {
     }
 
     fn begin(&mut self, at: Taken, new_id: &mut impl FnMut() -> i64, result: &mut Update) {
-        for track in &mut self.tracks {
+        for i in 0..self.tracks.len() {
+            let track = &self.tracks[i];
             if track.open.is_some() || track.last != at || !track.notable(&self.settings) {
                 continue;
             }
+            // It waits. If it turns out to be somebody else, the event begins
+            // once they part, with the whole way that is remembered.
+            let doubled = self.tracks.iter().any(|t| {
+                t.open.is_some()
+                    && t.last == at
+                    && kind(t.object()) == kind(track.object())
+                    && same_object(&t.area, &track.area)
+            });
+            if doubled {
+                continue;
+            }
+            let track = &mut self.tracks[i];
             let id = new_id();
             let history = std::mem::take(&mut track.history);
             let start_ms = history.front().map_or(at.wall_ms, |p| p.time_ms);
@@ -743,6 +773,40 @@ mod tests {
         assert_eq!(b.events.len(), 1);
         assert_eq!(b.events[&1].object, Object::Person);
         assert_eq!(b.events[&1].start_ms, 1_000_200);
+    }
+
+    #[test]
+    fn a_part_of_a_person_is_not_another_person() {
+        let mut b = Bench::new(settings());
+        let part = |x: f32| {
+            let mut part = see(Object::Person, 0.7, x, 0.5);
+            part.area.h = 0.1;
+            part
+        };
+        for i in 0..30 {
+            let x = 0.1 + i as f32 * 0.01;
+            b.step(&[see(Object::Person, 0.9, x, 0.4), part(x)]);
+        }
+        assert_eq!(b.events.len(), 1);
+        // When the two part, it was somebody else after all.
+        for i in 0..10 {
+            let x = 0.4 + i as f32 * 0.02;
+            b.step(&[see(Object::Person, 0.9, 0.4, 0.4), part(x)]);
+        }
+        assert_eq!(b.events.len(), 2);
+    }
+
+    #[test]
+    fn two_people_side_by_side_are_two() {
+        let mut b = Bench::new(settings());
+        for i in 0..20 {
+            let x = 0.1 + i as f32 * 0.01;
+            b.step(&[
+                see(Object::Person, 0.9, x, 0.4),
+                see(Object::Person, 0.8, x + 0.04, 0.42),
+            ]);
+        }
+        assert_eq!(b.events.len(), 2);
     }
 
     #[test]

@@ -602,12 +602,18 @@ mod tests {
     #[test]
     fn example_of_detection_is_valid() {
         let example = include_str!("../../../nvr.example.toml");
-        let (head, camera) = example.split_once("# [camera.detect]\n").unwrap();
-        let camera = camera.replace("# ", "");
-        let config = format!("{head}[camera.detect]\n{camera}").replace("\n# ", "\n#");
-        let config = ["fps", "objects", "min_score", "min_scores", "keep_days"]
-            .iter()
-            .fold(config, |c, key| c.replacen(&format!("\n#{key} ="), &format!("\n{key} ="), 1));
+        // Everything that is commented out below the headings of detection.
+        let mut inside = false;
+        let mut config = String::new();
+        for line in example.lines() {
+            if line.trim_start_matches("# ").starts_with('[') {
+                inside = line.contains("detect]");
+            }
+            let bare = line.strip_prefix("# ").filter(|_| inside);
+            config += bare.unwrap_or(line);
+            config += "\n";
+        }
+        config = config.replace("enabled = false\n", "");
         let config = Config::parse(&config, |_| None).unwrap();
         let detect = config.cameras[0].detect.as_ref().unwrap();
         assert_eq!(detect.objects[&Object::Dog], 0.7);

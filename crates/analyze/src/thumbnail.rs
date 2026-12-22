@@ -6,7 +6,11 @@ use gpu::Colour;
 use jpeg_encoder::{ColorType, Encoder};
 
 /// Space around the object, relative to its size.
-const MARGIN: f32 = 0.2;
+const MARGIN: f32 = 0.15;
+/// Width of a thumbnail on the screen relative to its height.
+const SHAPE: f32 = 4.0 / 3.0;
+/// Something small and far away needs its surroundings to be recognised.
+const LEAST_HEIGHT: f32 = 120.0;
 const LONGEST_SIDE: f32 = 320.0;
 const QUALITY: u8 = 80;
 
@@ -69,15 +73,23 @@ impl Raw {
     }
 }
 
-/// The part of the picture to show, in pixels: left, top, width, height.
+/// The part of the picture to show, in pixels: left, top, width, height. It has
+/// the shape of [`SHAPE`] on the screen as far as the picture allows, so that
+/// something of the surroundings can be seen and all thumbnails fit the same frame.
 fn cut(raw: &Raw, area: &Area) -> [f32; 4] {
     let (w, h) = (raw.width as f32, raw.height as f32);
-    let (margin_x, margin_y) = (area.w * MARGIN, area.h * MARGIN);
-    let left = ((area.x - margin_x) * w).clamp(0.0, w - 16.0);
-    let top = ((area.y - margin_y) * h).clamp(0.0, h - 16.0);
-    let right = ((area.x + area.w + margin_x) * w).clamp(left + 16.0, w);
-    let bottom = ((area.y + area.h + margin_y) * h).clamp(top + 16.0, h);
-    [left, top, right - left, bottom - top]
+    let object = [area.w * w * raw.stretch, area.h * h].map(|size| size * (1.0 + 2.0 * MARGIN));
+    let height = object[1].max(object[0] / SHAPE).max(LEAST_HEIGHT).min(h);
+    let width = (height * SHAPE / raw.stretch).min(w);
+    let place = |start: f32, size: f32, whole: f32, part: f32| {
+        ((start + size / 2.0) * whole - part / 2.0).clamp(0.0, whole - part)
+    };
+    [
+        place(area.x, area.w, w, width),
+        place(area.y, area.h, h, height),
+        width,
+        height,
+    ]
 }
 
 pub fn jpeg(raw: &Raw, area: &Area) -> Result<Vec<u8>> {
@@ -138,34 +150,28 @@ mod tests {
     }
 
     #[test]
-    fn the_picture_has_the_shape_of_the_object() {
-        let area = Area {
-            x: 280.0 / 640.0,
-            y: 200.0 / 480.0,
-            w: 80.0 / 640.0,
-            h: 80.0 / 480.0,
-        };
+    fn thumbnails_have_one_shape_and_show_the_object() {
         let size = |file: &[u8]| {
             let at = file.windows(2).position(|w| w == [0xff, 0xc0]).unwrap();
             let number = |i: usize| u16::from_be_bytes([file[at + i], file[at + i + 1]]);
             (number(7), number(5))
         };
-        assert_eq!(size(&jpeg(&raw(1.0), &area).unwrap()), (112, 112));
-        assert_eq!(size(&jpeg(&raw(4.0 / 3.0), &area).unwrap()), (149, 112));
-        let all = Area {
-            x: 0.0,
-            y: 0.0,
-            w: 1.0,
-            h: 1.0,
-        };
-        assert_eq!(size(&jpeg(&raw(1.0), &all).unwrap()), (320, 240));
-        // Something tiny in the corner still gives a picture.
-        let corner = Area {
-            x: 0.999,
-            y: 0.999,
-            w: 0.001,
-            h: 0.001,
-        };
-        assert_eq!(size(&jpeg(&raw(1.0), &corner).unwrap()), (16, 16));
+        let area = |x, y, w, h| Area { x, y, w, h };
+        for (stretch, area, expected) in [
+            (1.0, area(0.4, 0.2, 0.1, 0.5), (320, 240)),
+            (4.0 / 3.0, area(0.4, 0.2, 0.1, 0.5), (320, 240)),
+            (1.0, area(0.1, 0.4, 0.7, 0.1), (320, 240)),
+            // Something tiny in the corner.
+            (1.0, area(0.999, 0.999, 0.001, 0.001), (160, 120)),
+            (1.0, area(0.0, 0.0, 1.0, 1.0), (320, 240)),
+        ] {
+            let raw = raw(stretch);
+            assert_eq!(size(&jpeg(&raw, &area).unwrap()), expected);
+            let [left, top, width, height] = cut(&raw, &area);
+            let (w, h) = (raw.width as f32, raw.height as f32);
+            assert!(left <= area.x * w && left + width >= (area.x + area.w) * w - 0.01);
+            assert!(top <= area.y * h && top + height >= (area.y + area.h) * h - 0.01);
+            assert!(left >= 0.0 && top >= 0.0 && left + width <= w && top + height <= h);
+        }
     }
 }
