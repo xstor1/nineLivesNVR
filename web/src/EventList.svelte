@@ -16,6 +16,7 @@
     type ObjectName,
     OBJECTS,
     parseChoice,
+    update,
   } from "./events.ts";
   import Header from "./Header.svelte";
   import Icon from "./Icon.svelte";
@@ -28,6 +29,8 @@
   // As text, so that a new but equal choice does not load everything again.
   const query = $derived(choiceQuery(choice));
   let events = $state.raw<Found[]>([]);
+  /** Found since the list was shown. */
+  let waiting = $state.raw<Found[]>([]);
   let next = $state<string | null>(null);
   let loaded = $state("");
   let failed = $state(false);
@@ -56,8 +59,13 @@
       const known = events[0];
       // After a long sleep of the computer there may be a hole, so start again.
       const joined = loaded === wanted && known && oldest && oldest.start_ms <= known.start_ms;
-      if (!joined) next = page.next;
-      events = joined ? merge(events, page.events) : page.events;
+      if (joined) {
+        ({ shown: events, waiting } = update(events, page.events));
+      } else {
+        next = page.next;
+        waiting = [];
+        events = page.events;
+      }
       loaded = wanted;
     };
     void load();
@@ -77,6 +85,12 @@
     if (!page || wanted !== query) return;
     events = merge(events, page.events);
     next = page.next;
+  }
+
+  function showNew() {
+    events = merge(events, waiting);
+    waiting = [];
+    window.scrollTo({ top: 0 });
   }
 
   /** Loads more when the end of the list comes near. */
@@ -189,6 +203,11 @@
     </p>
   </div>
 {:else}
+  {#if waiting.length}
+    <button class="button main new" type="button" onclick={showNew}>
+      Show {waiting.length} new
+    </button>
+  {/if}
   {#each days as day (day.start)}
     <section>
       <h2>{day.title}</h2>
@@ -258,7 +277,7 @@
     display: block;
     width: 100%;
     height: 100%;
-    object-fit: contain;
+    object-fit: cover;
   }
   .text {
     display: grid;
@@ -285,6 +304,14 @@
     padding: 72px 16px;
     text-align: center;
     --behind: var(--bg);
+  }
+  .new {
+    position: sticky;
+    top: 12px;
+    z-index: 3;
+    justify-self: center;
+    margin-bottom: -56px;
+    box-shadow: var(--shadow);
   }
   .more {
     justify-self: center;

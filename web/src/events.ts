@@ -72,6 +72,16 @@ export function merge(known: Found[], news: Found[]): Found[] {
   return [...all.values()].sort((a, b) => b.start_ms - a.start_ms || b.id - a.id);
 }
 
+/** Brings what is shown up to date and keeps newer events apart, so that nothing moves under a finger. */
+export function update(shown: Found[], page: Found[]): { shown: Found[]; waiting: Found[] } {
+  const first = shown[0];
+  if (!first) return { shown: page, waiting: [] };
+  const known = new Set(shown.map((e) => e.id));
+  // An event begins a little before it is found, so it may belong between the known ones.
+  const waiting = page.filter((e) => !known.has(e.id) && e.start_ms > (shown.at(-1)?.start_ms ?? 0));
+  return { shown: merge(shown, page.filter((e) => known.has(e.id))), waiting };
+}
+
 export interface Day {
   start: number;
   title: string;

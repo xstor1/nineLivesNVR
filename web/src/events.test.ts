@@ -12,6 +12,7 @@ import {
   length,
   merge,
   parseChoice,
+  update,
 } from "./events.ts";
 
 const at = (day: number, h: number, m = 0) => new Date(2026, 11, day, h, m).getTime();
@@ -53,6 +54,14 @@ test("news replace what is known and stay sorted", () => {
   const known = [event(2, 2000), event(1, 1000, { end_ms: null })];
   const merged = merge(known, [event(3, 3000), event(1, 1000)]);
   assert.deepEqual(merged.map((e) => [e.id, e.end_ms]), [[3, 8000], [2, 7000], [1, 6000]]);
+});
+
+test("new events wait until they are asked for", () => {
+  const shown = [event(2, 2000, { end_ms: null }), event(1, 1000)];
+  const result = update(shown, [event(4, 4000), event(2, 2000), event(3, 1500), event(1, 1000), event(0, 10)]);
+  assert.deepEqual(result.shown.map((e) => [e.id, e.end_ms]), [[2, 7000], [1, 6000]]);
+  assert.deepEqual(result.waiting.map((e) => e.id), [4, 3]);
+  assert.deepEqual(update([], shown), { shown, waiting: [] });
 });
 
 test("events are grouped by local days", () => {
