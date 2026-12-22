@@ -1,4 +1,4 @@
-"""Turns SigLIP into the files that nvr searches with.
+"""Turns SigLIP 2 into the files that nvr searches with.
 
 `NAME-image-*.onnx` takes `images` [n, 3, size, size], normalised, and gives
 `vectors` [n, width] of length one. `NAME-text-*.onnx` does the same for
@@ -6,13 +6,15 @@
 all tokens is two thirds of the whole model, but a question needs only a few
 rows, so nvr reads them from the disk and does not keep the table in memory. A
 row is a scale as a 32-bit number followed by `width` 8-bit integers.
+
+`NAME-pieces.bin` says how to split a text into tokens, see `crates/search/src/pieces.rs`.
 """
 
 import argparse
 import hashlib
 import json
 import pathlib
-import shutil
+import struct
 import urllib.request
 
 import numpy
@@ -24,16 +26,6 @@ from onnxruntime.transformers.float16 import convert_float_to_float16
 from transformers import AutoModel
 
 MODELS = {
-    "siglip-b16-224": {
-        "repository": "google/siglip-base-patch16-224",
-        "revision": "7fd15f0689c79d79e38b1c2e2e2370a7bf2761ed",
-        "sha256": "2c63cb7d1f2e95ba501893cbb8faeb4ea9a3af295498d35097126228659c2af8",
-    },
-    "siglip-b16-256": {
-        "repository": "google/siglip-base-patch16-256",
-        "revision": "b078df89e446d623010d890864d4207fe6399f61",
-        "sha256": "f0cee7c815135c44a515eff72ab3040499744920442bc25567cd04efc93f8f65",
-    },
     "siglip2-b16-224": {
         "repository": "google/siglip2-base-patch16-224",
         "revision": "75de2d55ec2d0b4efc50b3e9ad70dba96a7b2fa2",
@@ -123,6 +115,29 @@ def export(module, example, file, names, facts):
     return graph, expected
 
 
+def pieces(file, count):
+    """All tokens with the order in which neighbours are joined to them."""
+    tokenizer = json.loads(file.read_text(encoding="utf-8"))
+    model = tokenizer["model"]
+    vocabulary = model["vocab"]
+    if model["type"] != "BPE" or not model["byte_fallback"] or model["ignore_merges"]:
+        raise SystemExit("this way of splitting texts is not supported")
+    if tokenizer["normalizer"] != {"type": "Replace", "pattern": {"String": " "}, "content": "\u2581"}:
+        raise SystemExit("this way of preparing texts is not supported")
+    order = {}
+    for number, pair in enumerate(model["merges"]):
+        first, second = pair if isinstance(pair, list) else pair.split(" ")
+        order.setdefault(first + second, number)
+    texts = {number: text for text, number in vocabulary.items()}
+    if sorted(texts) != list(range(count)):
+        raise SystemExit("the vocabulary has holes")
+    entries = []
+    for number in range(count):
+        text = texts[number].encode()
+        entries.append(struct.pack("<IH", order.get(texts[number], 0xFFFFFFFF), len(text)) + text)
+    return b"".join(entries)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("name", choices=MODELS)
@@ -145,7 +160,7 @@ def main():
     small = numpy.round(table / scale).astype(numpy.int8)
     rows = numpy.concatenate([scale.view(numpy.int8), small], axis=1)
     rows.tofile(args.out / f"{args.name}-tokens.bin")
-    shutil.copy(source / "tokenizer.json", args.out / f"{args.name}-tokenizer.json")
+    (args.out / f"{args.name}-pieces.bin").write_bytes(pieces(source / "tokenizer.json", table.shape[0]))
 
     torch.manual_seed(1)
     images = torch.rand(2, 3, size, size) * 2 - 1
@@ -157,8 +172,7 @@ def main():
             TextSide(model),
             tokens,
             "tokens",
-            # SigLIP 1 fills the rest of a text with its end.
-            {"length": length, "tokens": table.shape[0], "end": 1, "padding": 0 if "siglip2" in args.name else 1},
+            {"length": length, "tokens": table.shape[0], "end": 1, "padding": 0},
         ),
     }
     for side, (module, example, given, more) in sides.items():

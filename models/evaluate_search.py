@@ -2,7 +2,7 @@
 
 Uses Crossmodal-3600: 3600 photographs that people described, here in English.
 `--data` holds `images.tgz` and `captions.jsonl` from
-https://google.github.io/crossmodal-3600. Every description is a question, and
+https://google.github.io/crossmodal-3600 and the `tokenizer.json` of the model. Every description is a question, and
 the right answer is the one picture it was written for.
 """
 
@@ -61,7 +61,7 @@ def main():
     vectors = numpy.stack(vectors)
     print(f"{args.name} {args.image} on {args.on}: {len(keys)} pictures, {spent / len(keys) * 1000:.1f} ms each")
 
-    tokenizer = Tokenizer.from_file(f"{prefix}-tokenizer.json")
+    tokenizer = Tokenizer.from_file(str(args.data / "tokenizer.json"))
     tokenizer.enable_truncation(about_text["length"])
     tokenizer.enable_padding(length=about_text["length"], pad_id=about_text["padding"])
     table = numpy.fromfile(f"{prefix}-tokens.bin", numpy.int8).reshape(-1, about_text["width"] + 4)

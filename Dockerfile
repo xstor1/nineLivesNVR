@@ -32,7 +32,7 @@ FROM export AS search
 RUN --mount=type=cache,target=/cache \
     mkdir /out && python /export_search.py siglip2-b32-256 && mkdir /search && cd /out \
  && mv siglip2-b32-256-image-fp32.onnx /search/image.onnx && mv siglip2-b32-256-text-fp32.onnx /search/text.onnx \
- && mv siglip2-b32-256-tokens.bin /search/tokens.bin && mv siglip2-b32-256-tokenizer.json /search/tokenizer.json \
+ && mv siglip2-b32-256-tokens.bin /search/tokens.bin && mv siglip2-b32-256-pieces.bin /search/pieces.bin \
  && rm -r /out
 
 # ONNX Runtime with the libraries of NVIDIA, checked against known checksums.

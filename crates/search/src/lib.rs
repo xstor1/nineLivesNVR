@@ -5,15 +5,17 @@
 //! rarely and may wait, questions are single.
 
 mod picture;
+mod pieces;
 
 use std::fs::File;
 use std::os::unix::fs::FileExt;
 use std::path::Path;
 
-use anyhow::{Context, Result, anyhow, ensure};
+use anyhow::{Context, Result, ensure};
 use gpu::{PlainModel, Runtime};
 use serde::Deserialize;
-use tokenizers::{EncodeOptions, Tokenizer};
+
+use pieces::Pieces;
 
 /// Longer questions are cut by the model anyway.
 pub const LONGEST_QUESTION: usize = 300;
@@ -80,7 +82,7 @@ impl Eye {
 pub struct Reader {
     model: PlainModel,
     about: AboutText,
-    tokenizer: Tokenizer,
+    pieces: Pieces,
     table: File,
 }
 
@@ -92,9 +94,8 @@ impl Reader {
             (2..=1024).contains(&about.length) && about.width > 0,
             "the model for questions has an unusual size"
         );
-        let file = folder.join("tokenizer.json");
-        let tokenizer = tokenizers::from_file(&file)
-            .map_err(|e| anyhow!("cannot use {}: {e}", file.display()))?;
+        let pieces = Pieces::open(&folder.join("pieces.bin"))?;
+        pieces::check(&pieces, about.tokens)?;
         let file = folder.join("tokens.bin");
         let table = File::open(&file).with_context(|| format!("cannot open {}", file.display()))?;
         ensure!(
@@ -105,7 +106,7 @@ impl Reader {
         Ok(Self {
             model,
             about,
-            tokenizer,
+            pieces,
             table,
         })
     }
@@ -114,17 +115,12 @@ impl Reader {
         &self.about.source
     }
 
-    fn tokens(&self, question: &str) -> Result<Vec<u32>> {
+    /// The numbers of the tokens, always the same count.
+    pub fn tokens(&self, question: &str) -> Vec<u32> {
         let question: String = question.chars().take(LONGEST_QUESTION).collect();
         // The model has never seen capital letters.
         let question = question.trim().to_lowercase();
-        let all = self
-            .tokenizer
-            .encode(question, &EncodeOptions::default())
-            .wait()
-            .map_err(|e| anyhow!("cannot read the question: {e}"))?;
-        let ids = all.first().context("the question is empty")?.ids();
-        Ok(fitted(ids, &self.about))
+        fitted(&self.pieces.split(&question), &self.about)
     }
 
     /// One row of the table: a scale and 8-bit numbers.
@@ -141,7 +137,7 @@ impl Reader {
 
     pub fn read(&mut self, question: &str) -> Result<Vec<f32>> {
         let mut numbers = Vec::with_capacity(self.about.length * self.about.width);
-        for token in self.tokens(question)? {
+        for token in self.tokens(question) {
             self.row(token, &mut numbers)?;
         }
         let shape = [1, self.about.length as i64, self.about.width as i64];
