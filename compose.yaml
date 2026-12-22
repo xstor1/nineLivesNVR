@@ -1,0 +1,69 @@
+# Recording, web interface and live view. See README.md.
+#
+# Each process is a container of its own: whatever happens to the web or to the
+# live view, recording goes on.
+
+x-common: &common
+  image: nvr:local
+  user: "${NVR_UID:-1000}:${NVR_GID:-1000}"
+  network_mode: host
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  logging:
+    driver: json-file
+    options: { max-size: 10m, max-file: "5" }
+
+services:
+  record:
+    <<: *common
+    build: .
+    command: record
+    restart: unless-stopped
+    # Enough to finish open files and sync a slow disk.
+    stop_grace_period: 30s
+    volumes: &volumes
+      - "${NVR_CONFIG:-./nvr.toml}:/etc/nvr/nvr.toml:ro"
+      - "${NVR_DATA:-./data}:/data"
+      - "${NVR_RECORDINGS:?set NVR_RECORDINGS to a directory for video}:/recordings"
+
+  api:
+    <<: *common
+    command: api
+    restart: unless-stopped
+    volumes: *volumes
+
+  # Hands camera addresses over to go2rtc. They contain passwords, so they are
+  # not passed as environment variables or arguments; only the owner may read
+  # the file.
+  go2rtc-config:
+    <<: *common
+    command: go2rtc-config /go2rtc/go2rtc.json
+    volumes:
+      - "${NVR_CONFIG:-./nvr.toml}:/etc/nvr/nvr.toml:ro"
+      - "go2rtc:/go2rtc"
+
+  # Without a configuration go2rtc would silently listen on all addresses with
+  # no login. So it does not start without the file, and it is limited to
+  # localhost here once more.
+  go2rtc:
+    <<: *common
+    image: alexxit/go2rtc:1.11.0
+    entrypoint:
+      - sh
+      - -c
+      - >-
+        if [ ! -s "$$1" ] || [ ! -r "$$1" ]; then echo "$$1 is missing"; exit 1; fi;
+        exec go2rtc
+        -config '{"api":{"listen":"127.0.0.1:1984"},"rtsp":{"listen":""},"app":{"modules":["api","ws","rtsp","mp4"]}}'
+        -config "$$1"
+      - go2rtc
+      - /go2rtc/go2rtc.json
+    restart: unless-stopped
+    depends_on:
+      go2rtc-config: { condition: service_completed_successfully }
+    volumes:
+      - "go2rtc:/go2rtc:ro"
+
+volumes:
+  go2rtc:

@@ -2,3 +2,6 @@
 /testbed/data
 *.env
 .DS_Store
+/nvr.toml
+/data
+.env

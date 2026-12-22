@@ -1,0 +1,30 @@
+# Copy to nvr.toml. The file contains passwords: keep it readable only by the
+# user who runs nvr (chmod 600) and out of version control.
+
+[storage]
+recordings = "/recordings"  # must exist, so that an unmounted disk is noticed
+data = "/data"              # databases, preferably on an SSD
+min_free_gb = 50            # the oldest recordings are deleted to keep this free
+# max_gb = 2000             # and to stay below this size in total
+keep_days = 14              # and once they are older than this
+
+[api]
+listen = "127.0.0.1:8080"
+# To reach the web from other computers, add a user and listen on all addresses.
+# Without a user nvr refuses to start with such an address.
+# listen = "0.0.0.0:8080"
+# https = true              # behind a reverse proxy with HTTPS
+#
+# [[api.user]]
+# name = "me"
+# password_hash = "..."     # printed by `nvr hash-password`
+
+[[camera]]
+name = "gate"               # letters, digits, - and _; also the directory name
+title = "Front gate"
+main = "rtsp://192.168.1.20/stream1"   # recorded as it is
+sub = "rtsp://192.168.1.20/stream2"    # live view, later also detection
+username = "viewer"
+password = "change me"      # or password_env = "GATE_PASSWORD"
+# transport = "udp"
+# keep_days = 30

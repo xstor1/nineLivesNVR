@@ -533,4 +533,10 @@ mod tests {
         assert_eq!(c.cameras.len(), 1);
         assert!(problem("[[camera]]\nname='a'\nmain='x'\nenabled=false").contains("main must be"));
     }
+
+    #[test]
+    fn example_file_is_valid() {
+        let example = include_str!("../../../nvr.example.toml");
+        assert_eq!(Config::parse(example, |_| None).unwrap().cameras.len(), 1);
+    }
 }
