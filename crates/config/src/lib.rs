@@ -51,6 +51,7 @@ pub struct Config {
     pub storage: Storage,
     pub api: Api,
     pub detect: Detect,
+    pub search: Search,
     pub cameras: Vec<Camera>,
 }
 
@@ -67,6 +68,24 @@ pub struct Storage {
     pub keep_days: Option<f64>,
 }
 
+/// `[search]`: finding events by a description.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Search {
+    pub enabled: bool,
+    /// Directory with the files made by `models/export_search.py`.
+    pub model: PathBuf,
+}
+
+impl Default for Search {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            model: "/usr/share/nvr/models/search".into(),
+        }
+    }
+}
+
 fn default_min_free_gb() -> f64 {
     20.0
 }
@@ -74,6 +93,10 @@ fn default_min_free_gb() -> f64 {
 impl Storage {
     pub fn recorder_db(&self) -> PathBuf {
         self.data.join("recorder.db")
+    }
+    /// Where the analysis answers questions of the web server.
+    pub fn questions_socket(&self) -> PathBuf {
+        self.data.join("questions.sock")
     }
     pub fn events_db(&self) -> PathBuf {
         self.data.join("events.db")
@@ -178,6 +201,8 @@ struct RawConfig {
     #[serde(default)]
     detect: Detect,
     #[serde(default)]
+    search: Search,
+    #[serde(default)]
     camera: Vec<RawCamera>,
 }
 
@@ -279,6 +304,7 @@ impl Config {
                 storage: raw.storage,
                 api: raw.api,
                 detect: raw.detect,
+                search: raw.search,
                 cameras,
             })
         } else {
@@ -609,6 +635,7 @@ mod tests {
             if line.trim_start_matches("# ").starts_with('[') {
                 inside = line.contains("detect]");
             }
+            inside &= !line.is_empty();
             let bare = line.strip_prefix("# ").filter(|_| inside);
             config += bare.unwrap_or(line);
             config += "\n";

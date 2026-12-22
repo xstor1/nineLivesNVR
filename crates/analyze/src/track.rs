@@ -54,6 +54,10 @@ const HISTORY: usize = 64;
 const HISTORY_MS: i64 = 15_000;
 /// A new thumbnail has to be this much better than the last one.
 const BETTER: f32 = 1.15;
+/// Pictures of one event for searching: at its beginning and then after 2, 4, 8
+/// and 16 s, because most happens at the beginning.
+const SIGHTS: u32 = 5;
+const SIGHT_MS: i64 = 2_000;
 /// How often a running event is saved without another reason.
 const SAVE_MS: i64 = 5_000;
 
@@ -71,6 +75,8 @@ pub struct Update {
     pub changes: Vec<Change>,
     /// Events for which this picture is the best so far, with the place to show.
     pub thumbnails: Vec<(i64, Area)>,
+    /// Places to remember for searching, or the whole scene.
+    pub sights: Vec<(i64, Option<Area>)>,
     pub started: u32,
 }
 
@@ -169,6 +175,8 @@ struct Open {
     event: Event,
     last_point: Point,
     saved_ms: i64,
+    began_ms: i64,
+    sights: u32,
 }
 
 struct Track {
@@ -461,6 +469,8 @@ impl Tracker {
             let points = history.into_iter().map(|p| Change::Point(id, p));
             result.changes.extend(points);
             result.thumbnails.push((id, last_point.area));
+            result.sights.push((id, Some(last_point.area)));
+            result.sights.push((id, None));
             track.thumbnail_quality = quality(&Detection {
                 object: event.object,
                 score: last_point.score,
@@ -471,6 +481,8 @@ impl Tracker {
                 event,
                 last_point,
                 saved_ms: at.mono_ms,
+                began_ms: at.mono_ms,
+                sights: 1,
             });
         }
     }
@@ -538,6 +550,10 @@ fn continue_event(track: &mut Track, d: &Detection, at: Taken, result: &mut Upda
         track.thumbnail_quality = quality;
         result.thumbnails.push((event.id, d.area));
     }
+    if open.sights < SIGHTS && at.mono_ms - open.began_ms >= SIGHT_MS << (open.sights - 1) {
+        open.sights += 1;
+        result.sights.push((event.id, Some(d.area)));
+    }
 }
 
 fn end(track: &mut Track, result: &mut Update) {
@@ -593,6 +609,8 @@ mod tests {
         events: BTreeMap<i64, Event>,
         points: Vec<(i64, Point)>,
         thumbnails: Vec<i64>,
+        /// When a picture was kept for searching, and whether of the scene.
+        sights: Vec<(i64, bool)>,
     }
 
     impl Bench {
@@ -604,6 +622,7 @@ mod tests {
                 events: BTreeMap::new(),
                 points: vec![],
                 thumbnails: vec![],
+                sights: vec![],
             }
         }
         fn step(&mut self, detections: &[Detection]) {
@@ -624,11 +643,14 @@ mod tests {
                 match change {
                     Change::Event(e) => drop(self.events.insert(e.id, e)),
                     Change::Point(id, p) => self.points.push((id, p)),
-                    Change::Thumbnail(..) => {}
+                    Change::Thumbnail(..) | Change::Picture(..) => {}
                 }
             }
             self.thumbnails
                 .extend(update.thumbnails.iter().map(|t| t.0));
+            let ms = self.ms;
+            self.sights
+                .extend(update.sights.iter().map(|s| (ms, s.1.is_none())));
         }
         fn quiet(&mut self, seconds: i64) {
             for _ in 0..seconds * 5 {
@@ -661,6 +683,24 @@ mod tests {
         assert_eq!(b.points[0].1.time_ms, 1_000_200);
         assert_eq!(b.points.len(), 18);
         assert_eq!(b.thumbnails[0], 1);
+    }
+
+    #[test]
+    fn a_few_pictures_are_kept_for_searching() {
+        let mut b = Bench::new(settings());
+        for i in 0..300 {
+            // Back and forth for a minute.
+            let x = 0.1 + (i % 40 - 20_i32).abs() as f32 * 0.02;
+            b.step(&[see(Object::Person, 0.8, x, 0.4)]);
+        }
+        assert_eq!(b.events.len(), 1);
+        let begin = b.sights[0].0;
+        let after = |s: &[(i64, bool)], scene| -> Vec<i64> {
+            let wanted = s.iter().filter(|s| s.1 == scene);
+            wanted.map(|s| s.0 - begin).collect()
+        };
+        assert_eq!(after(&b.sights, true), [0]);
+        assert_eq!(after(&b.sights, false), [0, 2_000, 4_000, 8_000, 16_000]);
     }
 
     #[test]

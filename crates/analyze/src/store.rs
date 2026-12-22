@@ -11,7 +11,7 @@ use tracing::{error, info, warn};
 
 use crate::queue::lock;
 use crate::state::State;
-use crate::thumbnail::{Raw, jpeg};
+use crate::thumbnail::{Raw, jpeg, scene};
 
 /// Changes are collected for this long, so that the disk is not used for each.
 const COLLECT: Duration = Duration::from_millis(100);
@@ -28,7 +28,9 @@ const LAST_TRIES: u32 = 2;
 pub struct Message {
     pub changes: Vec<Change>,
     pub thumbnails: Vec<(i64, Area)>,
-    /// The picture, if there are thumbnails.
+    /// Pictures for searching, without a place of the whole scene.
+    pub sights: Vec<(i64, Option<Area>)>,
+    /// The picture, if any of these are wanted.
     pub raw: Option<Raw>,
     /// When the picture was received from the camera.
     pub received: Option<Instant>,
@@ -68,7 +70,7 @@ pub fn open(path: &Path) -> Result<(Events, i64)> {
 
 fn size(change: &Change) -> usize {
     match change {
-        Change::Thumbnail(_, jpeg) => jpeg.len() + 64,
+        Change::Thumbnail(_, jpeg) | Change::Picture(_, _, jpeg) => jpeg.len() + 64,
         _ => 256,
     }
 }
@@ -88,6 +90,8 @@ pub struct Store {
     pub events: Events,
     pub state: Arc<State>,
     pub keep_days: f64,
+    /// Pictures for searching that may wait. None if nobody searches.
+    pub most_pictures: u32,
 }
 
 impl Store {
@@ -158,6 +162,10 @@ impl Store {
                         self.renew_if_damaged(&e);
                     }
                 }
+                match self.events.limit_pictures(self.most_pictures) {
+                    Ok(n) => lock(&self.state.analyzer).search.dropped += n as u64,
+                    Err(e) => warn!("cannot limit pictures for searching: {e}"),
+                }
             }
         }
     }
@@ -172,15 +180,20 @@ impl Store {
     }
 
     fn take(&self, m: Message, waiting: &mut Vec<Change>, received: &mut Vec<Instant>) {
-        if m.changes.is_empty() && m.thumbnails.is_empty() {
-            return;
-        }
         waiting.extend(m.changes);
         received.extend(m.received);
         let Some(raw) = m.raw else { return };
         for (event, area) in m.thumbnails {
             match jpeg(&raw, &area) {
                 Ok(file) => waiting.push(Change::Thumbnail(event, file)),
+                Err(e) => warn!("{e:#}"),
+            }
+        }
+        let sights = m.sights.into_iter().filter(|_| self.most_pictures > 0);
+        for (event, area) in sights {
+            let file = area.map_or_else(|| scene(&raw), |area| jpeg(&raw, &area));
+            match file {
+                Ok(file) => waiting.push(Change::Picture(event, area.is_none(), file)),
                 Err(e) => warn!("{e:#}"),
             }
         }
@@ -229,6 +242,7 @@ mod tests {
             events: open(&path).unwrap().0,
             state: Arc::default(),
             keep_days: 1.0,
+            most_pictures: 2,
         };
         let (sender, receiver) = sync_channel(4);
         let thread = std::thread::spawn(move || store.run(&receiver));
@@ -236,6 +250,7 @@ mod tests {
             let message = Message {
                 changes: vec![point(1, i)],
                 thumbnails: vec![],
+                sights: vec![],
                 raw: None,
                 received: Some(Instant::now()),
             };
@@ -248,6 +263,42 @@ mod tests {
         let (status, _) = events.status().unwrap();
         assert!(status.heartbeat_ms > 0);
         assert_eq!(status.stored.count(), 50);
+    }
+
+    #[test]
+    fn pictures_wait_only_if_somebody_searches() {
+        for (most_pictures, expected) in [(0, 0), (9, 2)] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("events.db");
+            let store = Store {
+                path: path.clone(),
+                events: open(&path).unwrap().0,
+                state: Arc::default(),
+                keep_days: 1.0,
+                most_pictures,
+            };
+            let (sender, receiver) = sync_channel(4);
+            let (width, height) = (64, 48);
+            let message = Message {
+                changes: vec![point(1, 1)],
+                thumbnails: vec![(1, Area::default())],
+                sights: vec![(1, Some(Area::default())), (1, None)],
+                raw: Some(Raw {
+                    width,
+                    height,
+                    colour: gpu::Colour::BT601,
+                    stretch: 1.0,
+                    data: vec![128; width * height * 3 / 2],
+                }),
+                received: None,
+            };
+            sender.send(message).unwrap();
+            drop(sender);
+            store.run(&receiver);
+            let events = Events::open_read_only(&path).unwrap();
+            assert_eq!(events.pictures(9).unwrap().len(), expected);
+            assert!(events.thumbnail(1).unwrap().is_some());
+        }
     }
 
     #[test]
@@ -291,11 +342,13 @@ mod tests {
             events: Events::open(&path).unwrap(),
             state: Arc::default(),
             keep_days: 1.0,
+            most_pictures: 2,
         };
         let (sender, receiver) = sync_channel(4);
         let message = Message {
             changes: vec![point(1, 5)],
             thumbnails: vec![],
+            sights: vec![],
             raw: None,
             received: None,
         };

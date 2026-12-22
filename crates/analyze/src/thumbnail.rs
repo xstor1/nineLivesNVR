@@ -93,7 +93,15 @@ fn cut(raw: &Raw, area: &Area) -> [f32; 4] {
 }
 
 pub fn jpeg(raw: &Raw, area: &Area) -> Result<Vec<u8>> {
-    let [left, top, width, height] = cut(raw, area);
+    compress(raw, cut(raw, area))
+}
+
+/// Everything the camera sees, in its own shape.
+pub fn scene(raw: &Raw) -> Result<Vec<u8>> {
+    compress(raw, [0.0, 0.0, raw.width as f32, raw.height as f32])
+}
+
+fn compress(raw: &Raw, [left, top, width, height]: [f32; 4]) -> Result<Vec<u8>> {
     let shown = width * raw.stretch;
     let scale = (LONGEST_SIDE / shown.max(height)).min(1.0);
     let columns = (shown * scale).round().max(8.0) as u16;
@@ -157,6 +165,8 @@ mod tests {
             (number(7), number(5))
         };
         let area = |x, y, w, h| Area { x, y, w, h };
+        assert_eq!(size(&scene(&raw(1.0)).unwrap()), (320, 240));
+        assert_eq!(size(&scene(&raw(4.0 / 3.0)).unwrap()), (320, 180));
         for (stretch, area, expected) in [
             (1.0, area(0.4, 0.2, 0.1, 0.5), (320, 240)),
             (4.0 / 3.0, area(0.4, 0.2, 0.1, 0.5), (320, 240)),

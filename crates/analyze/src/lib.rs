@@ -15,6 +15,7 @@
 mod assign;
 mod camera;
 mod detect;
+mod learn;
 mod motion;
 mod queue;
 mod state;
@@ -37,6 +38,7 @@ use tracing::{debug, error, info, warn};
 pub use crate::detect::{CardDetector, Detection, Detector};
 
 use crate::camera::{Eye, Input, Job, Look};
+use crate::learn::Searching;
 use crate::queue::{Slate, lock};
 use crate::state::{CameraState, State};
 use crate::store::{Message, Store};
@@ -117,6 +119,11 @@ pub async fn run(config: Config, every_picture: bool) -> Result<()> {
         events,
         state: state.clone(),
         keep_days: config.detect.keep_days,
+        most_pictures: if learn::wanted(&config.search) {
+            events::MOST_PICTURES
+        } else {
+            0
+        },
     };
     let storing = thread("store".into(), move || store.run(&incoming))?;
 
@@ -125,6 +132,7 @@ pub async fn run(config: Config, every_picture: bool) -> Result<()> {
     let mut eyes = Vec::new();
     let mut inputs = tokio::task::JoinSet::new();
     let mut thinking = None;
+    let mut searching = None;
     let mut gives_up = false;
     let result = if cameras.is_empty() {
         warn!("no camera has a substream to analyse");
@@ -143,7 +151,15 @@ pub async fn run(config: Config, every_picture: bool) -> Result<()> {
             }
             Ok(Err(e)) => Err(anyhow!("the preparation crashed: {e}")),
             Ok(Ok(Err(e))) => Err(e),
-            Ok(Ok(Ok((cuda, kernels, detector)))) => {
+            Ok(Ok(Ok((cuda, kernels, detector, runtime)))) => {
+                searching = match Searching::start(&runtime, &config, &state) {
+                    Ok(searching) => Some(searching),
+                    Err(e) => {
+                        warn!("searching does not work: {e:#}");
+                        lock(&state.analyzer).search.error = Some(format!("{e:#}"));
+                        None
+                    }
+                };
                 let settings = cameras.iter().map(|(c, d)| (c.name.clone(), d.clone()));
                 let mut mind = Mind {
                     detector,
@@ -210,7 +226,12 @@ pub async fn run(config: Config, every_picture: bool) -> Result<()> {
     slate.close();
     let mut result = result;
     let until = Instant::now() + if gives_up { Duration::ZERO } else { END };
-    for thread in eyes.into_iter().chain(thinking) {
+    let mut threads: Vec<_> = eyes.into_iter().chain(thinking).collect();
+    if let Some(mut searching) = searching {
+        searching.stop();
+        threads.append(&mut searching.threads);
+    }
+    for thread in threads {
         if !ends(&thread, until) {
             gives_up = true;
             continue;
@@ -239,7 +260,7 @@ pub async fn run(config: Config, every_picture: bool) -> Result<()> {
     result
 }
 
-type Prepared = (Arc<Cuda>, Arc<Kernels>, CardDetector);
+type Prepared = (Arc<Cuda>, Arc<Kernels>, CardDetector, Arc<Runtime>);
 
 fn prepare(config: &Config, state: &State) -> Result<Prepared> {
     let started = Instant::now();
@@ -255,7 +276,7 @@ fn prepare(config: &Config, state: &State) -> Result<Prepared> {
         cuda.name(),
         started.elapsed().as_secs_f32()
     );
-    Ok((cuda, kernels, detector))
+    Ok((cuda, kernels, detector, Arc::new(runtime)))
 }
 
 fn trackers(cameras: impl Iterator<Item = (String, CameraDetect)>) -> Vec<Tracker> {
@@ -358,11 +379,12 @@ impl<D: Detector> Mind<D> {
     }
 
     fn send(&self, update: Update, look: Option<&Look>) -> Result<()> {
-        if update.changes.is_empty() && update.thumbnails.is_empty() {
+        let pictures = !update.thumbnails.is_empty() || !update.sights.is_empty();
+        if update.changes.is_empty() && !pictures {
             return Ok(());
         }
         let raw = match look {
-            Some(look) if !update.thumbnails.is_empty() => Some(Raw {
+            Some(look) if pictures => Some(Raw {
                 width: look.image.width,
                 height: look.image.height,
                 colour: look.image.colour,
@@ -377,6 +399,7 @@ impl<D: Detector> Mind<D> {
         let message = Message {
             changes: update.changes,
             thumbnails: update.thumbnails,
+            sights: update.sights,
             raw,
             received: look.map(|l| l.received),
         };

@@ -28,6 +28,11 @@ listen = "127.0.0.1:8080"
 # min_scores = { dog = 0.7, cat = 0.7 }
 # keep_days = 60            # events outlive recordings, they are small
 
+# Finding events by a description in English. Runs on the processor, when there
+# is time.
+[search]
+# enabled = false
+
 [[camera]]
 name = "gate"               # letters, digits, - and _; also the directory name
 title = "Front gate"
