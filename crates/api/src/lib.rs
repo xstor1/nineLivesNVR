@@ -1,14 +1,17 @@
 //! HTTP interface and web server.
 //!
-//! Reads the index of the recorder and never writes to it. Everything here may
+//! Reads the databases of the recorder and the analysis and never writes to them. Everything here may
 //! fail or restart without any effect on recording.
 
+mod database;
+mod found;
 mod live;
 mod login;
+mod metrics;
 mod playlist;
 
 use std::path::{Path as FilePath, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
@@ -20,6 +23,9 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use config::Config;
+use database::Database;
+use events::DetectState;
+use events::Events;
 use index::{CameraStatus, Index, Segment};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -46,7 +52,8 @@ struct App {
     /// One password at a time: checking is expensive and guessing must be slow.
     login_queue: Semaphore,
     live: Arc<Semaphore>,
-    index: Mutex<Option<Index>>,
+    index: Arc<Database<Index>>,
+    events: Arc<Database<Events>>,
 }
 
 type Shared = Arc<App>;
@@ -67,38 +74,6 @@ fn now_ms() -> i64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
     i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
-}
-
-/// Runs a query on the index. It is opened when needed, because the recorder may
-/// create or replace it at any time.
-async fn query<T: Send + 'static>(
-    app: Shared,
-    run: impl Fn(&Index) -> index::Result<T> + Send + 'static,
-) -> Result<T, Failure> {
-    let result = tokio::task::spawn_blocking(move || {
-        let mut slot = app.index.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(index) = slot.as_ref()
-            && let Ok(value) = run(index)
-        {
-            return Ok(value);
-        }
-        *slot = None;
-        let index = Index::open_read_only(&app.config.storage.recorder_db())?;
-        let value = run(&index)?;
-        *slot = Some(index);
-        Ok::<T, index::Error>(value)
-    });
-    match result.await {
-        Ok(Ok(value)) => Ok(value),
-        Ok(Err(e)) => {
-            warn!("cannot read the index: {e}");
-            Err(Failure(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "index unavailable",
-            ))
-        }
-        Err(_) => Err(Failure(StatusCode::INTERNAL_SERVER_ERROR, "internal error")),
-    }
 }
 
 async fn guard(State(app): State<Shared>, request: Request, next: Next) -> Response {
@@ -180,6 +155,15 @@ struct CameraInfo {
     title: String,
     #[serde(flatten)]
     seen: Seen,
+    /// `None` if the camera is not meant to be analysed.
+    detect: Option<Detect>,
+}
+
+#[derive(Serialize)]
+struct Detect {
+    state: DetectState,
+    error: Option<String>,
+    zones: Vec<String>,
 }
 
 /// What the index knows about a camera.
@@ -205,7 +189,7 @@ fn seen(index: &Index, camera: &str) -> index::Result<Seen> {
 
 async fn cameras(State(app): State<Shared>) -> Result<impl IntoResponse, Failure> {
     let names: Vec<_> = app.config.cameras.iter().map(|c| c.name.clone()).collect();
-    let result = query(app.clone(), move |index| {
+    let result = app.index.query(move |index| {
         let cameras: Vec<_> = names
             .iter()
             .map(|n| seen(index, n))
@@ -214,6 +198,24 @@ async fn cameras(State(app): State<Shared>) -> Result<impl IntoResponse, Failure
     });
     // Without an index the recorder has never run. The page works nevertheless.
     let (recorder, seen) = result.await.unwrap_or_default();
+    let analysed = app.config.detect.enabled;
+    let status = async || {
+        // The same holds for the analysis, which is also optional.
+        let known = app.events.query(Events::status).await;
+        known.unwrap_or_default()
+    };
+    let (analyzer, mut detects) = if analysed {
+        status().await
+    } else {
+        Default::default()
+    };
+    let analyzer = analysed.then(|| {
+        json!({
+            "running": now_ms() - analyzer.heartbeat_ms < HEARTBEAT_MS,
+            "seen_ms": analyzer.heartbeat_ms,
+            "error": analyzer.error,
+        })
+    });
     let cameras: Vec<_> = app
         .config
         .cameras
@@ -223,6 +225,14 @@ async fn cameras(State(app): State<Shared>) -> Result<impl IntoResponse, Failure
             name: c.name.clone(),
             title: c.title.clone(),
             seen: seen.get(i).cloned().unwrap_or_default(),
+            detect: c.detect.as_ref().filter(|_| analysed).map(|d| {
+                let status = detects.remove(&c.name).unwrap_or_default();
+                Detect {
+                    state: status.state,
+                    error: status.error,
+                    zones: d.zones.iter().map(|z| z.name.clone()).collect(),
+                }
+            }),
         })
         .collect();
     Ok(Json(json!({
@@ -234,6 +244,7 @@ async fn cameras(State(app): State<Shared>) -> Result<impl IntoResponse, Failure
             "free_bytes": recorder.free_bytes,
             "error": recorder.error,
         },
+        "analyzer": analyzer,
         "cameras": cameras,
     })))
 }
@@ -270,7 +281,7 @@ async fn recordings(
     check_camera(&camera)?;
     period.check(MAX_RANGES_MS)?;
     let run = move |index: &Index| index.between(&camera, period.from, period.to);
-    let segments = query(app, run).await?;
+    let segments = app.index.query(run).await?;
     Ok(Json(json!({ "ranges": playlist::ranges(&segments) })))
 }
 
@@ -282,7 +293,7 @@ async fn hls(
     check_camera(&camera)?;
     period.check(MAX_PLAYLIST_MS)?;
     let run = move |index: &Index| index.playable(&camera, period.from, period.to);
-    let segments = playlist::decodable(query(app, run).await?);
+    let segments = playlist::decodable(app.index.query(run).await?);
     if segments.is_empty() {
         return Err(NOT_FOUND);
     }
@@ -335,7 +346,8 @@ fn router(config: Config, web: &FilePath) -> Result<Router> {
         logins: Logins::new(config.api.user.clone(), config.api.https)?,
         login_queue: Semaphore::new(1),
         live: Arc::new(Semaphore::new(MAX_LIVE)),
-        index: Mutex::new(None),
+        index: Database::new(config.storage.recorder_db(), Index::open_read_only),
+        events: Database::new(config.storage.events_db(), Events::open_read_only),
         config,
     });
     let pages = ServeDir::new(web);
@@ -348,6 +360,10 @@ fn router(config: Config, web: &FilePath) -> Result<Router> {
         .route("/api/cameras/{camera}/playlist.m3u8", get(hls))
         .route("/api/cameras/{camera}/segments/{file}", get(segment))
         .route("/api/cameras/{camera}/live", get(live_view))
+        .route("/api/events", get(found::list))
+        .route("/api/events/{id}", get(found::one))
+        .route("/api/events/{id}/thumbnail.jpg", get(found::thumbnail))
+        .route("/metrics", get(metrics::metrics))
         .route("/api/{*rest}", get(async || NOT_FOUND))
         .fallback_service(pages)
         .layer(DefaultBodyLimit::max(16 << 10))
@@ -604,5 +620,154 @@ mod tests {
         assert_eq!(f.get("/api/cameras").await.status, StatusCode::OK);
         let found = f.get("/api/cameras/cam/recordings?from=0&to=1").await;
         assert_eq!(found.status, StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    fn add_events(f: &Fixture) {
+        use config::Object;
+        use events::{Area, Change, Event, Point};
+        let mut db = Events::open(&f.dir.path().join("events.db")).unwrap();
+        let area = Area {
+            x: 0.1,
+            y: 0.2,
+            w: 0.3,
+            h: 0.4,
+        };
+        for (id, object) in [(1, Object::Person), (2, Object::Dog), (3, Object::Person)] {
+            let start_ms = T0 + id * 1000;
+            let e = Event {
+                id,
+                camera: "cam".into(),
+                object,
+                start_ms,
+                last_ms: start_ms + 500,
+                end_ms: (id != 3).then_some(start_ms + 500),
+                score: 0.75,
+                best_ms: start_ms,
+                area,
+                zones: vec!["yard".into()],
+            };
+            let point = Point {
+                time_ms: start_ms,
+                area,
+                score: 0.75,
+            };
+            db.apply(&[
+                Change::Event(e),
+                Change::Point(id, point),
+                Change::Thumbnail(id, b"jpeg".to_vec()),
+            ])
+            .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn events_can_be_filtered_and_paged() {
+        let f = Fixture::new("");
+        add_events(&f);
+        let ids = async |query: &str| {
+            let a = f.get(&format!("/api/events?{query}")).await;
+            assert_eq!(a.status, StatusCode::OK, "{query}: {}", a.body);
+            let value: serde_json::Value = serde_json::from_str(&a.body).unwrap();
+            let list = value["events"].as_array().unwrap();
+            let ids: Vec<_> = list.iter().map(|e| e["id"].as_i64().unwrap()).collect();
+            (ids, value["next"].as_str().map(ToOwned::to_owned))
+        };
+        assert_eq!(ids("").await, (vec![3, 2, 1], None));
+        assert_eq!(ids("object=dog,cat&camera=cam").await.0, [2]);
+        assert_eq!(ids("camera=other").await.0, [0; 0]);
+        assert_eq!(ids("zone=yard&min_score=0.8").await.0, [0; 0]);
+        assert_eq!(ids(&format!("to={}", T0 + 2000)).await.0, [1]);
+        let (first, next) = ids("limit=2").await;
+        assert_eq!(first, [3, 2]);
+        let next = next.unwrap();
+        assert_eq!(
+            ids(&format!("limit=2&before={next}")).await,
+            (vec![1], None)
+        );
+
+        for query in ["object=ghost", "before=5", "camera=..%2Fx", "from=soon"] {
+            let a = f.get(&format!("/api/events?{query}")).await;
+            assert_eq!(a.status, StatusCode::BAD_REQUEST, "{query}");
+        }
+    }
+
+    #[tokio::test]
+    async fn one_event_has_its_way_and_picture() {
+        let f = Fixture::new("");
+        add_events(&f);
+        let a = f.get("/api/events/2").await;
+        let value: serde_json::Value = serde_json::from_str(&a.body).unwrap();
+        assert_eq!(value["event"]["object"], "dog");
+        assert_eq!(value["points"][0]["time_ms"], T0 + 2000);
+        let picture = f.get("/api/events/2/thumbnail.jpg").await;
+        assert_eq!(picture.body, "jpeg");
+        assert_eq!(picture.headers["content-type"], "image/jpeg");
+        assert_eq!(picture.headers["cache-control"], "private, max-age=86400");
+        // A better one may still come.
+        let open = f.get("/api/events/3/thumbnail.jpg").await;
+        assert_eq!(open.headers["cache-control"], "no-cache");
+        for uri in ["/api/events/9", "/api/events/9/thumbnail.jpg"] {
+            assert_eq!(f.get(uri).await.status, StatusCode::NOT_FOUND);
+        }
+    }
+
+    #[tokio::test]
+    async fn metrics_cover_recording_and_analysis() {
+        let f = Fixture::new("");
+        let mut status = events::DetectStatus {
+            state: DetectState::Running,
+            received: 70,
+            ..Default::default()
+        };
+        status.dropped_late = 3;
+        let mut analyzer = events::AnalyzerStatus {
+            heartbeat_ms: now_ms(),
+            inferences: 12,
+            ..Default::default()
+        };
+        analyzer.stored.add(0.12);
+        analyzer.stored.add(9.0);
+        let mut db = Events::open(&f.dir.path().join("events.db")).unwrap();
+        db.save_status(&analyzer, &[("cam".into(), status)])
+            .unwrap();
+        let text = f.get("/metrics").await.body;
+        for line in [
+            "nvr_recorder_up 0",
+            "nvr_analyzer_up 1",
+            "nvr_inferences_total 12",
+            "nvr_camera_frames_total{camera=\"cam\"} 0",
+            "nvr_detect_running{camera=\"cam\"} 1",
+            "nvr_detect_frames_total{camera=\"cam\",stage=\"received\"} 70",
+            "nvr_detect_dropped_frames_total{camera=\"cam\",reason=\"late\"} 3",
+            "nvr_detection_stored_seconds_bucket{le=\"0.1\"} 0",
+            "nvr_detection_stored_seconds_bucket{le=\"0.15\"} 1",
+            "nvr_detection_stored_seconds_bucket{le=\"5\"} 1",
+            "nvr_detection_stored_seconds_bucket{le=\"+Inf\"} 2",
+            "nvr_detection_stored_seconds_count 2",
+        ] {
+            assert!(text.lines().any(|l| l == line), "{line} is not in\n{text}");
+        }
+        for secret in ["hunter2", "10.9.8.7"] {
+            assert!(!text.contains(secret));
+        }
+    }
+
+    #[tokio::test]
+    async fn metrics_and_events_need_a_login_too() {
+        let f = Fixture::new(&with_user());
+        for path in ["/api/events", "/api/events/1/thumbnail.jpg", "/metrics"] {
+            let a = f.get(path).await;
+            assert_eq!(a.status, StatusCode::UNAUTHORIZED, "{path}");
+            assert!(!a.body.contains("nvr_"));
+        }
+        // eva:no and eva:pw
+        for (given, status) in [("ZXZhOm5v", 401), ("ZXZhOnB3", 200), ("???", 401)] {
+            let header = [("authorization", &*format!("Basic {given}"))];
+            let a = f.send("GET", "/metrics", &header, "").await;
+            assert_eq!(a.status.as_u16(), status);
+            // Only for programs that measure.
+            let a = f.send("GET", "/api/events", &header, "").await;
+            assert_eq!(a.status, StatusCode::UNAUTHORIZED);
+        }
     }
 }

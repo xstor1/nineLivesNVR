@@ -1,0 +1,278 @@
+//! Measurements for Prometheus, taken from what the other processes report.
+
+use std::collections::BTreeMap;
+use std::fmt::{Display, Write as _};
+
+use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use events::{AnalyzerStatus, DetectState, DetectStatus, Events, Histogram};
+use index::{CameraStatus, Index, RecorderStatus, State as RecordState};
+
+use crate::{Failure, HEARTBEAT_MS, Shared, now_ms};
+
+/// Text in the format of Prometheus. A metric is written with all its series.
+struct Page {
+    text: String,
+}
+
+impl Page {
+    fn head(&mut self, name: &str, kind: &str, help: &str) {
+        let app = config::APP_NAME;
+        let _ = writeln!(self.text, "# HELP {app}_{name} {help}");
+        let _ = writeln!(self.text, "# TYPE {app}_{name} {kind}");
+    }
+
+    /// Labels are names from the configuration or constants and need no escaping.
+    fn line(&mut self, name: &str, labels: &[(&str, &str)], value: impl Display) {
+        let labels: Vec<_> = labels.iter().map(|(k, v)| format!("{k}=\"{v}\"")).collect();
+        let labels = if labels.is_empty() {
+            String::new()
+        } else {
+            format!("{{{}}}", labels.join(","))
+        };
+        let _ = writeln!(self.text, "{}_{name}{labels} {value}", config::APP_NAME);
+    }
+
+    fn single(&mut self, name: &str, kind: &str, help: &str, value: impl Display) {
+        self.head(name, kind, help);
+        self.line(name, &[], value);
+    }
+
+    fn cameras<T, V: Display>(
+        &mut self,
+        list: &BTreeMap<String, T>,
+        (name, kind, help): (&str, &str, &str),
+        value: impl Fn(&T) -> Option<V>,
+    ) {
+        self.head(name, kind, help);
+        for (camera, status) in list {
+            if let Some(value) = value(status) {
+                self.line(name, &[("camera", camera)], value);
+            }
+        }
+    }
+
+    fn histogram(&mut self, name: &str, help: &str, h: &Histogram) {
+        self.head(name, "histogram", help);
+        let bucket = format!("{name}_bucket");
+        let mut sum = 0;
+        for (limit, count) in Histogram::LIMITS.iter().zip(&h.counts) {
+            sum += count;
+            self.line(&bucket, &[("le", &limit.to_string())], sum);
+        }
+        self.line(&bucket, &[("le", "+Inf")], h.count());
+        self.line(&format!("{name}_sum"), &[], h.sum_s);
+        self.line(&format!("{name}_count"), &[], h.count());
+    }
+}
+
+const COUNTER: &str = "counter";
+const GAUGE: &str = "gauge";
+
+fn seconds(ms: i64) -> f64 {
+    ms as f64 / 1000.0
+}
+
+fn recording(p: &mut Page, now: i64, r: &RecorderStatus, cameras: &BTreeMap<String, CameraStatus>) {
+    let up = now - r.heartbeat_ms < HEARTBEAT_MS;
+    p.single(
+        "recorder_up",
+        GAUGE,
+        "Whether recording runs.",
+        u8::from(up),
+    );
+    p.single(
+        "recorder_start_time_seconds",
+        GAUGE,
+        "When recording started.",
+        seconds(r.started_ms),
+    );
+    p.single(
+        "recordings_free_bytes",
+        GAUGE,
+        "Free space for recordings.",
+        r.free_bytes,
+    );
+    p.cameras(
+        cameras,
+        ("camera_recording", GAUGE, "Whether the camera is recorded."),
+        |c| {
+            Some(u8::from(
+                up && c.state == RecordState::Recording && c.error.is_none(),
+            ))
+        },
+    );
+    p.cameras(
+        cameras,
+        (
+            "camera_last_frame_timestamp_seconds",
+            GAUGE,
+            "When the last frame came.",
+        ),
+        |c| c.last_frame_ms.map(seconds),
+    );
+    p.cameras(
+        cameras,
+        (
+            "camera_queued_bytes",
+            GAUGE,
+            "Received but not on the disk.",
+        ),
+        |c| Some(c.queued_bytes),
+    );
+    type Counter = (&'static str, &'static str, fn(&CameraStatus) -> u64);
+    let counters: [Counter; 5] = [
+        ("camera_frames_total", "Received frames.", |c| c.frames),
+        ("camera_bytes_total", "Received video.", |c| c.bytes),
+        (
+            "camera_lost_packets_total",
+            "Packets lost on the way.",
+            |c| c.lost_packets,
+        ),
+        ("camera_connections_total", "Successful connections.", |c| {
+            c.connections
+        }),
+        ("camera_write_errors_total", "Failed writes.", |c| {
+            c.write_errors
+        }),
+    ];
+    for (name, help, value) in counters {
+        p.cameras(cameras, (name, COUNTER, help), |c| Some(value(c)));
+    }
+}
+
+fn analysis(p: &mut Page, now: i64, a: &AnalyzerStatus, cameras: &BTreeMap<String, DetectStatus>) {
+    let up = now - a.heartbeat_ms < HEARTBEAT_MS && a.error.is_none();
+    p.single(
+        "analyzer_up",
+        GAUGE,
+        "Whether the analysis runs.",
+        u8::from(up),
+    );
+    p.single(
+        "analyzer_start_time_seconds",
+        GAUGE,
+        "When the analysis started.",
+        seconds(a.started_ms),
+    );
+    for (name, help, value) in [
+        (
+            "inferences_total",
+            "Pictures seen by the model.",
+            a.inferences,
+        ),
+        ("inference_batches_total", "Runs of the model.", a.batches),
+        (
+            "analyzer_lost_changes_total",
+            "Changes of events that could not be stored.",
+            a.lost_changes,
+        ),
+    ] {
+        p.single(name, COUNTER, help, value);
+    }
+    p.histogram(
+        "inference_seconds",
+        "Time of one run of the model.",
+        &a.inference,
+    );
+    p.histogram(
+        "detection_stored_seconds",
+        "From receiving a frame to storing what is in it.",
+        &a.stored,
+    );
+    p.cameras(
+        cameras,
+        ("detect_running", GAUGE, "Whether the camera is analysed."),
+        |c| Some(u8::from(up && c.state == DetectState::Running)),
+    );
+    let name = "detect_frames_total";
+    p.head(name, COUNTER, "Frames that got to a stage of the analysis.");
+    for (camera, c) in cameras {
+        for (stage, value) in [
+            ("received", c.received),
+            ("decoded", c.decoded),
+            ("damaged", c.damaged),
+            ("selected", c.selected),
+            ("quiet", c.quiet),
+            ("detected", c.detected),
+        ] {
+            p.line(name, &[("camera", camera), ("stage", stage)], value);
+        }
+    }
+    let name = "detect_dropped_frames_total";
+    p.head(
+        name,
+        COUNTER,
+        "Frames the analysis had no time or memory for.",
+    );
+    for (camera, c) in cameras {
+        for (reason, value) in [
+            ("queue", c.dropped_queue),
+            ("memory", c.dropped_memory),
+            ("late", c.dropped_late),
+        ] {
+            p.line(name, &[("camera", camera), ("reason", reason)], value);
+        }
+    }
+    type Counter = (&'static str, &'static str, fn(&DetectStatus) -> u64);
+    let counters: [Counter; 3] = [
+        ("detect_connections_total", "Successful connections.", |c| {
+            c.connections
+        }),
+        ("detect_events_total", "Events that began.", |c| c.events),
+        (
+            "detect_light_changes_total",
+            "Changes of light not taken for motion.",
+            |c| c.light_changes,
+        ),
+    ];
+    for (name, help, value) in counters {
+        p.cameras(cameras, (name, COUNTER, help), |c| Some(value(c)));
+    }
+}
+
+/// Programs cannot fill in a login form, so a name and password are also taken
+/// with the request itself.
+async fn allowed(app: &Shared, headers: &HeaderMap) -> bool {
+    if !app.logins.required() || app.logins.user(headers).is_some() {
+        return true;
+    }
+    let Some((name, password)) = crate::login::basic(headers) else {
+        return false;
+    };
+    let Ok(_turn) = app.login_queue.acquire().await else {
+        return false;
+    };
+    let app = app.clone();
+    let check = move || app.logins.check(&name, password.reveal());
+    tokio::task::spawn_blocking(check).await.unwrap_or(false)
+}
+
+pub async fn metrics(State(app): State<Shared>, headers: HeaderMap) -> Response {
+    if !allowed(&app, &headers).await {
+        let ask = [(header::WWW_AUTHENTICATE, "Basic realm=\"metrics\"")];
+        return (ask, Failure(StatusCode::UNAUTHORIZED, "login required")).into_response();
+    }
+    let names: Vec<_> = app.config.cameras.iter().map(|c| c.name.clone()).collect();
+    let run = move |index: &Index| {
+        let cameras = names
+            .iter()
+            .map(|n| Ok((n.clone(), index.camera_status(n)?.unwrap_or_default())))
+            .collect::<index::Result<BTreeMap<_, _>>>()?;
+        Ok((index.recorder_status()?.unwrap_or_default(), cameras))
+    };
+    let now = now_ms();
+    let mut page = Page {
+        text: String::new(),
+    };
+    // A process that never ran is reported as one that does not run.
+    let (recorder, cameras) = app.index.query(run).await.unwrap_or_default();
+    recording(&mut page, now, &recorder, &cameras);
+    if app.config.detect.enabled {
+        let (analyzer, cameras) = app.events.query(Events::status).await.unwrap_or_default();
+        analysis(&mut page, now, &analyzer, &cameras);
+    }
+    let kind = [(header::CONTENT_TYPE, "text/plain; version=0.0.4")];
+    (kind, page.text).into_response()
+}

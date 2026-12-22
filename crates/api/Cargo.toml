@@ -13,8 +13,10 @@ workspace = true
 [dependencies]
 anyhow = "1"
 argon2 = "0.6"
+base64 = "0.22"
 axum = { version = "0.8", features = ["ws"] }
 config = { path = "../config" }
+events = { path = "../events" }
 futures = "0.3"
 getrandom = "0.4"
 index = { path = "../index" }
