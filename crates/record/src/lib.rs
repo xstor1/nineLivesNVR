@@ -17,10 +17,10 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
-use config::Config;
+use config::{Config, Transport};
 use index::{Index, RecorderStatus};
 use tokio::signal::unix::{SignalKind, signal};
-use tokio::sync::{Semaphore, mpsc};
+use tokio::sync::{Semaphore, mpsc, oneshot};
 use tokio::task::JoinSet;
 use tracing::{error, info, warn};
 
@@ -37,6 +37,34 @@ fn thread(name: &str, run: impl FnOnce() + Send + 'static) -> Result<JoinHandle<
         .name(name.chars().take(15).collect())
         .spawn(run)
         .with_context(|| format!("cannot start thread {name}"))
+}
+
+/// Runs a task on a thread of its own until the returned future is dropped.
+///
+/// The kernel keeps only some 10 ms of a 4K stream received over UDP and drops
+/// the rest, so such a camera cannot wait until others have been served.
+fn on_own_thread(
+    name: &str,
+    task: impl Future<Output = ()> + Send + 'static,
+) -> Result<impl Future<Output = ()> + Send + 'static> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let (keep, dropped) = oneshot::channel::<()>();
+    let (running, ended) = oneshot::channel::<()>();
+    thread(&format!("udp {name}"), move || {
+        let _running = running;
+        runtime.block_on(async {
+            tokio::select! {
+                () = task => {}
+                _ = dropped => {}
+            }
+        });
+    })?;
+    Ok(async move {
+        let _keep = keep;
+        let _ = ended.await;
+    })
 }
 
 /// Records until SIGTERM or SIGINT. Returns an error if something essential
@@ -80,15 +108,16 @@ pub async fn run(config: Config) -> Result<()> {
         let (queue, incoming) = mpsc::channel(QUEUE_FRAMES);
         let writer = Writer::new(shared.clone(), state.clone());
         writers.push(thread(&camera.name, move || writer.run(incoming))?);
-        receivers.spawn(
-            Receiver {
-                camera: camera.clone(),
-                state: state.clone(),
-                queue,
-                space: Arc::new(Semaphore::new(QUEUE_KB)),
-            }
-            .run(),
-        );
+        let receiver = Receiver {
+            camera: camera.clone(),
+            state: state.clone(),
+            queue,
+            space: Arc::new(Semaphore::new(QUEUE_KB)),
+        };
+        match camera.main.transport {
+            Transport::Tcp => receivers.spawn(receiver.run()),
+            Transport::Udp => receivers.spawn(on_own_thread(&camera.name, receiver.run())?),
+        };
     }
     info!("recording {} cameras", config.cameras.len());
 
@@ -241,5 +270,33 @@ fn sync_loop(shared: &Shared) {
             warn!("the disk is slow, syncing took {:?}", started.elapsed());
         }
         next = Instant::now() + SYNC_EVERY;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn own_thread_ends_with_its_future() {
+        let (queue, mut incoming) = mpsc::channel::<String>(1);
+        let task = on_own_thread("cam", async move {
+            let name = std::thread::current().name().unwrap_or_default().to_owned();
+            let _ = queue.send(name).await;
+            std::future::pending::<()>().await;
+        })
+        .unwrap();
+        assert_eq!(incoming.recv().await.as_deref(), Some("udp cam"));
+        // Stopping the recorder relies on this: the queue has to close.
+        drop(task);
+        let closed = tokio::time::timeout(Duration::from_secs(5), incoming.recv()).await;
+        assert_eq!(closed, Ok(None));
+    }
+
+    #[tokio::test]
+    async fn end_of_own_thread_is_noticed() {
+        let task = on_own_thread("cam", async {}).unwrap();
+        let ended = tokio::time::timeout(Duration::from_secs(5), task).await;
+        assert!(ended.is_ok());
     }
 }
