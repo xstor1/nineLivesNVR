@@ -13,9 +13,12 @@ name="$(date -u +%Y%m%dT%H%M%SZ)-$scenario"
 mkdir -p "$data"
 
 docker build -q -f testbed/Dockerfile -t testbed:local . >/dev/null
-if grep -q '^\[analyze\]' "testbed/scenarios/$scenario.toml"; then
-  docker build -q --target analyze -t nvr-analyze:local . >/dev/null
-fi
+case " $* " in
+  *" --analyze-image "*) ;; # bring your own
+  *) if grep -q '^\[analyze\]' "testbed/scenarios/$scenario.toml"; then
+       docker build -q --target analyze -t nvr-analyze:local . >/dev/null
+     fi ;;
+esac
 
 gpu=""
 if docker info --format '{{json .Runtimes}}' | grep -q '"nvidia"'; then

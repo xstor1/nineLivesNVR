@@ -33,13 +33,15 @@ FROM python:3.13-slim-trixie AS runtime
 ADD --checksum=sha256:cb7df7ee2ca0f962c7ce7c839aeae36223d146a91fb4646d62fb0046f297479f \
     https://github.com/microsoft/onnxruntime/releases/download/v1.26.0/onnxruntime-linux-x64-gpu-1.26.0.tgz /ort.tgz
 COPY models/runtime.txt /runtime.txt
-RUN pip install --no-cache-dir --no-deps --no-compile --require-hashes --target /nvidia -r /runtime.txt \
- && mkdir -p /runtime /licences/onnxruntime && tar -xzf /ort.tgz && rm /ort.tgz \
+RUN --mount=type=cache,target=/root/.cache/pip \
+    pip install --no-deps --no-compile --require-hashes --target /nvidia -r /runtime.txt
+RUN mkdir -p /runtime /licences/onnxruntime && tar -xzf /ort.tgz && rm /ort.tgz \
  && cd onnxruntime-linux-x64-gpu-1.26.0 && mv LICENSE ThirdPartyNotices.txt /licences/onnxruntime/ \
  && cp lib/libonnxruntime.so.1.26.0 /runtime/libonnxruntime.so \
  && cp lib/libonnxruntime_providers_shared.so lib/libonnxruntime_providers_cuda.so /runtime/ \
  && mv /nvidia/nvidia/*/lib/*.so* /runtime/ \
- && for d in /nvidia/*.dist-info; do mv "$d/licenses" "/licences/$(basename "$d" .dist-info)"; done \
+ && cd /nvidia && find *.dist-info -iname '*licen*' -type f -exec cp --parents {} /licences/ \; \
+ && [ "$(ls -d /licences/nvidia_* | wc -l)" -eq 5 ] \
  && rm -f /runtime/libcufftw.so* /runtime/libnvblas.so*
 
 # Measures models with the same runtime, see models/evaluate.py.
