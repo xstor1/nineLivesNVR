@@ -1,7 +1,7 @@
 <script lang="ts">
   import { getEvents, getRanges, type Camera, type Found, type Overview } from "./api.ts";
   import Cat from "./Cat.svelte";
-  import { eventNear, LEAD, OBJECTS } from "./events.ts";
+  import { eventNear, LEAD, nameOf } from "./events.ts";
   import Header from "./Header.svelte";
   import Icon from "./Icon.svelte";
   import type { LiveState } from "./live.ts";
@@ -410,7 +410,7 @@
           bind:preview
           ranges={recorded}
           known={known?.camera === name && known.range[0] <= view(shown, span)[0] && known.range[1] >= view(shown, span)[1]}
-          marks={events.map((e) => ({ from: e.start_ms, to: e.last_ms, title: OBJECTS[e.object][0] }))}
+          marks={events.map((e) => ({ from: e.start_ms, to: e.last_ms, title: nameOf(e) }))}
           onpick={pick}
         />
       </div>

@@ -13,6 +13,11 @@ export const OBJECTS = {
 } as const;
 export type ObjectName = keyof typeof OBJECTS;
 
+/** The other opinion is doubt, not proof. */
+export const isDoubtful = (e: Found): boolean => e.description?.confirmed === false;
+
+export const nameOf = (e: Found): string => OBJECTS[e.object][0] + (isDoubtful(e) ? "?" : "");
+
 /** Playback starts a little earlier, to see where the object came from. */
 export const LEAD = 3 * SECOND;
 
@@ -24,6 +29,8 @@ export interface Choice {
   day?: number;
   /** What should be in the picture. */
   text?: string;
+  /** Without events the language model doubts. */
+  sure?: boolean;
 }
 
 const isObject = (name: string): name is ObjectName => Object.hasOwn(OBJECTS, name);
@@ -39,6 +46,7 @@ export function parseChoice(address: string): Choice {
     zone: values.get("zone") || undefined,
     day: date && Number.isFinite(date) ? date : undefined,
     text: values.get("text")?.trim() || undefined,
+    sure: values.has("sure") || undefined,
   };
 }
 
@@ -49,24 +57,26 @@ export function dateText(ms: number): string {
   return `${String(d.getFullYear()).padStart(4, "0")}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
 }
 
-export function choiceAddress({ objects, camera, zone, day, text: question }: Choice): string {
+export function choiceAddress({ objects, camera, zone, day, text: question, sure }: Choice): string {
   const values = new URLSearchParams();
   if (question) values.set("text", question);
   if (objects.length) values.set("object", objects.join(","));
   if (camera) values.set("camera", camera);
   if (zone) values.set("zone", zone);
   if (day !== undefined) values.set("day", dateText(day));
+  if (sure) values.set("sure", "1");
   const text = values.toString().replaceAll("%2C", ",");
   return text && `?${text}`;
 }
 
 /** The same choice as the server understands it. */
 export function choiceQuery(choice: Choice): string {
-  const values = new URLSearchParams(choiceAddress({ ...choice, day: undefined }));
+  const values = new URLSearchParams(choiceAddress({ ...choice, day: undefined, sure: undefined }));
   if (choice.day !== undefined) {
     values.set("from", String(startOfDay(choice.day)));
     values.set("to", String(startOfDay(choice.day, 1)));
   }
+  if (choice.sure) values.set("hide_doubtful", "true");
   return values.toString();
 }
 

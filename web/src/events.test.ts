@@ -11,6 +11,7 @@ import {
   isGoingOn,
   length,
   merge,
+  nameOf,
   parseChoice,
   update,
 } from "./events.ts";
@@ -26,19 +27,20 @@ const event = (id: number, start_ms: number, more: Partial<Found> = {}): Found =
   score: 0.9,
   best_ms: start_ms,
   zones: [],
+  description: null,
   ...more,
 });
 
 test("a choice survives the address", () => {
-  const choice = { objects: ["person" as const, "dog" as const], camera: "gate", zone: "back yard", day: at(5, 0), text: "café & dog" };
+  const choice = { objects: ["person" as const, "dog" as const], camera: "gate", zone: "back yard", day: at(5, 0), text: "café & dog", sure: true };
   const address = choiceAddress(choice);
-  assert.equal(address, "?text=caf%C3%A9+%26+dog&object=person,dog&camera=gate&zone=back+yard&day=2026-12-05");
+  assert.equal(address, "?text=caf%C3%A9+%26+dog&object=person,dog&camera=gate&zone=back+yard&day=2026-12-05&sure=1");
   assert.deepEqual(parseChoice(address.slice(1)), choice);
   assert.equal(choiceAddress({ objects: [] }), "");
 });
 
 test("nonsense in the address is ignored", () => {
-  const nothing = { objects: [], camera: undefined, zone: undefined, day: undefined, text: undefined };
+  const nothing = { objects: [], camera: undefined, zone: undefined, day: undefined, text: undefined, sure: undefined };
   assert.deepEqual(parseChoice("object=ghost,toString&day=soon&camera=&text=+"), nothing);
 });
 
@@ -91,7 +93,7 @@ test("trouble with the detection is told, unless it was never set up", () => {
   const camera = { title: "Gate", state: "recording", detect: { state: "running", error: null, zones: [] } };
   const overview = (analyzer: Overview["analyzer"], error: string | null = null) =>
     ({ analyzer, cameras: [{ ...camera, detect: { ...camera.detect, error } } as unknown as Camera] }) as unknown as Overview;
-  const fine = { running: true, seen_ms: at(22, 8), error: null, search: true };
+  const fine = { running: true, seen_ms: at(22, 8), error: null, search: true, describe: null };
   assert.equal(detectionTrouble(overview(null), at(22, 9)), "");
   assert.equal(detectionTrouble(overview({ ...fine, running: false, seen_ms: 0 }), at(22, 9)), "");
   assert.equal(detectionTrouble(overview(fine), at(22, 9)), "");
@@ -105,4 +107,15 @@ test("a click near an event finds the closest one", () => {
   assert.equal(eventNear(list, 16_500, 1000)?.id, 2);
   assert.equal(eventNear(list, 9_500, 1000)?.id, 1);
   assert.equal(eventNear(list, 5000, 1000), undefined);
+});
+
+test("a doubtful event says so and can be left out", () => {
+  const e = event(1, 0);
+  assert.equal(nameOf(e), "Person");
+  assert.equal(nameOf({ ...e, description: { text: "A man.", confirmed: true } }), "Person");
+  assert.equal(nameOf({ ...e, description: { text: "A bush.", confirmed: false } }), "Person?");
+  const choice = parseChoice("sure=1&object=dog");
+  assert.equal(choice.sure, true);
+  assert.equal(choiceAddress(choice), "?object=dog&sure=1");
+  assert.equal(choiceQuery(choice), "object=dog&hide_doubtful=true");
 });

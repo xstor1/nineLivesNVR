@@ -9,10 +9,12 @@
     dateText,
     detectionTrouble,
     hasRecording,
+    isDoubtful,
     isGoingOn,
     LEAD,
     length,
     merge,
+    nameOf,
     type ObjectName,
     OBJECTS,
     parseChoice,
@@ -138,10 +140,13 @@
     <img src={thumbnailUrl(e)} alt="" loading="lazy" onerror={(i) => ((i.currentTarget as HTMLElement).style.visibility = "hidden")} />
   </span>
   <span class="text">
-    <b>{OBJECTS[e.object][0]}</b>
+    <b>{nameOf(e)}</b>
     <span class="time digits">{searching ? moment(e.start_ms, now) : clock(e.start_ms)}</span>
     <span class="small mute place">{cameras.get(e.camera)?.title ?? e.camera}{e.zones.length ? `, ${e.zones.join(", ")}` : ""}</span>
     <span class="small mute">{isGoingOn(e, now) ? "Still there" : length(e.last_ms - e.start_ms)}</span>
+    {#if e.description}
+      <span class="small about" title={e.description.text}>{#if isDoubtful(e)}<i>Probably not a {OBJECTS[e.object][0].toLowerCase()}.</i>{" "}{/if}{e.description.text}</span>
+    {/if}
   </span>
 {/snippet}
 
@@ -219,6 +224,15 @@
       value={choice.day === undefined ? "" : dateText(choice.day)}
       onchange={(e) => choose({ day: parseChoice(`day=${e.currentTarget.value}`).day })}
     />
+    {#if overview.analyzer?.describe != null || choice.sure}
+      <button
+        class={["button", choice.sure && "main"]}
+        type="button"
+        aria-pressed={choice.sure ?? false}
+        title="Leaves out events where the language model does not see what the detector reported"
+        onclick={() => choose({ sure: choice.sure ? undefined : true })}>Hide doubtful</button
+      >
+    {/if}
     {#if filtered}<a class="button" href="#events">Show all</a>{/if}
   </div>
 </div>
@@ -359,6 +373,18 @@
   }
   .text > :nth-child(even) {
     text-align: right;
+  }
+  .text > .about {
+    grid-column: 1 / -1;
+    display: -webkit-box;
+    margin-top: 6px;
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
+  }
+  .about i {
+    color: var(--mute);
   }
   .empty {
     display: grid;

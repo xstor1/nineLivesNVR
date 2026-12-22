@@ -35,13 +35,23 @@ export interface Found {
   score: number;
   best_ms: number;
   zones: string[];
+  /** Added by a language model some time after the end. */
+  description: { text: string; /** The model sees the object, too. */ confirmed: boolean } | null;
 }
 
 export interface Overview {
   now_ms: number;
   recorder: { running: boolean; seen_ms: number; free_bytes: number; error: string | null };
   /** Missing if detection is switched off. */
-  analyzer: { running: boolean; seen_ms: number; error: string | null; /** Questions are answered. */ search: boolean } | null;
+  analyzer: {
+    running: boolean;
+    seen_ms: number;
+    error: string | null;
+    /** Questions are answered. */
+    search: boolean;
+    /** Whether the language model works, missing if there is none. */
+    describe: boolean | null;
+  } | null;
   cameras: Camera[];
 }
 
