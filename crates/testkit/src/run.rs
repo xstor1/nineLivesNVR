@@ -285,7 +285,11 @@ fn switch(
         (FaultKind::Kill, false) => Ok(()),
         (FaultKind::ClockStep { offset_s, .. }, _) => {
             let offset = if on { *offset_s } else { 0 };
-            shell(recorder, format!("echo {offset:+} > {FAKETIME_FILE}"))
+            // In one step: libfaketime ends the process if it finds the file empty.
+            let script = format!(
+                "echo {offset:+} > {FAKETIME_FILE}.new && mv {FAKETIME_FILE}.new {FAKETIME_FILE}"
+            );
+            shell(recorder, script)
         }
     }
 }
@@ -302,6 +306,10 @@ pub fn run(options: &Options) -> Result<bool> {
     docker::remove_all()?;
     docker::ensure_network()?;
     let result = execute(options);
+    // Most needed when the test failed, so not only after a complete run.
+    if let Ok(log) = Container::new("recorder").logs() {
+        fs::write(options.out.join("recorder.log"), log)?;
+    }
     let cleanup = docker::remove_all();
     let passed = result?;
     cleanup?;
@@ -419,7 +427,6 @@ fn measure(
     sleep(Duration::from_secs(scenario.cooldown_s));
     recorder_stopped |= !recorder.running()?;
     recorder.action(&["stop", "-t", "30"])?;
-    fs::write(options.out.join("recorder.log"), recorder.logs()?)?;
     let recorded_gb = used_gb(recording_dir)?;
 
     println!("comparing recordings with the source");

@@ -28,6 +28,8 @@ const FRAME_TIMEOUT: Duration = Duration::from_secs(10);
 const LONGEST_PAUSE: Duration = Duration::from_secs(10);
 /// Trying often does not help when the camera has to be set up differently.
 const PAUSE_IF_UNSUPPORTED: Duration = Duration::from_secs(60);
+/// Repeated failures are logged once per this many attempts, about hourly.
+const LOG_EVERY: u32 = 360;
 /// After running this long a connection counts as good and pauses are short again.
 const GOOD_CONNECTION: Duration = Duration::from_secs(30);
 /// Queue in front of the writer, about half a minute of a 4K camera.
@@ -109,6 +111,8 @@ impl Receiver {
     pub async fn run(self) {
         let name = &self.camera.name;
         let mut pause = Pause(Pause::SHORTEST);
+        let mut last_failure = String::new();
+        let mut failures = 0u32;
         let sessions = Arc::new(SessionGroup::default().named(name.clone()));
         loop {
             self.state.enter(State::Connecting);
@@ -133,7 +137,16 @@ impl Receiver {
                     (text, pause.next())
                 }
             };
-            warn!(camera = %name, "{text}; next attempt in {} s", wait.as_secs());
+            // A camera may be off for weeks; the log should survive that.
+            failures = if last_failure == text {
+                failures + 1
+            } else {
+                1
+            };
+            if failures == 1 || failures.is_multiple_of(LOG_EVERY) {
+                warn!(camera = %name, "{text}; attempt {failures}, next in {} s", wait.as_secs());
+            }
+            last_failure.clone_from(&text);
             self.state.update(|s| s.error = Some(text));
             self.state.enter(State::Waiting);
             sleep(wait).await;
@@ -256,12 +269,13 @@ impl Receiver {
         let key = frame.is_random_access_point();
         let data = frame.into_data();
         let kilobytes = u32::try_from((data.len() / 1024 + 1).min(QUEUE_KB)).unwrap_or(1);
+        let queued = 1024 * (QUEUE_KB - self.space.available_permits()) as u64;
         let space = self.space.clone().acquire_many_owned(kilobytes).await;
         self.state.update(|s| {
             s.frames += 1;
             s.lost_packets += u64::from(lost_packets);
             s.last_frame_ms = Some(arrival.wall_ms);
-            s.queued_bytes = 1024 * (QUEUE_KB - self.space.available_permits()) as u64;
+            s.queued_bytes = queued;
         });
         let frame = Frame {
             arrival,
