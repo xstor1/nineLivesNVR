@@ -205,6 +205,42 @@ fn analysis(p: &mut Page, now: i64, a: &AnalyzerStatus, cameras: &BTreeMap<Strin
         "Questions asked.",
         s.questions,
     );
+    let d = &a.describe;
+    if d.wanted {
+        p.single(
+            "describe_working",
+            GAUGE,
+            "Whether the language model answers.",
+            u8::from(up && d.error.is_none()),
+        );
+        p.single(
+            "describe_waiting_events",
+            GAUGE,
+            "Events that wait for a description.",
+            d.waiting,
+        );
+        let name = "describe_events_total";
+        p.head(name, COUNTER, "Events shown to the language model.");
+        for (result, value) in [
+            ("confirmed", d.described.saturating_sub(d.doubtful)),
+            ("doubtful", d.doubtful),
+            ("failed", d.failed),
+        ] {
+            p.line(name, &[("result", result)], value);
+        }
+        p.single(
+            "describe_dropped_pictures_total",
+            COUNTER,
+            "Pictures thrown away because too many waited.",
+            d.dropped,
+        );
+        p.single(
+            "describe_busy_seconds_total",
+            COUNTER,
+            "Time spent waiting for the language model.",
+            d.seconds,
+        );
+    }
     p.histogram(
         "inference_seconds",
         "Time of one run of the model.",

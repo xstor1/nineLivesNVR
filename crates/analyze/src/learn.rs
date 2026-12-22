@@ -112,6 +112,15 @@ fn trouble(state: &State, error: &anyhow::Error) {
     lock(&state.analyzer).search.error = Some(format!("{error:#}"));
 }
 
+/// Whether the file is still the one that was there at the beginning. The store
+/// replaces a damaged database.
+pub fn same_file(path: &Path) -> Result<impl Fn() -> Result<bool> + use<>> {
+    let path = path.to_owned();
+    let number = move || std::fs::metadata(&path).map(|m| m.ino());
+    let first = number()?;
+    Ok(move || Ok(number()? == first))
+}
+
 struct Learner {
     path: PathBuf,
     state: Arc<State>,
@@ -157,13 +166,12 @@ impl Learner {
 
     /// Returns when the database was replaced or the process ends.
     fn learn(&self, source: &str, look: &mut impl FnMut(&[u8]) -> Result<Vec<f32>>) -> Result<()> {
-        let number = |path: &Path| std::fs::metadata(path).map(|m| m.ino());
-        let file = number(&self.path)?;
+        let same = same_file(&self.path)?;
         let mut events = Events::open(&self.path)?;
         if events.use_model(source)? {
             info!("events are prepared for searching with {source}");
         }
-        while !self.stopping() && number(&self.path)? == file {
+        while !self.stopping() && same()? {
             let pictures = events.pictures(AT_ONCE)?;
             lock(&self.state.analyzer).search.waiting = events.pictures_waiting()?;
             if pictures.is_empty() {
@@ -286,6 +294,7 @@ mod tests {
             best_ms: 1,
             area: Area::default(),
             zones: vec![],
+            description: None,
         })
     }
 

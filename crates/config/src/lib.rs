@@ -52,6 +52,7 @@ pub struct Config {
     pub api: Api,
     pub detect: Detect,
     pub search: Search,
+    pub describe: Option<Describe>,
     pub cameras: Vec<Camera>,
 }
 
@@ -82,6 +83,37 @@ impl Default for Search {
         Self {
             enabled: true,
             model: "/usr/share/nvr/models/search".into(),
+        }
+    }
+}
+
+/// `[describe]`: descriptions of events by a language model.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Describe {
+    /// Address of a server that speaks the protocol of OpenAI, without a path.
+    pub server: String,
+    /// For servers with several models.
+    pub model: Option<String>,
+}
+
+impl Describe {
+    fn check(&mut self, problems: &mut Vec<String>) {
+        let url = Url::parse(&self.server).ok().filter(|u| {
+            // There is no encryption, so nothing else than an address in the
+            // local network makes sense.
+            u.scheme() == "http"
+                && u.has_host()
+                && u.username().is_empty()
+                && u.password().is_none()
+                && matches!(u.path(), "/" | "/v1" | "/v1/")
+                && u.query().is_none()
+        });
+        match url {
+            Some(url) => self.server = url[..url::Position::BeforePath].to_owned(),
+            None => problems.push(
+                "describe: server must be an address such as \"http://127.0.0.1:8081\"".into(),
+            ),
         }
     }
 }
@@ -202,6 +234,7 @@ struct RawConfig {
     detect: Detect,
     #[serde(default)]
     search: Search,
+    describe: Option<Describe>,
     #[serde(default)]
     camera: Vec<RawCamera>,
 }
@@ -262,7 +295,7 @@ impl Config {
     }
 
     pub fn parse(text: &str, env: impl Fn(&str) -> Option<String>) -> Result<Self, Problems> {
-        let raw: RawConfig = toml::from_str(text).map_err(|e| {
+        let mut raw: RawConfig = toml::from_str(text).map_err(|e| {
             // The full error quotes the line, which may contain a password.
             let line = e
                 .span()
@@ -274,6 +307,9 @@ impl Config {
         check_storage(&raw.storage, &mut problems);
         check_api(&raw.api, &mut problems);
         raw.detect.check(&mut problems);
+        if let Some(describe) = &mut raw.describe {
+            describe.check(&mut problems);
+        }
 
         let mut names = BTreeSet::new();
         let mut cameras = Vec::new();
@@ -305,6 +341,7 @@ impl Config {
                 api: raw.api,
                 detect: raw.detect,
                 search: raw.search,
+                describe: raw.describe,
                 cameras,
             })
         } else {
@@ -617,6 +654,35 @@ mod tests {
         let message =
             problem("[detect]\nobjects=['horse']\n[[camera]]\nname='a'\nmain='rtsp://h/'");
         assert!(message.contains("`person`"), "{message}");
+    }
+
+    #[test]
+    fn the_language_model_has_a_plain_address() {
+        let with = |server: &str| {
+            let text =
+                format!("[describe]\nserver={server:?}\n[[camera]]\nname='a'\nmain='rtsp://h/'");
+            parse(&text).map(|c| c.describe.unwrap().server)
+        };
+        for good in [
+            "http://127.0.0.1:8081",
+            "http://127.0.0.1:8081/",
+            "http://127.0.0.1:8081/v1",
+        ] {
+            assert_eq!(with(good).unwrap(), "http://127.0.0.1:8081");
+        }
+        assert_eq!(with("http://[::1]:80/").unwrap(), "http://[::1]");
+        for bad in [
+            "",
+            "localhost:8081",
+            "https://h",
+            "http://u:hunter2@h",
+            "http://h/x",
+            "http://h/?key=hunter2",
+        ] {
+            let problems = with(bad).unwrap_err().to_string();
+            assert!(problems.contains("describe: server"), "{bad}");
+            assert!(!problems.contains("hunter2"));
+        }
     }
 
     #[test]

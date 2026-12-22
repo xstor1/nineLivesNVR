@@ -6,7 +6,7 @@
 
 use rusqlite::{params, params_from_iter};
 
-use crate::{COLUMNS, Event, Events, Filter, Result, event, terms};
+use crate::{Event, Events, Filter, READ, Result, event, terms};
 
 /// Pictures waiting to be understood. With about 15 kB each this is 300 MB.
 pub const MOST_PICTURES: u32 = 20_000;
@@ -160,7 +160,7 @@ impl Events {
         }
         best.sort_unstable_by(|a, b| b.1.total_cmp(&a.1).then(b.0.cmp(&a.0)));
         best.truncate(filter.limit as usize);
-        let sql = format!("SELECT {COLUMNS} FROM event WHERE id = ?");
+        let sql = format!("SELECT {READ} FROM event WHERE id = ?");
         let mut statement = self.conn.prepare_cached(&sql)?;
         best.into_iter()
             .map(|(id, score)| Ok((statement.query_row([id], event)?, score)))
@@ -187,6 +187,7 @@ mod tests {
             best_ms: id * 1000,
             area: Area::default(),
             zones: vec![],
+            description: None,
         })
     }
 
@@ -225,6 +226,7 @@ mod tests {
         min_score: None,
         from_ms: None,
         to_ms: None,
+        hide_doubtful: false,
         before: None,
         limit: 10,
     };

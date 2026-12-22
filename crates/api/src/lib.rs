@@ -229,6 +229,7 @@ async fn cameras(State(app): State<Shared>) -> Result<impl IntoResponse, Failure
             "seen_ms": analyzer.heartbeat_ms,
             "error": analyzer.error,
             "search": analyzer.search.ready,
+            "describe": app.config.describe.as_ref().map(|_| analyzer.describe.error.is_none()),
         })
     });
     let cameras: Vec<_> = app
@@ -661,6 +662,7 @@ mod tests {
                 best_ms: start_ms,
                 area,
                 zones: vec!["yard".into()],
+                description: None,
             };
             let point = Point {
                 time_ms: start_ms,
@@ -812,6 +814,9 @@ mod tests {
             ..Default::default()
         };
         analyzer.search.waiting = 7;
+        analyzer.describe.described = 5;
+        analyzer.describe.doubtful = 2;
+        analyzer.describe.wanted = true;
         analyzer.stored.add(0.12);
         analyzer.stored.add(9.0);
         let mut db = Events::open(&f.dir.path().join("events.db")).unwrap();
@@ -823,6 +828,9 @@ mod tests {
             "nvr_analyzer_up 1",
             "nvr_inferences_total 12",
             "nvr_search_waiting_pictures 7",
+            "nvr_describe_working 1",
+            "nvr_describe_events_total{result=\"confirmed\"} 3",
+            "nvr_describe_events_total{result=\"doubtful\"} 2",
             "nvr_camera_frames_total{camera=\"cam\"} 0",
             "nvr_detect_running{camera=\"cam\"} 1",
             "nvr_detect_frames_total{camera=\"cam\",stage=\"received\"} 70",

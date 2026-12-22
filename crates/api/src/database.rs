@@ -88,6 +88,7 @@ mod tests {
             best_ms: 1,
             area: events::Area::default(),
             zones: vec![],
+            description: None,
         };
         events.apply(&[events::Change::Event(event)]).unwrap();
         assert_eq!(next(), Some(8));

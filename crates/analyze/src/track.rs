@@ -462,6 +462,7 @@ impl Tracker {
                 best_ms: track.best.time_ms,
                 area: track.best.area,
                 zones: track.zones.clone(),
+                description: None,
             };
             result.started += 1;
             result.changes.push(Change::Event(event.clone()));
@@ -643,7 +644,7 @@ mod tests {
                 match change {
                     Change::Event(e) => drop(self.events.insert(e.id, e)),
                     Change::Point(id, p) => self.points.push((id, p)),
-                    Change::Thumbnail(..) | Change::Picture(..) => {}
+                    Change::Thumbnail(..) | Change::Picture(..) | Change::Sight(..) => {}
                 }
             }
             self.thumbnails

@@ -12,6 +12,7 @@ workspace = true
 
 [dependencies]
 anyhow = "1"
+base64 = "0.22"
 config = { path = "../config" }
 events = { path = "../events" }
 gpu = { path = "../gpu" }
@@ -24,6 +25,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "time"] }
 tracing = "0.1"
+ureq = { version = "3.3", default-features = false }
 
 [dev-dependencies]
 tempfile = "3"

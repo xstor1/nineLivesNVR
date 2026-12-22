@@ -14,6 +14,7 @@
 
 mod assign;
 mod camera;
+mod describe;
 mod detect;
 mod learn;
 mod motion;
@@ -25,6 +26,7 @@ mod track;
 
 use std::fs::File;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{SyncSender, sync_channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -38,6 +40,7 @@ use tracing::{debug, error, info, warn};
 pub use crate::detect::{CardDetector, Detection, Detector};
 
 use crate::camera::{Eye, Input, Job, Look};
+use crate::describe::Describer;
 use crate::learn::Searching;
 use crate::queue::{Slate, lock};
 use crate::state::{CameraState, State};
@@ -124,6 +127,11 @@ pub async fn run(config: Config, every_picture: bool) -> Result<()> {
         } else {
             0
         },
+        most_sights: if config.describe.is_some() {
+            events::MOST_SIGHTS
+        } else {
+            0
+        },
     };
     let storing = thread("store".into(), move || store.run(&incoming))?;
 
@@ -134,6 +142,7 @@ pub async fn run(config: Config, every_picture: bool) -> Result<()> {
     let mut thinking = None;
     let mut searching = None;
     let mut gives_up = false;
+    let ending: Arc<AtomicBool> = Arc::default();
     let result = if cameras.is_empty() {
         warn!("no camera has a substream to analyse");
         tokio::select! { _ = terminate.recv() => {}, _ = interrupt.recv() => {} }
@@ -160,6 +169,16 @@ pub async fn run(config: Config, every_picture: bool) -> Result<()> {
                         None
                     }
                 };
+                if let Some(settings) = &config.describe {
+                    let describer = Describer {
+                        path: config.storage.events_db(),
+                        state: state.clone(),
+                        stop: ending.clone(),
+                        settings: settings.clone(),
+                    };
+                    // Nobody waits for its end.
+                    thread("describe".into(), move || describer.run())?;
+                }
                 let settings = cameras.iter().map(|(c, d)| (c.name.clone(), d.clone()));
                 let mut mind = Mind {
                     detector,
@@ -227,6 +246,7 @@ pub async fn run(config: Config, every_picture: bool) -> Result<()> {
     let mut result = result;
     let until = Instant::now() + if gives_up { Duration::ZERO } else { END };
     let mut threads: Vec<_> = eyes.into_iter().chain(thinking).collect();
+    ending.store(true, Ordering::Relaxed);
     if let Some(mut searching) = searching {
         searching.stop();
         threads.append(&mut searching.threads);

@@ -47,6 +47,7 @@ fn main() -> Result<(), Problem> {
                 best_ms: id * 60_000,
                 area: Area::default(),
                 zones: vec![],
+                description: None,
             }));
             changes.extend((0..pictures).map(|_| Change::Picture(id, false, vec![0])));
         }

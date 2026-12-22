@@ -103,6 +103,7 @@ pub struct AnalyzerStatus {
     /// Events that could not be stored and were lost.
     pub lost_changes: u64,
     pub search: SearchStatus,
+    pub describe: DescribeStatus,
 }
 
 /// Preparing events for searching.
@@ -120,6 +121,27 @@ pub struct SearchStatus {
     pub dropped: u64,
     pub questions: u64,
     /// Time the model spent on pictures.
+    pub seconds: f64,
+}
+
+/// Descriptions by a language model.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DescribeStatus {
+    /// A server with a language model is configured.
+    pub wanted: bool,
+    /// Why there are no descriptions at the moment.
+    pub error: Option<String>,
+    /// Events that wait for the model.
+    pub waiting: u32,
+    pub described: u64,
+    /// Of these the ones where the model does not see the object.
+    pub doubtful: u64,
+    /// Events the model could not describe.
+    pub failed: u64,
+    /// Pictures thrown away because too many waited.
+    pub dropped: u64,
+    /// Time spent waiting for the model.
     pub seconds: f64,
 }
 

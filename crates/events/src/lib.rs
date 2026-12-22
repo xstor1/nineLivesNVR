@@ -4,6 +4,7 @@
 //! 1970, the same as in the index of recordings, so an event leads directly to
 //! the place in the recording.
 
+mod describe;
 mod search;
 mod status;
 
@@ -13,9 +14,12 @@ use config::Object;
 use rusqlite::{Connection, OptionalExtension, Row, params, types::Value};
 use serde::Serialize;
 
+pub use describe::{Description, MOST_SIGHTS, Sights};
 pub use index::{Error, Result};
 pub use search::{MOST_PICTURES, Picture};
-pub use status::{AnalyzerStatus, DetectState, DetectStatus, Histogram, SearchStatus};
+pub use status::{
+    AnalyzerStatus, DescribeStatus, DetectState, DetectStatus, Histogram, SearchStatus,
+};
 
 const MIGRATIONS: &[&str] = &[
     "
@@ -67,6 +71,20 @@ const MIGRATIONS: &[&str] = &[
     ) WITHOUT ROWID;
     CREATE TABLE search_model (name TEXT NOT NULL);
 ",
+    "
+    CREATE TABLE sight (
+        id    INTEGER PRIMARY KEY AUTOINCREMENT,
+        event INTEGER NOT NULL,
+        scene INTEGER NOT NULL,
+        jpeg  BLOB    NOT NULL
+    );
+    CREATE INDEX sight_by_event ON sight (event);
+    CREATE TABLE description (
+        event     INTEGER PRIMARY KEY,
+        text      TEXT    NOT NULL,
+        confirmed INTEGER NOT NULL
+    );
+",
 ];
 
 /// Left, top, width and height relative to the picture, from 0 to 1.
@@ -94,6 +112,8 @@ pub struct Event {
     pub area: Area,
     /// Zones the object has been in, in the order of entering.
     pub zones: Vec<String>,
+    /// Made later. Ignored when the event is stored.
+    pub description: Option<Description>,
 }
 
 /// One place of the way an object took.
@@ -113,6 +133,8 @@ pub enum Change {
     Thumbnail(i64, Vec<u8>),
     /// A JPEG for searching, of the object or of the whole scene (`true`).
     Picture(i64, bool, Vec<u8>),
+    /// The same for the language model.
+    Sight(i64, bool, Vec<u8>),
 }
 
 #[derive(Debug, Clone, Default)]
@@ -125,6 +147,8 @@ pub struct Filter {
     /// Events that overlap this time.
     pub from_ms: Option<i64>,
     pub to_ms: Option<i64>,
+    /// Without events where the language model does not see the object.
+    pub hide_doubtful: bool,
     /// Continues after the last event of the previous page.
     pub before: Option<(i64, i64)>,
     pub limit: u32,
@@ -132,6 +156,11 @@ pub struct Filter {
 
 const COLUMNS: &str =
     "id, camera, object, start_ms, last_ms, end_ms, score, best_ms, x, y, w, h, zones";
+
+/// What [`event`] reads: the columns and the description.
+const READ: &str = "id, camera, object, start_ms, last_ms, end_ms, score, best_ms, x, y, w, h, zones, \
+     (SELECT text FROM description WHERE description.event = event.id), \
+     (SELECT confirmed FROM description WHERE description.event = event.id)";
 
 fn area(row: &Row<'_>, first: usize) -> Result<Area> {
     Ok(Area {
@@ -145,6 +174,8 @@ fn area(row: &Row<'_>, first: usize) -> Result<Area> {
 fn event(row: &Row<'_>) -> Result<Event> {
     let object: String = row.get(2)?;
     let zones: String = row.get(12)?;
+    let text: Option<String> = row.get(13)?;
+    let confirmed: Option<bool> = row.get(14)?;
     Ok(Event {
         id: row.get(0)?,
         camera: row.get(1)?,
@@ -157,6 +188,9 @@ fn event(row: &Row<'_>) -> Result<Event> {
         best_ms: row.get(7)?,
         area: area(row, 8)?,
         zones: serde_json::from_str(&zones).unwrap_or_default(),
+        description: text
+            .zip(confirmed)
+            .map(|(text, confirmed)| Description { text, confirmed }),
     })
 }
 
@@ -188,6 +222,10 @@ fn terms(filter: &Filter) -> (String, Vec<Value>) {
     if let Some(to) = filter.to_ms {
         terms.push("start_ms < ?".into());
         values.push(to.into());
+    }
+    if filter.hide_doubtful {
+        let doubtful = "SELECT 1 FROM description d WHERE d.event = event.id AND NOT d.confirmed";
+        terms.push(format!("NOT EXISTS ({doubtful})"));
     }
     if let Some((start_ms, id)) = filter.before {
         terms.push("(start_ms, id) < (?, ?)".into());
@@ -260,6 +298,11 @@ impl Events {
                     tx.prepare_cached(sql)?
                         .execute(params![event, scene, jpeg])?;
                 }
+                Change::Sight(event, scene, jpeg) => {
+                    let sql = "INSERT INTO sight (event, scene, jpeg) VALUES (?,?,?)";
+                    tx.prepare_cached(sql)?
+                        .execute(params![event, scene, jpeg])?;
+                }
             }
         }
         tx.commit()
@@ -270,7 +313,7 @@ impl Events {
         let (terms, mut values) = terms(filter);
         values.push(i64::from(filter.limit).into());
         let sql = format!(
-            "SELECT {COLUMNS} FROM event WHERE {terms} ORDER BY start_ms DESC, id DESC LIMIT ?"
+            "SELECT {READ} FROM event WHERE {terms} ORDER BY start_ms DESC, id DESC LIMIT ?"
         );
         self.conn
             .prepare_cached(&sql)?
@@ -279,7 +322,7 @@ impl Events {
     }
 
     pub fn get(&self, id: i64) -> Result<Option<Event>> {
-        let sql = format!("SELECT {COLUMNS} FROM event WHERE id = ?");
+        let sql = format!("SELECT {READ} FROM event WHERE id = ?");
         self.conn.query_row(&sql, [id], event).optional()
     }
 
@@ -318,6 +361,8 @@ impl Events {
             "DELETE FROM thumbnail WHERE event = ?",
             "DELETE FROM picture WHERE event = ?",
             "DELETE FROM vector WHERE event = ?",
+            "DELETE FROM sight WHERE event = ?",
+            "DELETE FROM description WHERE event = ?",
             "DELETE FROM event WHERE id = ?",
         ] {
             let mut statement = tx.prepare_cached(sql)?;
@@ -351,6 +396,7 @@ mod tests {
                 h: 0.4,
             },
             zones: vec!["gate \"A\"".into()],
+            description: None,
         }
     }
 

@@ -33,6 +33,13 @@ listen = "127.0.0.1:8080"
 [search]
 # enabled = false
 
+# Short descriptions of events and a second opinion on what was detected, by a
+# language model that understands pictures. See README.md. Pictures of events are
+# sent to this address, without encryption: use a server you run yourself.
+# [describe]
+# server = "http://127.0.0.1:8081"   # llama.cpp, Ollama, vLLM, LM Studio, ...
+# model = "name"                     # only if the server has several
+
 [[camera]]
 name = "gate"               # letters, digits, - and _; also the directory name
 title = "Front gate"

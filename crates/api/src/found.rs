@@ -31,6 +31,9 @@ pub struct Wanted {
     /// `next` of the previous page.
     before: Option<String>,
     limit: Option<u32>,
+    /// `true` leaves out events that the language model doubts.
+    #[serde(default)]
+    hide_doubtful: bool,
     /// What should be in the picture, in English. The most similar events come
     /// first and there are no further pages.
     text: Option<String>,
@@ -69,6 +72,7 @@ impl Wanted {
             min_score: self.min_score,
             from_ms: self.from,
             to_ms: self.to,
+            hide_doubtful: self.hide_doubtful,
             before: match &self.before {
                 Some(text) => Some(before(text).ok_or(BAD)?),
                 None => None,

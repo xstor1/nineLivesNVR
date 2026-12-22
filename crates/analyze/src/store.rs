@@ -70,7 +70,9 @@ pub fn open(path: &Path) -> Result<(Events, i64)> {
 
 fn size(change: &Change) -> usize {
     match change {
-        Change::Thumbnail(_, jpeg) | Change::Picture(_, _, jpeg) => jpeg.len() + 64,
+        Change::Thumbnail(_, jpeg) | Change::Picture(_, _, jpeg) | Change::Sight(_, _, jpeg) => {
+            jpeg.len() + 64
+        }
         _ => 256,
     }
 }
@@ -92,6 +94,8 @@ pub struct Store {
     pub keep_days: f64,
     /// Pictures for searching that may wait. None if nobody searches.
     pub most_pictures: u32,
+    /// The same for the language model.
+    pub most_sights: u32,
 }
 
 impl Store {
@@ -166,6 +170,10 @@ impl Store {
                     Ok(n) => lock(&self.state.analyzer).search.dropped += n as u64,
                     Err(e) => warn!("cannot limit pictures for searching: {e}"),
                 }
+                match self.events.limit_sights(self.most_sights) {
+                    Ok(n) => lock(&self.state.analyzer).describe.dropped += n as u64,
+                    Err(e) => warn!("cannot limit pictures for descriptions: {e}"),
+                }
             }
         }
     }
@@ -189,11 +197,22 @@ impl Store {
                 Err(e) => warn!("{e:#}"),
             }
         }
-        let sights = m.sights.into_iter().filter(|_| self.most_pictures > 0);
-        for (event, area) in sights {
+        let (search, describe) = (self.most_pictures > 0, self.most_sights > 0);
+        for (event, area) in m.sights {
+            if !search && !describe {
+                break;
+            }
             let file = area.map_or_else(|| scene(&raw), |area| jpeg(&raw, &area));
             match file {
-                Ok(file) => waiting.push(Change::Picture(event, area.is_none(), file)),
+                Ok(file) => {
+                    let whole = area.is_none();
+                    if describe {
+                        waiting.push(Change::Sight(event, whole, file.clone()));
+                    }
+                    if search {
+                        waiting.push(Change::Picture(event, whole, file));
+                    }
+                }
                 Err(e) => warn!("{e:#}"),
             }
         }
@@ -243,6 +262,7 @@ mod tests {
             state: Arc::default(),
             keep_days: 1.0,
             most_pictures: 2,
+            most_sights: 2,
         };
         let (sender, receiver) = sync_channel(4);
         let thread = std::thread::spawn(move || store.run(&receiver));
@@ -267,7 +287,7 @@ mod tests {
 
     #[test]
     fn pictures_wait_only_if_somebody_searches() {
-        for (most_pictures, expected) in [(0, 0), (9, 2)] {
+        for (most_pictures, most_sights) in [(0, 0), (9, 0), (0, 9), (9, 9)] {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("events.db");
             let store = Store {
@@ -276,6 +296,7 @@ mod tests {
                 state: Arc::default(),
                 keep_days: 1.0,
                 most_pictures,
+                most_sights,
             };
             let (sender, receiver) = sync_channel(4);
             let (width, height) = (64, 48);
@@ -296,7 +317,12 @@ mod tests {
             drop(sender);
             store.run(&receiver);
             let events = Events::open_read_only(&path).unwrap();
-            assert_eq!(events.pictures(9).unwrap().len(), expected);
+            let pictures = events.pictures(9).unwrap().len();
+            assert_eq!(pictures, if most_pictures > 0 { 2 } else { 0 });
+            assert_eq!(
+                events.undescribed_count().unwrap(),
+                u32::from(most_sights > 0)
+            );
             assert!(events.thumbnail(1).unwrap().is_some());
         }
     }
@@ -343,6 +369,7 @@ mod tests {
             state: Arc::default(),
             keep_days: 1.0,
             most_pictures: 2,
+            most_sights: 2,
         };
         let (sender, receiver) = sync_channel(4);
         let message = Message {

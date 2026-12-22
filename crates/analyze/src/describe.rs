@@ -1,0 +1,429 @@
+//! Descriptions of events by a language model in a server of its own.
+//!
+//! The server speaks the protocol of OpenAI, which llama.cpp, Ollama, vLLM and
+//! others understand. None of it may disturb the detection: without the server
+//! events only have no descriptions, and they get them when it is back.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, anyhow, ensure};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use config::Object;
+use events::{Description, Events, Sights};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tracing::{info, warn};
+
+use crate::learn::same_file;
+use crate::queue::lock;
+use crate::state::State;
+
+const INSTRUCTIONS: &str = include_str!("describe.txt");
+/// More pictures cost time and tell little new.
+const MOST_OBJECT: usize = 3;
+const IDLE: Duration = Duration::from_secs(1);
+const TIMEOUT: Duration = Duration::from_secs(60);
+/// The first wait for a server that does not answer. Each further is twice as
+/// long, up to a minute.
+const PATIENCE: Duration = Duration::from_secs(2);
+const LONGEST_PATIENCE: Duration = Duration::from_secs(60);
+/// So often an event may bring the server down before it is given up.
+const MOST_TRIES: u32 = 3;
+const LONGEST_ANSWER: u64 = 1 << 20;
+const LONGEST_TEXT: usize = 400;
+
+#[derive(Debug)]
+enum Trouble {
+    /// Nobody answers. The event waits.
+    Away(anyhow::Error),
+    /// The server took the question, but no answer came in time or it failed.
+    Broke(anyhow::Error),
+    /// It will not be better the next time.
+    Useless(anyhow::Error),
+}
+
+pub struct Describer {
+    pub path: PathBuf,
+    pub state: Arc<State>,
+    pub stop: Arc<AtomicBool>,
+    pub settings: config::Describe,
+}
+
+/// The best picture first, then some of the others from the whole time.
+fn chosen(sights: &Sights) -> Vec<(&'static str, &[u8])> {
+    let mut pictures = Vec::new();
+    if let Some(best) = &sights.best {
+        pictures.push(("The object:", best.as_slice()));
+    }
+    let others = &sights.object;
+    let wanted = (MOST_OBJECT - pictures.len()).min(others.len());
+    for i in 0..wanted {
+        // The last one of each part, so the end of the event is always there.
+        let place = (i + 1) * others.len() / wanted - 1;
+        let name = if pictures.is_empty() {
+            "The object:"
+        } else {
+            "The object at another time:"
+        };
+        pictures.push((name, &others[place]));
+    }
+    if let Some(scene) = sights.scene.first() {
+        pictures.push(("The whole view:", scene));
+    }
+    pictures
+}
+
+fn question(model: Option<&str>, object: Object, sights: &Sights) -> Value {
+    let mut content = Vec::new();
+    for (name, jpeg) in chosen(sights) {
+        content.push(json!({ "type": "text", "text": name }));
+        let url = format!("data:image/jpeg;base64,{}", STANDARD.encode(jpeg));
+        content.push(json!({ "type": "image_url", "image_url": { "url": url } }));
+    }
+    let report = format!("The detector reports: {}.", object.name());
+    content.push(json!({ "type": "text", "text": report }));
+    let schema = json!({
+        "type": "object",
+        "properties": {
+            "description": { "type": "string", "maxLength": 300 },
+            "confirmed": { "type": "boolean" },
+        },
+        "required": ["description", "confirmed"],
+        "additionalProperties": false,
+    });
+    let mut question = json!({
+        "messages": [
+            { "role": "system", "content": INSTRUCTIONS },
+            { "role": "user", "content": content },
+        ],
+        "temperature": 0,
+        "max_tokens": 200,
+        "response_format": {
+            "type": "json_schema",
+            "json_schema": { "name": "event", "strict": true, "schema": schema },
+        },
+        "chat_template_kwargs": { "enable_thinking": false },
+    });
+    if let Some(model) = model {
+        question["model"] = model.into();
+    }
+    question
+}
+
+fn understand(answer: &str) -> Result<Description> {
+    #[derive(Deserialize)]
+    struct Said {
+        description: String,
+        confirmed: bool,
+    }
+    let answer: Value = serde_json::from_str(answer).context("the answer is not JSON")?;
+    let said = answer["choices"][0]["message"]["content"]
+        .as_str()
+        .context("the answer has no text")?;
+    let said: Said = serde_json::from_str(said).context("the model did not keep to the form")?;
+    // It comes from outside, even though it is only a text.
+    let words = said
+        .description
+        .split(|c: char| c.is_whitespace() || c.is_control());
+    let words: Vec<_> = words.filter(|w| !w.is_empty()).collect();
+    let text: String = words.join(" ").chars().take(LONGEST_TEXT).collect();
+    ensure!(!text.is_empty(), "the description is empty");
+    Ok(Description {
+        text,
+        confirmed: said.confirmed,
+    })
+}
+
+impl Describer {
+    fn stopping(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
+    }
+
+    fn sleep(&self, time: Duration) {
+        let until = Instant::now() + time;
+        while !self.stopping() {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return;
+            }
+            std::thread::sleep(left.min(Duration::from_millis(100)));
+        }
+    }
+
+    /// Runs until the end of the process, which does not wait for it: an answer
+    /// may take long, and an event without one is asked about again.
+    pub fn run(&self) -> Result<()> {
+        lock(&self.state.analyzer).describe.wanted = true;
+        let agent = ureq::Agent::config_builder()
+            .timeout_global(Some(TIMEOUT))
+            .http_status_as_error(false)
+            // Pictures go to the configured address and nowhere else.
+            .proxy(None)
+            .max_redirects(0)
+            .build()
+            .new_agent();
+        while !self.stopping() {
+            // Problems with the database are temporary or are solved by the store.
+            if let Err(e) = self.work(|question| self.ask(&agent, question)) {
+                warn!("cannot describe events: {e:#}");
+                self.sleep(Duration::from_secs(10));
+            }
+        }
+        Ok(())
+    }
+
+    fn ask(&self, agent: &ureq::Agent, question: &Value) -> Result<String, Trouble> {
+        let url = format!("{}/v1/chat/completions", self.settings.server);
+        let sent = agent
+            .post(&url)
+            .header("Content-Type", "application/json")
+            .send(question.to_string());
+        let mut answer = sent.map_err(|e| match e {
+            ureq::Error::Timeout(_) => Trouble::Broke(e.into()),
+            _ => Trouble::Away(e.into()),
+        })?;
+        let status = answer.status();
+        let body = answer.body_mut().with_config().limit(LONGEST_ANSWER);
+        let body = body
+            .read_to_string()
+            .map_err(|e| Trouble::Broke(e.into()))?;
+        match status.as_u16() {
+            200 => Ok(body),
+            // The model is being loaded or too many ask.
+            429 | 503 => Err(Trouble::Away(anyhow!("the server is busy ({status})"))),
+            500.. => Err(Trouble::Broke(anyhow!("the server failed ({status})"))),
+            _ => Err(Trouble::Useless(anyhow!(
+                "the server refused it ({status})"
+            ))),
+        }
+    }
+
+    /// Returns when the database was replaced or the process ends.
+    fn work(&self, ask: impl Fn(&Value) -> Result<String, Trouble>) -> Result<()> {
+        let same = same_file(&self.path)?;
+        let mut events = Events::open(&self.path)?;
+        let mut patience = PATIENCE;
+        let mut tries = (0, 0);
+        while !self.stopping() && same()? {
+            let next = events.undescribed()?;
+            lock(&self.state.analyzer).describe.waiting = events.undescribed_count()?;
+            let Some((event, sights)) = next else {
+                self.sleep(IDLE);
+                continue;
+            };
+            let question = question(self.settings.model.as_deref(), event.object, &sights);
+            let started = Instant::now();
+            let answer =
+                ask(&question).and_then(|answer| understand(&answer).map_err(Trouble::Useless));
+            let took = started.elapsed();
+            if self.stopping() {
+                break;
+            }
+            if tries.0 != event.id {
+                tries = (event.id, 0);
+            }
+            let away = match answer {
+                Ok(description) => {
+                    events.described(event.id, Some(&description))?;
+                    let mut analyzer = lock(&self.state.analyzer);
+                    let status = &mut analyzer.describe;
+                    status.described += 1;
+                    status.doubtful += u64::from(!description.confirmed);
+                    status.seconds += took.as_secs_f64();
+                    if status.error.take().is_some() {
+                        info!("events are described again");
+                    }
+                    None
+                }
+                Err(Trouble::Away(e)) => Some(e),
+                Err(Trouble::Broke(e)) if tries.1 + 1 < MOST_TRIES => {
+                    tries.1 += 1;
+                    Some(e)
+                }
+                Err(Trouble::Broke(e) | Trouble::Useless(e)) => {
+                    events.described(event.id, None)?;
+                    lock(&self.state.analyzer).describe.failed += 1;
+                    warn!("event {} stays without a description: {e:#}", event.id);
+                    None
+                }
+            };
+            if let Some(e) = away {
+                let e = format!("{e:#}");
+                let known = lock(&self.state.analyzer).describe.error.replace(e.clone());
+                if known.is_none() {
+                    warn!("events are not described at the moment: {e}");
+                }
+                self.sleep(patience);
+                patience = (2 * patience).min(LONGEST_PATIENCE);
+            } else {
+                patience = PATIENCE;
+                // The model may use the same card as the detection.
+                self.sleep(took);
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::{Cell, RefCell};
+
+    use events::{Area, Change, Event};
+
+    use super::*;
+
+    fn said(description: &str, confirmed: bool) -> String {
+        let content = json!({ "description": description, "confirmed": confirmed });
+        json!({ "choices": [{ "message": { "content": content.to_string() } }] }).to_string()
+    }
+
+    fn event(id: i64) -> [Change; 2] {
+        let event = Event {
+            id,
+            camera: "gate".into(),
+            object: Object::Dog,
+            start_ms: id,
+            last_ms: id,
+            end_ms: Some(id),
+            score: 0.9,
+            best_ms: id,
+            area: Area::default(),
+            zones: vec![],
+            description: None,
+        };
+        [Change::Event(event), Change::Sight(id, false, vec![1])]
+    }
+
+    #[test]
+    fn pictures_from_the_whole_event_are_chosen() {
+        let object = |n: u8| (0..n).map(|i| vec![i]).collect();
+        let mut sights = Sights {
+            best: Some(vec![99]),
+            object: object(5),
+            scene: vec![vec![77], vec![78]],
+        };
+        let bytes = |s: &Sights| -> Vec<u8> { chosen(s).iter().map(|(_, j)| j[0]).collect() };
+        assert_eq!(bytes(&sights), [99, 1, 4, 77]);
+        sights.best = None;
+        assert_eq!(bytes(&sights), [0, 2, 4, 77]);
+        assert_eq!(chosen(&sights)[0].0, "The object:");
+        sights.object = object(1);
+        sights.scene.clear();
+        assert_eq!(bytes(&sights), [0]);
+        assert_eq!(bytes(&Sights::default()), [0; 0]);
+        let question = question(Some("small"), Object::Dog, &sights).to_string();
+        assert!(question.contains("data:image/jpeg;base64,AA=="));
+        assert!(question.contains("The detector reports: dog."));
+        assert!(question.contains(r#""model":"small""#));
+    }
+
+    #[test]
+    fn answers_are_not_trusted() {
+        let good = understand(&said(" A black\n\tdog\u{7}  runs. ", true)).unwrap();
+        assert_eq!(good.text, "A black dog runs.");
+        assert!(good.confirmed);
+        let long = understand(&said(&"ž".repeat(5000), false)).unwrap();
+        assert_eq!(long.text.chars().count(), LONGEST_TEXT);
+        for bad in ["", "{}", r#"{"choices":[]}"#, &said(" ", true)] {
+            assert!(understand(bad).is_err(), "{bad}");
+        }
+        let chat = r#"{"choices":[{"message":{"content":"Sure! Here is"}}]}"#;
+        assert!(understand(chat).is_err());
+    }
+
+    fn describer(dir: &tempfile::TempDir, server: &str) -> Describer {
+        Describer {
+            path: dir.path().join("events.db"),
+            state: Arc::default(),
+            stop: Arc::default(),
+            settings: config::Describe {
+                server: server.into(),
+                model: None,
+            },
+        }
+    }
+
+    #[test]
+    fn an_event_that_breaks_the_server_is_given_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let describer = describer(&dir, "");
+        let mut events = Events::open(&describer.path).unwrap();
+        events.apply(&event(1)).unwrap();
+        events.apply(&event(2)).unwrap();
+        events.apply(&event(3)).unwrap();
+        let asked = Cell::new(0);
+        // Waiting is not what is tested.
+        let stop = || describer.stop.store(true, Ordering::Relaxed);
+        let errors = RefCell::new(Vec::new());
+        describer
+            .work(|_| {
+                asked.set(asked.get() + 1);
+                let error = lock(&describer.state.analyzer).describe.error.clone();
+                errors.borrow_mut().push(error);
+                match asked.get() {
+                    // The newest comes first and is refused.
+                    1 => Err(Trouble::Useless(anyhow!("no"))),
+                    2 => Err(Trouble::Broke(anyhow!("crash"))),
+                    3 => Ok(said("A dog.", false)),
+                    _ => {
+                        stop();
+                        Err(Trouble::Away(anyhow!("away")))
+                    }
+                }
+            })
+            .unwrap();
+        assert_eq!(errors.take(), [None, None, Some("crash".into()), None]);
+        let status = lock(&describer.state.analyzer).describe.clone();
+        assert_eq!(
+            (status.failed, status.described, status.doubtful),
+            (1, 1, 1)
+        );
+        let text = |id| events.get(id).unwrap().unwrap().description.map(|d| d.text);
+        assert_eq!(text(3), None);
+        assert_eq!(text(2), Some("A dog.".into()));
+        assert_eq!(events.undescribed_count().unwrap(), 1, "the first waits");
+    }
+
+    #[test]
+    fn a_real_server_is_asked() {
+        use std::io::{Read, Write};
+        let dir = tempfile::tempdir().unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let describer = describer(&dir, &format!("http://{}", listener.local_addr().unwrap()));
+        let agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .build()
+            .new_agent();
+        let answers = ["200 OK", "503 Loading", "500 Broken", "400 Bad"];
+        let thread = std::thread::spawn(move || {
+            answers.map(|status| {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"{\"a\":1}") {
+                    let mut some = [0; 1000];
+                    let n = stream.read(&mut some).unwrap();
+                    request.extend(&some[..n]);
+                }
+                write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi"
+                )
+                .unwrap();
+                String::from_utf8(request).unwrap()
+            })
+        });
+        let ask = || describer.ask(&agent, &json!({ "a": 1 }));
+        assert_eq!(ask().unwrap(), "hi");
+        assert!(matches!(ask(), Err(Trouble::Away(_))));
+        assert!(matches!(ask(), Err(Trouble::Broke(_))));
+        assert!(matches!(ask(), Err(Trouble::Useless(_))));
+        let requests = thread.join().unwrap();
+        assert!(requests[0].starts_with("POST /v1/chat/completions HTTP/1.1\r\n"));
+        assert!(matches!(ask(), Err(Trouble::Away(_))), "nobody is there");
+    }
+}
