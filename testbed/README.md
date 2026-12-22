@@ -1,0 +1,56 @@
+# Test environment
+
+Sixteen simulated RTSP cameras, scripted faults and measurements. One command does everything:
+
+```bash
+testbed/run.sh smoke
+```
+
+The first run downloads about 750 MB of source video and encodes it, which takes several minutes.
+Only Docker is needed on the host. With the NVIDIA Container Toolkit, GPU use is measured too.
+
+| Scenario | Purpose |
+|---|---|
+| `clean` | no faults; any reported problem is an error of the environment |
+| `smoke` | every kind of fault once, about four minutes |
+| `full` | ten minutes with repeated and overlapping faults (default) |
+| `frigate` | the same cameras recorded by a separate Frigate instance |
+
+Results are written to `testbed/data/runs/<time>-<scenario>/`: `report.md`, `summary.json`,
+`metrics.csv` and `anomalies.csv`. The command fails if the recording has a problem that no injected
+fault explains.
+
+Useful options and settings:
+
+- `TESTBED_DATA=/path` selects the working directory. It needs space for the clips and one run
+  (about 0.9 GB per minute).
+- `--max-gb` (default 100) and `--min-free-gb` (default 50) stop a run before it fills the disk.
+- `--keep-recordings` keeps the video for inspection.
+- `--frigate-model /path/model.onnx` is required by the `frigate` scenario. No model is included.
+
+## How recordings are checked
+
+Cameras send prepared files without re-encoding. After a run, the compressed picture data of every
+recorded frame is hashed and matched with those files. This shows exactly which frames are missing or
+altered, and which intact frames cannot be decoded because they depend on a lost one. The recorder's
+own index is not used.
+
+A problem counts as explained if it falls into the time of a fault on the same camera, plus 30 seconds
+and one keyframe interval for recovery.
+
+## Evaluating detections
+
+```bash
+docker run --rm -v "$PWD:/work" testbed:local testkit eval --truth /work/truth.json --detections /work/detections.json
+```
+
+Both files use the COCO format. The annotations must contain
+`"info": {"annotation_source": "human", "approved_by": "..."}`. Output of a model is never ground truth.
+MEVA's own annotations cover only objects that take part in selected activities, so they cannot be used
+to measure recall.
+
+## Safety on a shared machine
+
+The runner needs the Docker socket, which is equivalent to root access. It only changes containers that
+carry its own label, gives them a low CPU weight and an isolated network without internet access. The
+`packet_loss` fault makes the kernel load the `sch_netem` module.
