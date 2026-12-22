@@ -1,0 +1,6 @@
+# No faults. Any reported gap is an error of the test environment.
+name = "clean"
+sut = "reference"
+warmup_s = 20
+duration_s = 120
+cooldown_s = 20

@@ -1,0 +1,86 @@
+# Sixteen simulated cameras: ten H.264, six H.265. Two are recorded over UDP,
+# where packet loss really damages the picture instead of only slowing it down.
+
+[[camera]]
+name = "cam01"
+main = "c1-main"
+sub = "c1-sub"
+alt = "c1-alt"
+
+[[camera]]
+name = "cam02"
+main = "c2-main"
+sub = "c2-sub"
+
+[[camera]]
+name = "cam03"
+main = "c3-main"
+sub = "c3-sub"
+
+[[camera]]
+name = "cam04"
+main = "c4-main"
+sub = "c4-sub"
+transport = "udp"
+
+[[camera]]
+name = "cam05"
+main = "c5-main"
+sub = "c5-sub"
+
+[[camera]]
+name = "cam06"
+main = "c1-main"
+sub = "c1-sub"
+alt = "c1-alt"
+
+[[camera]]
+name = "cam07"
+main = "c2-main"
+sub = "c2-sub"
+
+[[camera]]
+name = "cam08"
+main = "c3-main"
+sub = "c3-sub"
+
+[[camera]]
+name = "cam09"
+main = "c4-main"
+sub = "c4-sub"
+
+[[camera]]
+name = "cam10"
+main = "c5-main"
+sub = "c5-sub"
+
+[[camera]]
+name = "cam11"
+main = "c6-main"
+sub = "c6-sub"
+
+[[camera]]
+name = "cam12"
+main = "c7-main"
+sub = "c7-sub"
+transport = "udp"
+
+[[camera]]
+name = "cam13"
+main = "c8-main"
+sub = "c8-sub"
+
+[[camera]]
+name = "cam14"
+main = "c6-main"
+sub = "c6-sub"
+
+[[camera]]
+name = "cam15"
+main = "c7-main"
+sub = "c7-sub"
+
+[[camera]]
+name = "cam16"
+main = "c8-main"
+sub = "c8-sub"

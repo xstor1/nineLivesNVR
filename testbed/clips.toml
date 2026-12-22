@@ -1,0 +1,233 @@
+# Source clips and the files prepared from them.
+# Source: MEVA dataset, https://mevadata.org, CC BY 4.0. See THIRD_PARTY.md.
+#
+# Main streams follow a real 16-camera installation: 4K at about 7.5 Mbit/s.
+# c5 and c8 imitate "smart codec" cameras that send a keyframe once a minute.
+
+base_url = "https://mevadata-public-01.s3.amazonaws.com/drops-123-r13/2018-03-07/16"
+
+[[source]]
+name = "c1"
+file = "2018-03-07.16-50-00.16-55-00.school.G419.r13.avi"
+sha256 = "7a0f1294131483502999cc14fecd69c139f07e2227daf1b9385fc031ad32178b"
+start_s = 60
+duration_s = 60
+
+[[source]]
+name = "c2"
+file = "2018-03-07.16-50-01.16-55-01.school.G420.r13.avi"
+sha256 = "19a8159aae2423e4a0221bed3735bd2c61b158b02e4dfcf8a21d007796816ce4"
+start_s = 60
+duration_s = 60
+
+[[source]]
+name = "c3"
+file = "2018-03-07.16-50-07.16-55-07.hospital.G301.r13.avi"
+sha256 = "0085509e8895bae57c9acd9042eae2bbb7e5d64faa1112f66491cb6a59801dd9"
+start_s = 60
+duration_s = 60
+
+[[source]]
+name = "c4"
+file = "2018-03-07.16-50-01.16-55-01.school.G328.r13.avi"
+sha256 = "722e6636c3f859b2855b796cdc91899cb8c80284cf4f0b7e5c95ef06bf3c2c41"
+start_s = 60
+duration_s = 60
+
+[[source]]
+name = "c5"
+file = "2018-03-07.16-50-01.16-55-01.school.G423.r13.avi"
+sha256 = "f23b0b8162cd046be385f935d412fae53fff85f4e5be77b1fc544bf4904acb23"
+start_s = 60
+duration_s = 60
+
+[[source]]
+name = "c6"
+file = "2018-03-07.16-50-01.16-55-00.bus.G508.r13.avi"
+sha256 = "e35b2c59482dacd757e476635b7a77770a1357f1678f380bea768ec379b58b3b"
+start_s = 60
+duration_s = 60
+
+[[source]]
+name = "c7"
+file = "2018-03-07.16-50-00.16-55-00.bus.G331.r13.avi"
+sha256 = "e8b2d4ad531c23938c2f2b8b6f46f7b417405cba50dfc3ed76d73be856429bc9"
+start_s = 60
+duration_s = 60
+
+[[source]]
+name = "c8"
+file = "2018-03-07.16-50-01.16-55-01.admin.G326.r13.avi"
+sha256 = "7208e768d896e34a2c908c826b14f61f33584254b15fc04894c82a193912023e"
+start_s = 60
+duration_s = 60
+
+[[encoding]]
+name = "c1-main"
+source = "c1"
+codec = "h264"
+width = 3840
+height = 2160
+fps = 15
+bitrate_k = 7500
+gop = 30
+
+[[encoding]]
+name = "c1-sub"
+source = "c1"
+codec = "h264"
+width = 640
+height = 480
+fps = 10
+bitrate_k = 512
+gop = 20
+
+[[encoding]]
+name = "c2-main"
+source = "c2"
+codec = "h264"
+width = 3840
+height = 2160
+fps = 15
+bitrate_k = 7500
+gop = 30
+
+[[encoding]]
+name = "c2-sub"
+source = "c2"
+codec = "h264"
+width = 640
+height = 480
+fps = 10
+bitrate_k = 512
+gop = 20
+
+[[encoding]]
+name = "c3-main"
+source = "c3"
+codec = "h264"
+width = 3840
+height = 2160
+fps = 15
+bitrate_k = 7500
+gop = 30
+
+[[encoding]]
+name = "c3-sub"
+source = "c3"
+codec = "h264"
+width = 640
+height = 480
+fps = 10
+bitrate_k = 512
+gop = 20
+
+[[encoding]]
+name = "c4-main"
+source = "c4"
+codec = "h264"
+width = 3840
+height = 2160
+fps = 15
+bitrate_k = 7500
+gop = 30
+
+[[encoding]]
+name = "c4-sub"
+source = "c4"
+codec = "h264"
+width = 640
+height = 480
+fps = 10
+bitrate_k = 512
+gop = 20
+
+[[encoding]]
+name = "c5-main"
+source = "c5"
+codec = "h264"
+width = 3840
+height = 2160
+fps = 15
+bitrate_k = 7500
+gop = 900
+
+[[encoding]]
+name = "c5-sub"
+source = "c5"
+codec = "h264"
+width = 640
+height = 480
+fps = 10
+bitrate_k = 512
+gop = 20
+
+[[encoding]]
+name = "c6-main"
+source = "c6"
+codec = "h265"
+width = 3840
+height = 2160
+fps = 15
+bitrate_k = 7500
+gop = 30
+
+[[encoding]]
+name = "c6-sub"
+source = "c6"
+codec = "h265"
+width = 640
+height = 480
+fps = 10
+bitrate_k = 512
+gop = 20
+
+[[encoding]]
+name = "c7-main"
+source = "c7"
+codec = "h265"
+width = 3840
+height = 2160
+fps = 15
+bitrate_k = 7500
+gop = 30
+
+[[encoding]]
+name = "c7-sub"
+source = "c7"
+codec = "h265"
+width = 640
+height = 480
+fps = 10
+bitrate_k = 512
+gop = 20
+
+[[encoding]]
+name = "c8-main"
+source = "c8"
+codec = "h265"
+width = 3840
+height = 2160
+fps = 15
+bitrate_k = 7500
+gop = 900
+
+[[encoding]]
+name = "c8-sub"
+source = "c8"
+codec = "h265"
+width = 640
+height = 480
+fps = 10
+bitrate_k = 512
+gop = 20
+
+[[encoding]]
+name = "c1-alt"
+source = "c1"
+codec = "h264"
+width = 1920
+height = 1080
+fps = 15
+bitrate_k = 4000
+gop = 30

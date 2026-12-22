@@ -1,0 +1,19 @@
+# The faults a separate Frigate instance can be compared on. Frigate keeps
+# segments in a cache first, hence the long cooldown.
+name = "frigate"
+sut = "frigate"
+warmup_s = 60
+duration_s = 300
+cooldown_s = 90
+
+[[fault]]
+at_s = 60
+camera = "cam02"
+kind = "outage"
+duration_s = 30
+
+[[fault]]
+at_s = 120
+camera = "cam03"
+kind = "freeze"
+duration_s = 20

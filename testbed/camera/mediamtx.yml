@@ -1,0 +1,16 @@
+logLevel: warn
+writeQueueSize: 2048
+rtsp: true
+rtspTransports: [udp, tcp]
+rtspAddress: :8554
+rtmp: false
+hls: false
+webrtc: false
+srt: false
+paths:
+  main:
+    runOnInit: /testbed/camera/publish.sh main
+    runOnInitRestart: true
+  sub:
+    runOnInit: /testbed/camera/publish.sh sub
+    runOnInitRestart: true
