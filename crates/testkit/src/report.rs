@@ -169,8 +169,11 @@ impl Report {
                     f.kind,
                     f.camera.as_deref().unwrap_or("recorder"),
                     f.end - f.start,
-                    f.recovery_s
-                        .map_or("not at all".into(), |s| format!("{s:.1} s"))
+                    match f.recovery_s {
+                        Some(s) => format!("{s:.1} s"),
+                        None if f.kind == "clock_step" => "not applicable".into(),
+                        None => "not at all".into(),
+                    }
                 )?;
             }
         }

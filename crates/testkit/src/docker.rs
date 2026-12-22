@@ -54,6 +54,15 @@ impl Container {
         docker(&[&["exec", name], args].concat())
     }
 
+    /// Everything the container printed, both streams.
+    pub fn logs(&self) -> Result<String> {
+        let out = Command::new("docker")
+            .args(["logs", self.checked()?])
+            .output()?;
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        Ok(text(&out.stdout) + &text(&out.stderr))
+    }
+
     /// Starts a container. `options` go before the image, `args` after it.
     pub fn start(&self, options: &[String], image: &str, args: &[String]) -> Result<()> {
         // Low CPU weight: whatever else runs on the machine goes first.

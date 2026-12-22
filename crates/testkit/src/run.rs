@@ -148,7 +148,7 @@ impl Options {
         container.start(
             &options,
             &self.image,
-            &strings(&["mediamtx", "/testbed/camera/mediamtx.yml"]),
+            &strings(&["/testbed/camera/start.sh"]),
         )?;
         Ok(container)
     }
@@ -165,8 +165,8 @@ impl Options {
                 if self.scenario.fault.iter().any(moves_clock) {
                     script = format!(
                         "echo +0 > {FAKETIME_FILE}; export FAKETIME_TIMESTAMP_FILE={FAKETIME_FILE} \
-                         FAKETIME_NO_CACHE=1 FAKETIME_DONT_FAKE_MONOTONIC=1 \
-                         LD_PRELOAD=/usr/local/lib/libfaketime.so.1; {script}"
+                         FAKETIME_NO_CACHE=1 FAKETIME_DONT_FAKE_MONOTONIC=1  \
+                         FFMPEG_PRELOAD=/usr/local/lib/libfaketime.so.1; {script}"
                     );
                 }
                 let mut args = vec!["bash".into(), "-c".into(), script, "record".into()];
@@ -222,12 +222,13 @@ fn switch(
         (FaultKind::Freeze { .. }, false) => camera()?.action(&["unpause"]),
         (FaultKind::Restart, true) => camera()?.action(&["restart", "-t", "1"]),
         (FaultKind::Restart, false) => Ok(()),
-        (FaultKind::PacketLoss { percent, .. }, true) => shell(
-            camera()?,
-            format!("tc qdisc add dev eth0 root netem limit 20000 loss {percent}%"),
-        ),
-        (FaultKind::PacketLoss { .. }, false) => {
-            shell(camera()?, "tc qdisc del dev eth0 root".into())
+        (FaultKind::PacketLoss { percent, .. }, _) => {
+            let loss = if on {
+                format!(" {percent}%")
+            } else {
+                String::new()
+            };
+            shell(camera()?, format!("/testbed/camera/start.sh link{loss}"))
         }
         (FaultKind::ResolutionChange { .. }, _) => {
             let profile = if on { "alt" } else { "default" };
@@ -340,6 +341,7 @@ fn execute(options: &Options) -> Result<bool> {
     sleep(Duration::from_secs(scenario.cooldown_s));
     recorder_stopped |= !recorder.running()?;
     recorder.action(&["stop", "-t", "30"])?;
+    fs::write(options.out.join("recorder.log"), recorder.logs()?)?;
     let recorded_gb = used_gb(&recording_dir)?;
 
     println!("comparing recordings with the source");
@@ -414,7 +416,8 @@ fn compare(
         let recovery = faults
             .iter()
             .enumerate()
-            .filter(|(_, f)| own(f))
+            // Moving the clock does not interrupt the cameras.
+            .filter(|(_, f)| own(f) && !matches!(f.kind, FaultKind::ClockStep { .. }))
             .map(|(i, f)| {
                 let back = frames.iter().find(|x| x.time >= f.end && known(&x.hash));
                 (i, back.map(|x| x.time - f.end))

@@ -172,7 +172,8 @@ impl Monitor {
                     UsedGpuMemory::Used(bytes) => bytes as f64 / MB,
                     UsedGpuMemory::Unavailable => 0.0,
                 });
-                values.push(("recorder", "vram_mb", used.sum()));
+                // Adding zero turns the -0.0 of an empty sum into 0.0.
+                values.push(("recorder", "vram_mb", used.sum::<f64>() + 0.0));
             }
         }
         for (source, metric, value) in values {

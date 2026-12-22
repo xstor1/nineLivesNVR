@@ -16,7 +16,12 @@ pub struct Segment {
     pub start: f64,
 }
 
+/// Sorted content of a directory. A missing one is empty: a recorder that wrote
+/// nothing has to show up as a gap in the report, not end the evaluation.
 fn entries(dir: &Path) -> Result<Vec<PathBuf>> {
+    if !dir.exists() {
+        return Ok(Vec::new());
+    }
     let mut list = fs::read_dir(dir)
         .with_context(|| format!("cannot read {}", dir.display()))?
         .map(|e| Ok(e?.path()))
@@ -128,6 +133,15 @@ pub fn read(segments: &[Segment], codec: Codec) -> (Vec<RecordedFrame>, u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn camera_without_any_recording_is_reported_as_a_gap() {
+        let missing = Path::new("/nonexistent/cam08");
+        assert_eq!(reference(missing).unwrap(), vec![]);
+        assert_eq!(frigate(missing, "cam08").unwrap(), vec![]);
+        let result = crate::gaps::analyze(&[], &[], (0.0, 100.0), 0.0, &[]);
+        assert_eq!(result.unplanned().count(), 1);
+    }
 
     #[test]
     fn converts_frigate_paths_to_time() {

@@ -1,8 +1,9 @@
 # The faults a separate Frigate instance can be compared on. Frigate keeps
-# segments in a cache first, hence the long cooldown.
+# segments in a cache first, hence the long cooldown. The
+# warm-up covers cameras that send a keyframe only once a minute.
 name = "frigate"
 sut = "frigate"
-warmup_s = 60
+warmup_s = 80
 duration_s = 300
 cooldown_s = 90
 

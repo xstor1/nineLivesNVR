@@ -83,9 +83,9 @@ pub fn analyze(
     }
 
     let mut result = Analysis::default();
-    let mut add = |kind, start: f64, end: f64, frames| {
+    let mut add = |started: bool, kind, start: f64, end: f64, frames| {
         let (from, to) = (start.min(end), start.max(end));
-        if to < period.0 - slack_s || from > period.1 + slack_s {
+        if !started || to < period.0 - slack_s || from > period.1 + slack_s {
             return;
         }
         let fault = windows
@@ -108,17 +108,22 @@ pub fn analyze(
     let mut reference_lost = false;
     let mut undecodable = 0u64;
 
+    // Whatever happens before the measured period, such as joining a stream in
+    // the middle of a frame, does not count.
+    let mut started = false;
+
     for frame in frames {
+        started |= frame.time >= period.0;
         let before = previous_time.unwrap_or(period.0);
         if frame.time - before > TIME_GAP_S {
-            add(Kind::TimeGap, before, frame.time, 0);
+            add(started, Kind::TimeGap, before, frame.time, 0);
         } else if previous_time.is_some() && before - frame.time > TIME_GAP_S {
-            add(Kind::TimeReversed, before, frame.time, 0);
+            add(started, Kind::TimeReversed, before, frame.time, 0);
         }
         previous_time = Some(frame.time);
 
         let Some(candidates) = index.get(&frame.hash) else {
-            add(Kind::Damaged, frame.time, frame.time, 1);
+            add(started, Kind::Damaged, frame.time, frame.time, 1);
             unknown_since_last += 1;
             reference_lost = true;
             continue;
@@ -137,13 +142,17 @@ pub fn analyze(
         if last.is_some() {
             let skipped = (steps(&position) as u64).saturating_sub(unknown_since_last);
             if skipped > 0 {
-                add(Kind::Missing, before, frame.time, skipped);
+                add(started, Kind::Missing, before, frame.time, skipped);
                 reference_lost = true;
             }
         }
+        // Joining a stream in the middle leaves nothing to refer to either.
+        if last.is_none_or(|(clip, _)| clip != position.0) {
+            reference_lost = true;
+        }
         if clips[position.0].keyframes[position.1] {
             reference_lost = false;
-        } else if reference_lost {
+        } else if reference_lost && started && frame.time <= period.1 + slack_s {
             undecodable += 1;
         }
         last = Some(position);
@@ -152,7 +161,7 @@ pub fn analyze(
 
     let end = previous_time.unwrap_or(period.0);
     if period.1 - end > TIME_GAP_S {
-        add(Kind::TimeGap, end, period.1, 0);
+        add(true, Kind::TimeGap, end, period.1, 0);
     }
 
     let sum = |a: &[Anomaly], kind| a.iter().filter(|a| a.kind == kind).map(|a| a.frames).sum();
@@ -196,7 +205,7 @@ mod tests {
 
     #[test]
     fn complete_recording_across_loops_is_clean() {
-        let f = frames((3..33).map(|i| i % 10));
+        let f = frames((5..35).map(|i| i % 10));
         let a = analyze(&[clip(0)], &f, (100.0, 129.0), 0.0, &[]);
         assert_eq!(a.anomalies, vec![]);
         assert_eq!((a.recorded_frames, a.undecodable_frames), (30, 0));
@@ -209,6 +218,15 @@ mod tests {
         let a = analyze(&[clip(0)], &f, (100.0, 104.0), 0.0, &[]);
         assert_eq!((a.missing_frames, a.undecodable_frames), (2, 1));
         assert_eq!(a.unplanned().count(), 1);
+    }
+
+    #[test]
+    fn frames_before_the_first_keyframe_cannot_be_decoded() {
+        let f = frames([2, 3, 4, 5, 6]);
+        let a = analyze(&[clip(0)], &f, (100.0, 104.0), 0.0, &[]);
+        assert_eq!((a.undecodable_frames, a.anomalies.len()), (3, 0));
+        let later = analyze(&[clip(0)], &f, (102.0, 104.0), 0.0, &[]);
+        assert_eq!(later.undecodable_frames, 1);
     }
 
     #[test]
@@ -276,6 +294,13 @@ mod tests {
             (lost.len(), lost[0].kind, lost[0].frames),
             (1, Kind::Missing, 2)
         );
+    }
+
+    #[test]
+    fn slack_does_not_include_the_warm_up() {
+        let f = frames([999, 1, 2, 3]);
+        let a = analyze(&[clip(0)], &f, (101.0, 103.0), 3600.0, &[]);
+        assert_eq!((a.anomalies.len(), a.damaged_frames), (0, 0));
     }
 
     #[test]
