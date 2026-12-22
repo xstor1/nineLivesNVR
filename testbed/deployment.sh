@@ -29,8 +29,16 @@ only_local() {
     done
   done
 }
-running() { [ "$(echo "$containers" | wc -w)" -eq 3 ]; }
-login_needed() { [ "$(status "$url/api/cameras")" = 401 ] && [ "$(status "$url/")" = 200 ]; }
+# Containers of services that are meant to stay up, including the analysis if it was started.
+long_lived="$(docker ps -aq --filter "label=com.docker.compose.project=$project" | xargs docker inspect \
+  -f '{{if eq .HostConfig.RestartPolicy.Name "unless-stopped"}}{{.Id}}{{end}}' | grep -c .)"
+running() { [ "$long_lived" -ge 3 ] && [ "$(echo "$containers" | wc -w)" -eq "$long_lived" ]; }
+login_needed() {
+  for path in api/cameras api/events api/events/1/thumbnail.jpg metrics; do
+    [ "$(status "$url/$path")" = 401 ] || { echo "      $path"; return 1; }
+  done
+  [ "$(status "$url/")" = 200 ]
+}
 foreign_refused() { [ "$(status -H 'Origin: http://evil.example' "$url/api/session")" = 403 ]; }
 no_passwords() {
   secrets="$(mktemp)"
@@ -51,7 +59,7 @@ private_file() {
   [ "$(docker run --rm --user 0 -v "${project}_go2rtc:/go2rtc:ro" --entrypoint stat nvr:local -c %a /go2rtc/go2rtc.json)" = 600 ]
 }
 
-check "record, api and go2rtc are running" running
+check "all $long_lived services are running" running
 check "nothing listens outside localhost" only_local
 check "everything but the page needs a login" login_needed
 check "foreign pages are refused" foreign_refused

@@ -42,6 +42,7 @@ services:
     command: analyze
     profiles: [analyze]
     restart: unless-stopped
+    stop_grace_period: 30s
     environment:
       NVIDIA_DRIVER_CAPABILITIES: compute,video,utility
     deploy:
