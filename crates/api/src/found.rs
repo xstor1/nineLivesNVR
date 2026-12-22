@@ -12,12 +12,18 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::question::{self, ask};
-use crate::{Failure, NOT_FOUND, Shared};
+use crate::{DAY_MS, Failure, NOT_FOUND, Period, Shared};
 
 const PAGE: u32 = 60;
 const MAX_PAGE: u32 = 500;
 /// More names than any sensible selection has.
 const MAX_NAMES: usize = 200;
+/// The nights of two months.
+const MAX_PERIODS: usize = 62;
+const MAX_WORDS: usize = 8;
+const MAX_OVERVIEW_MS: i64 = 100 * DAY_MS;
+/// More than fits on a screen.
+const MAX_PARTS: i64 = 2500;
 
 /// So long a question waits for others.
 const TURN: Duration = Duration::from_secs(10);
@@ -30,11 +36,19 @@ pub struct Wanted {
     camera: Option<String>,
     object: Option<String>,
     zone: Option<String>,
+    /// Any of these, as JSON, because names of zones may contain anything.
+    zones: Option<String>,
+    /// How long an event lasts at least.
+    min_ms: Option<i64>,
+    /// Times such as `1000-2000`. An event has to overlap one of them.
+    periods: Option<String>,
     min_score: Option<f32>,
     from: Option<i64>,
     to: Option<i64>,
     /// `next` of the previous page.
     before: Option<String>,
+    /// An event as `START-ID`. The ones after it follow, the oldest first.
+    after: Option<String>,
     limit: Option<u32>,
     /// `true` leaves out events that the language model doubts.
     #[serde(default)]
@@ -42,6 +56,8 @@ pub struct Wanted {
     /// What should be in the picture, in English. The most similar events come
     /// first and there are no further pages.
     text: Option<String>,
+    /// All of these words have to be in the description.
+    words: Option<String>,
 }
 
 fn names(list: Option<&str>) -> Result<Vec<&str>, Failure> {
@@ -56,13 +72,51 @@ fn names(list: Option<&str>) -> Result<Vec<&str>, Failure> {
     Ok(names)
 }
 
+/// Two numbers with a dash between them.
+fn pair(text: &str) -> Option<(i64, i64)> {
+    let (a, b) = text.split_once('-')?;
+    Some((a.parse().ok()?, b.parse().ok()?))
+}
+
+/// What to look for in descriptions. Little words say nothing, and one of
+/// several backpacks is a backpack.
+fn words(text: &str) -> Vec<String> {
+    const LITTLE: [&str; 14] = [
+        "a", "an", "and", "at", "by", "in", "is", "of", "on", "or", "the", "to", "who", "with",
+    ];
+    let text = text.to_lowercase();
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty() && !LITTLE.contains(w))
+        .map(|w| match w.strip_suffix('s') {
+            Some(one) if one.len() > 2 && !one.ends_with('s') => one.to_owned(),
+            _ => w.to_owned(),
+        })
+        .collect()
+}
+
 impl Wanted {
     fn filter(&self) -> Result<Filter, Failure> {
         let object = |name: &str| Object::from_name(name).ok_or(BAD);
-        let before = |text: &str| {
-            let (start_ms, id) = text.split_once('-')?;
-            Some((start_ms.parse().ok()?, id.parse().ok()?))
+        let event = |text: &Option<String>| match text {
+            Some(text) => pair(text).map(Some).ok_or(BAD),
+            None => Ok(None),
         };
+        let mut zones: Vec<String> = match &self.zones {
+            Some(json) => serde_json::from_str(json).map_err(|_| BAD)?,
+            None => Vec::new(),
+        };
+        zones.extend(self.zone.clone().filter(|z| !z.is_empty()));
+        let periods: Vec<_> = names(self.periods.as_deref())?
+            .into_iter()
+            .map(|p| pair(p).filter(|(from, to)| from < to).ok_or(BAD))
+            .collect::<Result<_, _>>()?;
+        let words = words(self.words.as_deref().unwrap_or_default());
+        if zones.len() > MAX_NAMES || periods.len() > MAX_PERIODS || words.len() > MAX_WORDS {
+            return Err(BAD);
+        }
+        if self.before.is_some() && self.after.is_some() {
+            return Err(BAD);
+        }
         let cameras = names(self.camera.as_deref())?;
         if !cameras.iter().all(|c| config::valid_name(c)) {
             return Err(BAD);
@@ -73,15 +127,17 @@ impl Wanted {
                 .into_iter()
                 .map(object)
                 .collect::<Result<_, _>>()?,
-            zone: self.zone.clone().filter(|z| !z.is_empty()),
+            zones,
             min_score: self.min_score,
-            from_ms: self.from,
-            to_ms: self.to,
+            min_ms: self.min_ms,
+            words,
+            // The outer limits spare reading everything else.
+            from_ms: self.from.or(periods.iter().map(|p| p.0).min()),
+            to_ms: self.to.or(periods.iter().map(|p| p.1).max()),
+            periods,
             hide_doubtful: self.hide_doubtful,
-            before: match &self.before {
-                Some(text) => Some(before(text).ok_or(BAD)?),
-                None => None,
-            },
+            before: event(&self.before)?,
+            after: event(&self.after)?,
             limit: self.limit.unwrap_or(PAGE).clamp(1, MAX_PAGE),
         })
     }
@@ -96,6 +152,10 @@ pub async fn list(
     if !text.is_empty() {
         return search(&app, filter, text).await;
     }
+    // Only little words, which are in every description.
+    if wanted.words.is_some() && filter.words.is_empty() {
+        return Ok(Json(json!({ "events": [], "next": null })));
+    }
     let page = filter.limit as usize;
     // One more tells whether there is another page.
     filter.limit += 1;
@@ -109,8 +169,56 @@ pub async fn list(
     Ok(Json(json!({ "events": events, "next": next })))
 }
 
+impl Wanted {
+    /// The filter and its time, which these answers need.
+    fn time(&self) -> Result<(Filter, Period), Failure> {
+        let (Some(from), Some(to)) = (self.from, self.to) else {
+            return Err(BAD);
+        };
+        let period = Period { from, to };
+        period.check(MAX_OVERVIEW_MS)?;
+        Ok((self.filter()?, period))
+    }
+}
+
+/// For the time bar: every event, but those that touch each other as one.
+pub async fn marks(
+    State(app): State<Shared>,
+    Query(wanted): Query<Wanted>,
+) -> Result<Json<Value>, Failure> {
+    let (filter, time) = wanted.time()?;
+    let join = (time.to - time.from) / MAX_PARTS;
+    let marks = app.search.query(move |db| db.marks(&filter, join)).await?;
+    Ok(Json(json!({ "marks": marks })))
+}
+
+#[derive(Deserialize)]
+pub struct Step {
+    step: i64,
+}
+
+/// How many events began when, by camera.
+pub async fn activity(
+    State(app): State<Shared>,
+    Query(wanted): Query<Wanted>,
+    Query(Step { step }): Query<Step>,
+) -> Result<Json<Value>, Failure> {
+    let (filter, time) = wanted.time()?;
+    if step < 1000 || (time.to - time.from) / step > MAX_PARTS {
+        return Err(BAD);
+    }
+    let run = move |db: &Events| db.activity(&filter, time.from, step);
+    let found = app.search.query(run).await?;
+    let parts: Vec<_> = found
+        .into_iter()
+        .map(|(camera, part, count)| json!({ "camera": camera, "part": part, "count": count }))
+        .collect();
+    Ok(Json(json!({ "parts": parts })))
+}
+
 async fn search(app: &Shared, filter: Filter, text: &str) -> Result<Json<Value>, Failure> {
-    if filter.before.is_some() || text.chars().count() > question::LONGEST {
+    if filter.before.is_some() || filter.after.is_some() || text.chars().count() > question::LONGEST
+    {
         return Err(BAD);
     }
     let turn = tokio::time::timeout(TURN, app.questions.clone().acquire_owned());
@@ -168,4 +276,16 @@ pub async fn thumbnail(
         (header::CACHE_CONTROL, keep),
     ];
     Ok((kind, jpeg.ok_or(NOT_FOUND)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn little_words_and_plurals_do_not_matter() {
+        assert_eq!(words("A man with the Backpacks"), ["man", "backpack"]);
+        assert_eq!(words("dress, bus; red-hat"), ["dress", "bus", "red", "hat"]);
+        assert!(words("with a").is_empty());
+    }
 }

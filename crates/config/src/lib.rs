@@ -217,6 +217,8 @@ pub struct Camera {
     /// Used in file names and addresses, so it cannot change freely.
     pub name: String,
     pub title: String,
+    /// Cameras with the same one can be shown together.
+    pub group: Option<String>,
     pub main: Stream,
     pub sub: Option<Stream>,
     pub keep_days: Option<f64>,
@@ -244,6 +246,7 @@ struct RawConfig {
 struct RawCamera {
     name: String,
     title: Option<String>,
+    group: Option<String>,
     main: Secret,
     sub: Option<Secret>,
     username: Option<String>,
@@ -447,6 +450,7 @@ fn camera(
     Some(Camera {
         title: c.title.unwrap_or_else(|| c.name.clone()),
         name: c.name,
+        group: c.group.filter(|g| !g.trim().is_empty()),
         main: main?,
         sub: match sub {
             Some(sub) => Some(sub?),

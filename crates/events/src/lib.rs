@@ -5,6 +5,7 @@
 //! the place in the recording.
 
 mod describe;
+mod overview;
 mod search;
 mod status;
 
@@ -17,6 +18,7 @@ use serde::Serialize;
 
 pub use describe::{Description, MOST_SIGHTS, Sights};
 pub use index::{Error, Result};
+pub use overview::Mark;
 pub use search::{MOST_PICTURES, Picture};
 pub use status::{
     AnalyzerStatus, DescribeStatus, DetectState, DetectStatus, Histogram, SearchStatus,
@@ -143,15 +145,24 @@ pub struct Filter {
     /// Empty lists do not limit anything.
     pub cameras: Vec<String>,
     pub objects: Vec<Object>,
-    pub zone: Option<String>,
+    /// Events that have been in any of them.
+    pub zones: Vec<String>,
     pub min_score: Option<f32>,
+    /// Shorter events are left out.
+    pub min_ms: Option<i64>,
+    /// All of them have to be in the description. In small letters.
+    pub words: Vec<String>,
     /// Events that overlap this time.
     pub from_ms: Option<i64>,
     pub to_ms: Option<i64>,
+    /// Events that overlap any of these times, such as the nights of a week.
+    pub periods: Vec<(i64, i64)>,
     /// Without events where the language model does not see the object.
     pub hide_doubtful: bool,
     /// Continues after the last event of the previous page.
     pub before: Option<(i64, i64)>,
+    /// The events after this one, the oldest first.
+    pub after: Option<(i64, i64)>,
     pub limit: u32,
 }
 
@@ -199,6 +210,10 @@ fn event(row: &Row<'_>) -> Result<Event> {
     })
 }
 
+/// The description in small letters, every word between spaces.
+const WORDS: &str = "lower(' ' || replace(replace(replace(replace(replace(replace(d.text, \
+     '.', ' '), ',', ' '), '-', ' '), '''', ' '), ';', ' '), ':', ' ') || ' ')";
+
 /// The filter as a condition in SQL, except for the limit.
 fn terms(filter: &Filter) -> (String, Vec<Value>) {
     let mut terms = vec!["1".to_owned()];
@@ -212,9 +227,33 @@ fn terms(filter: &Filter) -> (String, Vec<Value>) {
     one_of("camera", filter.cameras.clone());
     let objects = filter.objects.iter().map(|o| o.name().to_owned());
     one_of("object", objects.collect());
-    if let Some(zone) = &filter.zone {
-        terms.push("EXISTS (SELECT 1 FROM json_each(zones) WHERE value = ?)".into());
-        values.push(zone.clone().into());
+    if !filter.zones.is_empty() {
+        let places = vec!["?"; filter.zones.len()].join(",");
+        terms.push(format!(
+            "EXISTS (SELECT 1 FROM json_each(zones) WHERE value IN ({places}))"
+        ));
+        values.extend(filter.zones.iter().cloned().map(Value::from));
+    }
+    if let Some(ms) = filter.min_ms {
+        terms.push("last_ms - start_ms >= ?".into());
+        values.push(ms.into());
+    }
+    if !filter.periods.is_empty() {
+        let one = "(last_ms >= ? AND start_ms < ?)";
+        let any = vec![one; filter.periods.len()].join(" OR ");
+        terms.push(format!("({any})"));
+        for (from, to) in &filter.periods {
+            values.extend([(*from).into(), (*to).into()]);
+        }
+    }
+    for word in &filter.words {
+        // Whole words, also with an "s": "car" should not find "carrying".
+        terms.push(format!(
+            "EXISTS (SELECT 1 FROM description d WHERE d.event = event.id AND \
+             (instr({WORDS}, ?) OR instr({WORDS}, ?)))"
+        ));
+        values.push(format!(" {word} ").into());
+        values.push(format!(" {word}s ").into());
     }
     if let Some(score) = filter.min_score {
         terms.push("score >= ?".into());
@@ -234,6 +273,10 @@ fn terms(filter: &Filter) -> (String, Vec<Value>) {
     }
     if let Some((start_ms, id)) = filter.before {
         terms.push("(start_ms, id) < (?, ?)".into());
+        values.extend([start_ms.into(), id.into()]);
+    }
+    if let Some((start_ms, id)) = filter.after {
+        terms.push("(start_ms, id) > (?, ?)".into());
         values.extend([start_ms.into(), id.into()]);
     }
     (terms.join(" AND "), values)
@@ -329,16 +372,31 @@ impl Events {
         tx.commit()
     }
 
-    /// The newest events first.
-    pub fn list(&self, filter: &Filter) -> Result<Vec<Event>> {
-        let filter = &Filter {
-            hide_doubtful: filter.hide_doubtful && self.has_descriptions()?,
+    /// `None` if nothing can fit.
+    fn terms(&self, filter: &Filter) -> Result<Option<(String, Vec<Value>)>> {
+        if self.has_descriptions()? {
+            return Ok(Some(terms(filter)));
+        }
+        let filter = Filter {
+            hide_doubtful: false,
             ..filter.clone()
         };
-        let (terms, mut values) = terms(filter);
+        Ok(filter.words.is_empty().then(|| terms(&filter)))
+    }
+
+    /// The newest events first.
+    pub fn list(&self, filter: &Filter) -> Result<Vec<Event>> {
+        let Some((terms, mut values)) = self.terms(filter)? else {
+            return Ok(Vec::new());
+        };
+        let order = if filter.after.is_some() {
+            "ASC"
+        } else {
+            "DESC"
+        };
         values.push(i64::from(filter.limit).into());
         let sql = format!(
-            "SELECT {} FROM event WHERE {terms} ORDER BY start_ms DESC, id DESC LIMIT ?",
+            "SELECT {} FROM event WHERE {terms} ORDER BY start_ms {order}, id {order} LIMIT ?",
             self.read()?
         );
         self.conn
@@ -530,7 +588,7 @@ mod tests {
         };
         assert_eq!(ids(&time), [7, 6, 5, 4]);
         let zone = |name: &str| Filter {
-            zone: Some(name.into()),
+            zones: vec![name.into(), "other".into()],
             ..base.clone()
         };
         assert_eq!(ids(&zone("gate \"A\"")).len(), 20);

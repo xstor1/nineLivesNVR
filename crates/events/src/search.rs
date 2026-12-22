@@ -7,7 +7,7 @@
 use rusqlite::TransactionBehavior::Immediate;
 use rusqlite::{params, params_from_iter};
 
-use crate::{Event, Events, Filter, Result, event, terms};
+use crate::{Event, Events, Filter, Result, event};
 
 /// Pictures waiting to be understood. With about 15 kB each this is 300 MB.
 pub const MOST_PICTURES: u32 = 20_000;
@@ -138,7 +138,9 @@ impl Events {
     /// Compares every vector: exact, always up to date, and quick enough for
     /// hundreds of thousands.
     pub fn find(&self, filter: &Filter, question: &[f32]) -> Result<Vec<(Event, f32)>> {
-        let (terms, values) = terms(filter);
+        let Some((terms, values)) = self.terms(filter)? else {
+            return Ok(Vec::new());
+        };
         let sql = format!(
             "SELECT vector.event, vector.scene, vector.data FROM vector \
              JOIN event ON event.id = vector.event WHERE {terms} ORDER BY vector.event"
@@ -223,12 +225,16 @@ mod tests {
     const ALL: Filter = Filter {
         cameras: vec![],
         objects: vec![],
-        zone: None,
+        zones: vec![],
         min_score: None,
+        min_ms: None,
+        words: vec![],
         from_ms: None,
         to_ms: None,
+        periods: vec![],
         hide_doubtful: false,
         before: None,
+        after: None,
         limit: 10,
     };
 

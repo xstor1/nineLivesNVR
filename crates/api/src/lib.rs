@@ -25,7 +25,7 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use config::Config;
+use config::{Config, Object};
 use database::Database;
 use events::DetectState;
 use events::Events;
@@ -193,6 +193,7 @@ async fn log_out(State(app): State<Shared>, headers: HeaderMap) -> impl IntoResp
 struct CameraInfo {
     name: String,
     title: String,
+    group: Option<String>,
     #[serde(flatten)]
     seen: Seen,
     /// `None` if the camera is not meant to be analysed.
@@ -205,6 +206,8 @@ struct Detect {
     error: Option<String>,
     zones: Vec<String>,
     motion_ms: i64,
+    /// What it sees right now.
+    present: Vec<Object>,
 }
 
 /// What the index knows about a camera.
@@ -242,20 +245,24 @@ async fn cameras(State(app): State<Shared>) -> Result<impl IntoResponse, Failure
     let analysed = app.config.detect.enabled;
     let status = async || {
         // The same holds for the analysis, which is also optional.
-        let known = app.events.query(Events::status).await;
-        known.unwrap_or_default()
+        let known = app.events.query(|db| Ok((db.status()?, db.present()?)));
+        known.await.unwrap_or_default()
     };
-    let (analyzer, mut detects) = if analysed {
+    let ((analyzer, mut detects), present) = if analysed {
         status().await
     } else {
         Default::default()
     };
+    let running = now_ms() - analyzer.heartbeat_ms < HEARTBEAT_MS;
+    // If the analysis died, nobody ended its events.
+    let present = if running { present } else { Vec::new() };
     let analyzer = analysed.then(|| {
         json!({
-            "running": now_ms() - analyzer.heartbeat_ms < HEARTBEAT_MS,
+            "running": running,
             "seen_ms": analyzer.heartbeat_ms,
             "error": analyzer.error,
-            "search": analyzer.search.ready,
+            "search": analyzer.search.ready && analyzer.search.error.is_none(),
+            "search_waiting": analyzer.search.waiting,
             "describe": app.config.describe.as_ref().map(|_| analyzer.describe.error.is_none()),
         })
     });
@@ -267,6 +274,7 @@ async fn cameras(State(app): State<Shared>) -> Result<impl IntoResponse, Failure
         .map(|(i, c)| CameraInfo {
             name: c.name.clone(),
             title: c.title.clone(),
+            group: c.group.clone(),
             seen: seen.get(i).cloned().unwrap_or_default(),
             detect: c.detect.as_ref().filter(|_| analysed).map(|d| {
                 let status = detects.remove(&c.name).unwrap_or_default();
@@ -275,6 +283,11 @@ async fn cameras(State(app): State<Shared>) -> Result<impl IntoResponse, Failure
                     error: status.error,
                     zones: d.zones.iter().map(|z| z.name.clone()).collect(),
                     motion_ms: status.motion_ms,
+                    present: present
+                        .iter()
+                        .filter(|(camera, _)| *camera == c.name)
+                        .map(|(_, object)| *object)
+                        .collect(),
                 }
             }),
         })
@@ -409,6 +422,8 @@ fn router(config: Config, web: &FilePath) -> Result<Router> {
         .route("/api/cameras/{camera}/segments/{file}", get(segment))
         .route("/api/cameras/{camera}/live", get(live_view))
         .route("/api/events", get(found::list))
+        .route("/api/events/marks", get(found::marks))
+        .route("/api/activity", get(found::activity))
         .route("/api/events/{id}", get(found::one))
         .route("/api/events/{id}/thumbnail.jpg", get(found::thumbnail))
         .route("/manifest.webmanifest", get(manifest))
@@ -797,10 +812,97 @@ mod tests {
             (vec![1], None)
         );
 
-        for query in ["object=ghost", "before=5", "camera=..%2Fx", "from=soon"] {
+        // Going through the events one after another, in both directions.
+        let (newer, next) = ids(&format!("limit=1&after={}-1", T0 + 1000)).await;
+        assert_eq!((newer, next), (vec![2], Some(format!("{}-2", T0 + 2000))));
+        assert_eq!(ids(&format!("after={}-3", T0 + 3000)).await.0, [0; 0]);
+
+        let any = format!("periods=0-{},{}-{}", T0 + 1000, T0 + 2600, T0 + 9000);
+        assert_eq!(ids(&any).await.0, [3]);
+        let around = format!("periods={}-{}", T0 + 1400, T0 + 2001);
+        assert_eq!(ids(&around).await.0, [2, 1]);
+        assert_eq!(ids("zones=%5B%22a,b%22,%22yard%22%5D").await.0, [3, 2, 1]);
+        assert_eq!(ids("zones=%5B%22a,b%22%5D").await.0, [0; 0]);
+        assert_eq!(ids("min_ms=500").await.0, [3, 2, 1]);
+        assert_eq!(ids("min_ms=501").await.0, [0; 0]);
+
+        let many = format!("periods={}", vec!["1-2"; 63].join(","));
+        for query in [
+            "object=ghost",
+            "before=5",
+            "camera=..%2Fx",
+            "from=soon",
+            "before=1-1&after=1-1",
+            "periods=5-5",
+            "zones=yard",
+            &many,
+        ] {
             let a = f.get(&format!("/api/events?{query}")).await;
             assert_eq!(a.status, StatusCode::BAD_REQUEST, "{query}");
         }
+    }
+
+    #[tokio::test]
+    async fn many_events_at_a_glance() {
+        let f = Fixture::new("");
+        add_events(&f);
+        let get = async |uri: &str| {
+            let a = f.get(uri).await;
+            assert_eq!(a.status, StatusCode::OK, "{uri}: {}", a.body);
+            serde_json::from_str::<serde_json::Value>(&a.body).unwrap()
+        };
+        let time = format!("from={}&to={}", T0, T0 + 10_000);
+        let marks = get(&format!("/api/events/marks?camera=cam&{time}")).await;
+        let marks = marks["marks"].as_array().unwrap();
+        assert_eq!((marks.len(), &marks[1]["objects"]), (3, &json!(["dog"])));
+        let found = get(&format!("/api/activity?{time}&step=2000&object=person")).await;
+        let expected = json!([
+            { "camera": "cam", "part": 0, "count": 1 },
+            { "camera": "cam", "part": 1, "count": 1 },
+        ]);
+        assert_eq!(found["parts"], expected);
+        for uri in [
+            "/api/events/marks?camera=cam",
+            "/api/events/marks?from=0&to=9000000000000",
+            &format!("/api/activity?{time}&step=0"),
+            &format!("/api/activity?from=0&to={}&step=1000", 86_400_000),
+        ] {
+            let status = f.get(uri).await.status;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}");
+        }
+    }
+
+    #[tokio::test]
+    async fn words_are_found_in_descriptions() {
+        let f = Fixture::new("");
+        add_events(&f);
+        let mut db = Events::open(&f.dir.path().join("events.db")).unwrap();
+        for (id, text) in [
+            (1, "A man carrying two red backpacks."),
+            (2, "A dog beside a car, 100% wet."),
+        ] {
+            let text = text.to_owned();
+            let confirmed = true;
+            db.described(id, Some(&events::Description { text, confirmed }))
+                .unwrap();
+        }
+        let ids = async |words: &str| {
+            let a = f.get(&format!("/api/events?words={words}")).await;
+            assert_eq!(a.status, StatusCode::OK, "{words}: {}", a.body);
+            let value: serde_json::Value = serde_json::from_str(&a.body).unwrap();
+            let list = value["events"].as_array().unwrap().iter();
+            list.map(|e| e["id"].as_i64().unwrap()).collect::<Vec<_>>()
+        };
+        assert_eq!(ids("Red+backpack").await, [1]);
+        assert_eq!(ids("backpacks").await, [1]);
+        // Not "carrying".
+        assert_eq!(ids("car").await, [2]);
+        assert_eq!(ids("a+cars").await, [2]);
+        for nothing in ["red+dog", "%25", "with+the", "ca_"] {
+            assert_eq!(ids(nothing).await, [0; 0], "{nothing}");
+        }
+        let many = f.get("/api/events?words=b+c+d+e+f+g+h+i+j").await;
+        assert_eq!(many.status, StatusCode::BAD_REQUEST);
     }
 
     /// Plays the analysis: a question about a dog looks like the second event.

@@ -43,6 +43,8 @@ listen = "127.0.0.1:8080"
 [[camera]]
 name = "gate"               # letters, digits, - and _; also the directory name
 title = "Front gate"
+# Cameras with the same group can be shown together.
+# group = "Outside"
 main = "rtsp://192.168.1.20/stream1"   # recorded as it is
 sub = "rtsp://192.168.1.20/stream2"    # live view and detection
 username = "viewer"
