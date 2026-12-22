@@ -17,7 +17,7 @@ nothing is asked, no pictures are kept for it, and nothing leaves the computer.
 **When.** After an event has ended, the newest first. The model gets the best picture, up to two others from the course
 of the event, and the whole scene. Pictures wait in `events.db`, so neither a restart nor a missing server loses
 them. If more than 20,000 wait, the oldest are dropped and counted. After each answer `analyze` pauses for as long as
-the answer took, so that the card stays free for the detection for half of the time.
+the answer took, 5 s at most, so that the card stays free for the detection for half of the time.
 
 **Failures.** A server that does not answer is asked again after 2 s, then ever more rarely up to once a minute. An
 event that makes it fail three times is given up. A crash or a hang of the model never stops the detection, not even
@@ -30,10 +30,12 @@ marked as doubtful and can be hidden. It is never deleted, because the model mak
 treated as foreign: control characters are removed, it is cut to 400 characters, and the web shows it only as text.
 Writing in front of a camera can influence the model. The worst result is a wrong text or a wrong doubt.
 
-**Vulkan.** The ready image of llama.cpp for CUDA needs driver 570 or newer; with driver 550 its kernels cannot be
+**Vulkan.** The ready image of llama.cpp for CUDA asks for CUDA 12.8; with driver 550 its kernels cannot be
 loaded. The one for Vulkan works with 550, is five times smaller and may work on cards of other makers (not tried).
 
-**Model.** @@MODEL@@
+**Model.** Qwen3.5-2B, 4 bits (Apache-2.0). Of three candidates it made the fewest mistakes in checking the detector,
+was the fastest and needs the least memory: 0.8 s for an event, 2.3 GB. Measurements:
+[report](../reports/2026-12-23-descriptions.md).
 
 ## Consequences
 

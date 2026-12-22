@@ -26,7 +26,9 @@ const INSTRUCTIONS: &str = include_str!("describe.txt");
 /// More pictures cost time and tell little new.
 const MOST_OBJECT: usize = 3;
 const IDLE: Duration = Duration::from_secs(1);
-const TIMEOUT: Duration = Duration::from_secs(60);
+/// The first answer after a start takes half a minute.
+const TIMEOUT: Duration = Duration::from_secs(120);
+const LONGEST_REST: Duration = Duration::from_secs(5);
 /// The first wait for a server that does not answer. Each further is twice as
 /// long, up to a minute.
 const PATIENCE: Duration = Duration::from_secs(2);
@@ -114,7 +116,23 @@ fn question(model: Option<&str>, object: Object, sights: &Sights) -> Value {
     question
 }
 
-fn understand(answer: &str) -> Result<Description> {
+/// Small models sometimes describe the object and deny it at the same time. The
+/// text is right then: it was made first, from what the model saw.
+fn names(text: &str, object: Object) -> bool {
+    let words: &[&str] = match object {
+        Object::Person => &["person", "man", "woman", "child", "people"],
+        Object::Car => &["car", "suv", "sedan", "van", "hatchback"],
+        _ => &[object.name()],
+    };
+    let mut start = text.split(|c: char| !c.is_alphanumeric()).take(5);
+    // "No dog can be seen" names it as well.
+    start
+        .next()
+        .is_some_and(|w| ["A", "An", "The", "Two"].contains(&w))
+        && start.any(|w| words.contains(&w.to_lowercase().as_str()))
+}
+
+fn understand(answer: &str, object: Object) -> Result<Description> {
     #[derive(Deserialize)]
     struct Said {
         description: String,
@@ -133,8 +151,8 @@ fn understand(answer: &str) -> Result<Description> {
     let text: String = words.join(" ").chars().take(LONGEST_TEXT).collect();
     ensure!(!text.is_empty(), "the description is empty");
     Ok(Description {
+        confirmed: said.confirmed || names(&text, object),
         text,
-        confirmed: said.confirmed,
     })
 }
 
@@ -217,8 +235,8 @@ impl Describer {
             };
             let question = question(self.settings.model.as_deref(), event.object, &sights);
             let started = Instant::now();
-            let answer =
-                ask(&question).and_then(|answer| understand(&answer).map_err(Trouble::Useless));
+            let answer = ask(&question)
+                .and_then(|answer| understand(&answer, event.object).map_err(Trouble::Useless));
             let took = started.elapsed();
             if self.stopping() {
                 break;
@@ -262,7 +280,7 @@ impl Describer {
             } else {
                 patience = PATIENCE;
                 // The model may use the same card as the detection.
-                self.sleep(took);
+                self.sleep(took.min(LONGEST_REST));
             }
         }
         Ok(())
@@ -323,7 +341,20 @@ mod tests {
     }
 
     #[test]
+    fn a_text_about_the_object_confirms_it() {
+        let confirmed = |text, object| understand(&said(text, false), object).unwrap().confirmed;
+        assert!(confirmed("A person is standing on stairs.", Object::Person));
+        assert!(confirmed("A tall young man walks.", Object::Person));
+        assert!(confirmed("A white SUV is parked.", Object::Car));
+        assert!(!confirmed("A bush next to a person.", Object::Person));
+        assert!(!confirmed("No person is visible.", Object::Person));
+        assert!(!confirmed("A person sits on a bench.", Object::Dog));
+        assert!(!confirmed("A carpet on the floor.", Object::Car));
+    }
+
+    #[test]
     fn answers_are_not_trusted() {
+        let understand = |answer: &str| understand(answer, Object::Dog);
         let good = understand(&said(" A black\n\tdog\u{7}  runs. ", true)).unwrap();
         assert_eq!(good.text, "A black dog runs.");
         assert!(good.confirmed);
@@ -369,7 +400,7 @@ mod tests {
                     // The newest comes first and is refused.
                     1 => Err(Trouble::Useless(anyhow!("no"))),
                     2 => Err(Trouble::Broke(anyhow!("crash"))),
-                    3 => Ok(said("A dog.", false)),
+                    3 => Ok(said("A bag.", false)),
                     _ => {
                         stop();
                         Err(Trouble::Away(anyhow!("away")))
@@ -385,7 +416,7 @@ mod tests {
         );
         let text = |id| events.get(id).unwrap().unwrap().description.map(|d| d.text);
         assert_eq!(text(3), None);
-        assert_eq!(text(2), Some("A dog.".into()));
+        assert_eq!(text(2), Some("A bag.".into()));
         assert_eq!(events.undescribed_count().unwrap(), 1, "the first waits");
     }
 
