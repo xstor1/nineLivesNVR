@@ -8,7 +8,7 @@ use ort::environment::Environment;
 use ort::ep::{self, ArenaExtendStrategy, cuda::ConvAlgorithmSearch};
 use ort::memory::{AllocationDevice, AllocatorType, MemoryInfo, MemoryType};
 use ort::session::Session;
-use ort::value::{Shape, TensorRefMut};
+use ort::value::{Shape, Tensor as Value, TensorRefMut};
 
 use crate::cuda::Cuda;
 use crate::kernels::Tensor;
@@ -120,5 +120,43 @@ impl Model {
             candidates: candidates as usize,
             classes: classes as usize,
         })
+    }
+}
+
+/// A model that runs on the processor and gives one row of numbers for each
+/// thing it is asked about. For work that is rare and does not hurry.
+pub struct PlainModel {
+    session: Session,
+    facts: String,
+}
+
+impl PlainModel {
+    pub fn load(runtime: &Runtime, file: &Path, threads: usize) -> Result<Self> {
+        let recover = |e: ort::Error<ort::session::builder::SessionBuilder>| anyhow!("{e}");
+        let session = Session::builder(&runtime.0)?
+            .with_intra_threads(threads)
+            .map_err(recover)?
+            .with_intra_op_spinning(false)
+            .map_err(recover)?
+            .commit_from_file(file)
+            .with_context(|| format!("cannot use the model {}", file.display()))?;
+        let facts = session
+            .metadata()?
+            .custom("nvr")
+            .context("the model was not exported for nvr, see models/")?;
+        Ok(Self { session, facts })
+    }
+
+    /// Description written by the export, in JSON.
+    pub fn facts(&self) -> &str {
+        &self.facts
+    }
+
+    /// Takes the only input of the model and returns its only output.
+    pub fn run(&mut self, shape: &[i64], numbers: Vec<f32>) -> Result<Vec<f32>> {
+        let input = Value::from_array((Shape::new(shape.iter().copied()), numbers))?;
+        let outputs = self.session.run(ort::inputs![input])?;
+        let (_, numbers) = outputs[0].try_extract_tensor::<f32>()?;
+        Ok(numbers.to_vec())
     }
 }
