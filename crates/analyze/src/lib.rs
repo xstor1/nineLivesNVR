@@ -31,7 +31,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use config::{CameraDetect, Config};
 use gpu::{Cuda, Kernels, Runtime};
 use tokio::signal::unix::{SignalKind, signal};
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 pub use crate::detect::{CardDetector, Detection, Detector};
 
@@ -42,8 +42,9 @@ use crate::store::{Message, Store};
 use crate::thumbnail::Raw;
 use crate::track::{Tracker, Update};
 
-/// Pictures the model looks at together. More need more memory on the card.
-const BATCH: usize = 8;
+/// Pictures the model looks at together. On an RTX 2060 Super more are not faster
+/// and need more memory.
+const BATCH: usize = 4;
 /// How long the first picture waits for others.
 const LINGER: Duration = Duration::from_millis(15);
 /// Results of pictures waiting to be stored. If the database is slower, the
@@ -263,6 +264,12 @@ impl<D: Detector> Mind<D> {
             }
         };
         self.failures = 0;
+        debug!(
+            pictures = looks.len(),
+            ms = started.elapsed().as_millis() as u64,
+            waited_ms = (started - looks[0].1.received).as_millis() as u64,
+            "looked"
+        );
         {
             let mut status = lock(&self.state.analyzer);
             status.inferences += looks.len() as u64;

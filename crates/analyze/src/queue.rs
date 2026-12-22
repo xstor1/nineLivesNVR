@@ -22,6 +22,8 @@ struct Frames<P> {
     items: VecDeque<(Item<P>, usize)>,
     bytes: usize,
     needs_key: bool,
+    /// Frames were thrown away and those up to the next keyframe are lost too.
+    overflown: bool,
     closed: bool,
 }
 
@@ -40,6 +42,7 @@ impl<P> FrameQueue<P> {
             items: VecDeque::new(),
             bytes: 0,
             needs_key: true,
+            overflown: false,
             closed: false,
         };
         Self {
@@ -50,7 +53,8 @@ impl<P> FrameQueue<P> {
         }
     }
 
-    /// Returns how many frames were thrown away.
+    /// Returns how many frames were thrown away because the queue was full. A new
+    /// connection usually starts between keyframes, which is not a loss.
     pub fn push(&self, frame: P, bytes: usize, key: bool) -> u64 {
         let mut state = lock(&self.state);
         let mut dropped = 0;
@@ -60,9 +64,10 @@ impl<P> FrameQueue<P> {
             Self::cut(&mut state);
         }
         if state.needs_key && !key {
-            return dropped + 1;
+            return dropped + u64::from(state.overflown);
         }
         state.needs_key = false;
+        state.overflown = false;
         state.items.push_back((Item::Frame(frame), bytes));
         state.bytes += bytes;
         self.changed.notify_one();
@@ -73,6 +78,7 @@ impl<P> FrameQueue<P> {
         state.items.clear();
         state.bytes = 0;
         state.needs_key = true;
+        state.overflown = true;
         state.items.push_back((Item::Gap, 0));
     }
 
@@ -224,7 +230,7 @@ mod tests {
     #[test]
     fn a_full_queue_continues_with_a_keyframe() {
         let queue = FrameQueue::new(3, 100);
-        assert_eq!(queue.push(0, 1, false), 1, "nothing can be decoded yet");
+        assert_eq!(queue.push(0, 1, false), 0, "a camera starts anywhere");
         assert_eq!(queue.push(1, 1, true), 0);
         assert_eq!(queue.push(2, 1, false) + queue.push(3, 1, false), 0);
         assert_eq!(queue.push(4, 1, false), 4);
@@ -246,7 +252,7 @@ mod tests {
         let queue = FrameQueue::new(10, 100);
         queue.push(1, 1, true);
         queue.interrupt();
-        assert_eq!(queue.push(2, 1, false), 1);
+        assert_eq!(queue.push(2, 1, false), 0);
         queue.push(3, 1, true);
         let items: Vec<_> = (0..3).filter_map(|_| queue.pop()).collect();
         assert_eq!(items, [Item::Frame(1), Item::Gap, Item::Frame(3)]);

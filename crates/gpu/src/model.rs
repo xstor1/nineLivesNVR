@@ -79,48 +79,39 @@ impl Model {
         &self.facts
     }
 
-    /// Runs the model on the first `count` pictures of the tensor.
-    pub fn run(&mut self, tensor: &mut Tensor, count: usize) -> Result<Outputs> {
-        ensure!(
-            count > 0 && count <= tensor.batch,
-            "wrong number of pictures"
-        );
+    /// Runs the model on all pictures of the tensor.
+    ///
+    /// Always use a model with the same number of pictures. ONNX Runtime plans
+    /// the work again whenever it changes, which took 250 ms instead of 10 ms
+    /// with version 1.26 on an RTX 2060 Super.
+    pub fn run(&mut self, tensor: &mut Tensor) -> Result<Outputs> {
         // The tensor is filled by programs that may still be running.
         self.cuda.finish()?;
-        let (card, computer) = (
-            MemoryInfo::new(
-                AllocationDevice::CUDA,
-                0,
-                AllocatorType::Device,
-                MemoryType::Default,
-            )?,
-            MemoryInfo::new(
-                AllocationDevice::CPU,
-                0,
-                AllocatorType::Device,
-                MemoryType::CPUOutput,
-            )?,
-        );
-        let size = tensor.size as i64;
+        let card = MemoryInfo::new(
+            AllocationDevice::CUDA,
+            0,
+            AllocatorType::Device,
+            MemoryType::Default,
+        )?;
+        let (count, size) = (tensor.batch as i64, tensor.size as i64);
         let address = tensor.buffer.address as usize as *mut _;
-        // SAFETY: the address belongs to this card and to a buffer with at
-        // least `count` pictures of this shape. The tensor is borrowed for the
-        // whole function and the value and the binding end with it.
+        // SAFETY: the address belongs to this card and to a buffer of
+        // exactly this shape. The tensor is borrowed for the
+        // whole function and the value ends with it.
         let input = unsafe {
-            TensorRefMut::<f32>::from_raw(card, address, Shape::new([count as i64, 3, size, size]))?
+            TensorRefMut::<f32>::from_raw(card, address, Shape::new([count, 3, size, size]))?
         };
-        let mut binding = self.session.create_binding()?;
-        binding.bind_input("images", &*input)?;
-        binding.bind_output_to_device("scores", &computer)?;
-        binding.bind_output_to_device("boxes", &computer)?;
-        let outputs = self.session.run_binding(&binding)?;
+        // Uses the pictures where they are and returns the results in the memory
+        // of the computer. `IoBinding` of ort 2.0.0-rc.15 would copy them first
+        // and blocks itself while doing so.
+        let outputs = self.session.run(ort::inputs!["images" => input])?;
         let (shape, scores) = outputs["scores"].try_extract_tensor::<f32>()?;
         let (box_shape, boxes) = outputs["boxes"].try_extract_tensor::<f32>()?;
         let &[n, candidates, classes] = &**shape else {
             anyhow::bail!("the model gives scores of shape {shape:?}");
         };
         ensure!(
-            n == count as i64 && **box_shape == [n, candidates, 4],
+            n == count && **box_shape == [n, candidates, 4],
             "the model gives boxes of shape {box_shape:?}"
         );
         Ok(Outputs {

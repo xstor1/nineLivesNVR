@@ -275,17 +275,16 @@ fn speed_of_a_model() {
     };
     let (cuda, _, _) = card();
     let runtime = gpu::Runtime::load(&library).unwrap();
-    let mut model = gpu::Model::load(&runtime, &cuda, &file).unwrap();
-    eprintln!("{}", model.facts());
-    let mut tensor = Tensor::new(&cuda, 8, 640).unwrap();
     for count in [1, 2, 4, 8] {
+        let mut model = gpu::Model::load(&runtime, &cuda, &file).unwrap();
+        let mut tensor = Tensor::new(&cuda, count, 640).unwrap();
         for _ in 0..5 {
-            model.run(&mut tensor, count).unwrap();
+            model.run(&mut tensor).unwrap();
         }
         let started = std::time::Instant::now();
         let runs = 200 / count;
         for _ in 0..runs {
-            model.run(&mut tensor, count).unwrap();
+            model.run(&mut tensor).unwrap();
         }
         let ms = started.elapsed().as_secs_f64() * 1000.0 / runs as f64;
         eprintln!(

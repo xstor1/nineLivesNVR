@@ -41,12 +41,22 @@ struct Facts {
     deviation: [f32; 3],
 }
 
+struct Runner {
+    model: Model,
+    tensor: Tensor,
+}
+
+/// Up to this many pictures are faster one by one than in a batch with gaps.
+const ONE_BY_ONE: usize = 2;
+
 /// Runs a model on the graphics card.
 pub struct CardDetector {
     pub name: String,
-    model: Model,
     kernels: Arc<Kernels>,
-    tensor: Tensor,
+    /// For one picture and for a whole batch. Each always runs with the same
+    /// number of pictures, see [`Model::run`].
+    single: Runner,
+    several: Runner,
     classes: Vec<Option<Object>>,
     normalisation: Normalisation,
 }
@@ -68,9 +78,15 @@ impl CardDetector {
         );
         let mut detector = Self {
             name: facts.model,
-            model,
             kernels: kernels.clone(),
-            tensor: Tensor::new(cuda, batch, facts.size)?,
+            single: Runner {
+                model,
+                tensor: Tensor::new(cuda, 1, facts.size)?,
+            },
+            several: Runner {
+                model: Model::load(runtime, cuda, file)?,
+                tensor: Tensor::new(cuda, batch, facts.size)?,
+            },
             classes: facts.classes.iter().map(|c| Object::from_name(c)).collect(),
             normalisation: Normalisation {
                 mean: facts.mean,
@@ -78,9 +94,9 @@ impl CardDetector {
             },
         };
         // The first runs are slow and take most of the memory. Both should
-        // happen before cameras wait, and with every number of pictures.
-        for count in 1..=batch {
-            detector.model.run(&mut detector.tensor, count)?;
+        // happen before cameras wait.
+        for runner in [&mut detector.single, &mut detector.several] {
+            runner.model.run(&mut runner.tensor)?;
         }
         Ok(detector)
     }
@@ -88,22 +104,30 @@ impl CardDetector {
 
 impl Detector for CardDetector {
     fn batch(&self) -> usize {
-        self.tensor.batch
+        self.several.tensor.batch
     }
 
     fn detect(&mut self, images: &[&Image]) -> Result<Vec<Vec<Detection>>> {
-        for (place, image) in images.iter().enumerate() {
-            self.kernels
-                .to_tensor(image, &mut self.tensor, place, self.normalisation)?;
+        let runner = if images.len() <= ONE_BY_ONE {
+            &mut self.single
+        } else {
+            &mut self.several
+        };
+        let mut found = Vec::with_capacity(images.len());
+        for part in images.chunks(runner.tensor.batch) {
+            for (place, image) in part.iter().enumerate() {
+                self.kernels
+                    .to_tensor(image, &mut runner.tensor, place, self.normalisation)?;
+            }
+            let out = runner.model.run(&mut runner.tensor)?;
+            ensure!(
+                out.classes == self.classes.len(),
+                "the model does not match its description"
+            );
+            // Places that were not filled show an older picture.
+            found.extend((0..part.len()).map(|n| detections(&out, n, &self.classes)));
         }
-        let out = self.model.run(&mut self.tensor, images.len())?;
-        ensure!(
-            out.classes == self.classes.len(),
-            "the model does not match its description"
-        );
-        Ok((0..images.len())
-            .map(|n| detections(&out, n, &self.classes))
-            .collect())
+        Ok(found)
     }
 }
 

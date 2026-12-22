@@ -21,6 +21,11 @@ const REACH: f32 = 0.5;
 const SAME: f32 = 0.15;
 /// Uncertain detections have to fit better.
 const SAME_UNCERTAIN: f32 = 0.5;
+/// The model may take a person for a dog for a moment. To continue an object as
+/// something of another kind, the boxes themselves have to agree this much.
+const SAME_OTHER_KIND: f32 = 0.5;
+/// Share of the votes one class needs before an event may begin.
+const AGREED: f32 = 0.6;
 /// Pictures with the object before an event may begin.
 const CONFIRMED: u32 = 3;
 /// A moving object that is not seen for this long is gone.
@@ -62,7 +67,7 @@ pub struct Update {
     pub started: u32,
 }
 
-/// Similar classes are often confused, but a dog never turns into a car.
+/// Classes that are often confused for more than a moment.
 fn kind(object: Object) -> u8 {
     match object {
         Object::Person => 0,
@@ -252,10 +257,16 @@ impl Track {
             .objects
             .get(&object)
             .is_some_and(|score| self.best.score >= *score);
+        let all: f32 = self.votes.iter().sum();
+        let votes = Object::ALL.into_iter().zip(self.votes);
+        let agreed = votes
+            .filter(|(o, _)| *o == object)
+            .any(|(_, v)| v >= AGREED * all);
         let stayed = kind(object) != 1
             && !self.had_event
             && self.last.mono_ms - self.first.mono_ms >= NOTICED_MS;
         certain
+            && agreed
             && self.seen >= CONFIRMED
             && (self.has_moved || stayed)
             && !(settings.only_zones && self.zones.is_empty())
@@ -349,15 +360,22 @@ impl Tracker {
             .iter()
             .map(|t| {
                 let track = &self.tracks[*t];
-                let expected = enlarged(&track.motion.at(at.mono_ms));
+                let expected = track.motion.at(at.mono_ms);
+                let reach = enlarged(&expected);
                 let kind_of_track = kind(track.object());
                 detections
                     .iter()
                     .map(|d| {
                         if kind(d.object) == kind_of_track {
-                            overlap(&expected, &enlarged(&d.area))
+                            overlap(&reach, &enlarged(&d.area))
                         } else {
-                            0.0
+                            // Always worse than a similar one of the same kind.
+                            let same = overlap(&expected, &d.area);
+                            if same > SAME_OTHER_KIND {
+                                same / 2.0
+                            } else {
+                                0.0
+                            }
                         }
                     })
                     .collect()
@@ -708,6 +726,45 @@ mod tests {
         }
         b.quiet(4);
         assert!(b.events.is_empty());
+    }
+
+    #[test]
+    fn a_person_taken_for_a_dog_is_one_person() {
+        let mut b = Bench::new(settings());
+        for i in 0..20 {
+            let object = if i < 2 || i == 9 {
+                Object::Dog
+            } else {
+                Object::Person
+            };
+            b.step(&[see(object, 0.8, 0.1 + i as f32 * 0.02, 0.4)]);
+        }
+        b.quiet(4);
+        assert_eq!(b.events.len(), 1);
+        assert_eq!(b.events[&1].object, Object::Person);
+        assert_eq!(b.events[&1].start_ms, 1_000_200);
+    }
+
+    #[test]
+    fn a_dog_on_a_leash_is_not_its_owner() {
+        let mut b = Bench::new(settings());
+        for i in 0..20 {
+            let x = 0.1 + i as f32 * 0.02;
+            let area = Area {
+                x: x + 0.05,
+                y: 0.5,
+                w: 0.08,
+                h: 0.1,
+            };
+            let dog = Detection {
+                object: Object::Dog,
+                score: 0.8,
+                area,
+            };
+            b.step(&[see(Object::Person, 0.8, x, 0.4), dog]);
+        }
+        let objects: Vec<_> = b.events.values().map(|e| e.object).collect();
+        assert_eq!(objects, [Object::Person, Object::Dog]);
     }
 
     #[test]
