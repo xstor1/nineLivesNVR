@@ -20,7 +20,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use config::Config;
-use index::{CameraStatus, Index};
+use index::{CameraStatus, Index, Segment};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::Semaphore;
@@ -179,7 +179,28 @@ struct CameraInfo {
     name: String,
     title: String,
     #[serde(flatten)]
+    seen: Seen,
+}
+
+/// What the index knows about a camera.
+#[derive(Serialize, Default, Clone)]
+struct Seen {
+    #[serde(flatten)]
     status: CameraStatus,
+    /// Start of the oldest and end of the newest recording.
+    oldest_ms: Option<i64>,
+    newest_ms: Option<i64>,
+}
+
+fn seen(index: &Index, camera: &str) -> index::Result<Seen> {
+    Ok(Seen {
+        status: index.camera_status(camera)?.unwrap_or_default(),
+        oldest_ms: index
+            .oldest(Some(camera), None, 1)?
+            .first()
+            .map(|s| s.start_ms),
+        newest_ms: index.latest(camera, 1)?.first().map(Segment::end_ms),
+    })
 }
 
 async fn cameras(State(app): State<Shared>) -> Result<impl IntoResponse, Failure> {
@@ -187,12 +208,12 @@ async fn cameras(State(app): State<Shared>) -> Result<impl IntoResponse, Failure
     let result = query(app.clone(), move |index| {
         let cameras: Vec<_> = names
             .iter()
-            .map(|n| Ok(index.camera_status(n)?.unwrap_or_default()))
+            .map(|n| seen(index, n))
             .collect::<index::Result<_>>()?;
         Ok((index.recorder_status()?.unwrap_or_default(), cameras))
     });
     // Without an index the recorder has never run. The page works nevertheless.
-    let (recorder, status) = result.await.unwrap_or_default();
+    let (recorder, seen) = result.await.unwrap_or_default();
     let cameras: Vec<_> = app
         .config
         .cameras
@@ -201,7 +222,7 @@ async fn cameras(State(app): State<Shared>) -> Result<impl IntoResponse, Failure
         .map(|(i, c)| CameraInfo {
             name: c.name.clone(),
             title: c.title.clone(),
-            status: status.get(i).cloned().unwrap_or_default(),
+            seen: seen.get(i).cloned().unwrap_or_default(),
         })
         .collect();
     Ok(Json(json!({
@@ -209,6 +230,7 @@ async fn cameras(State(app): State<Shared>) -> Result<impl IntoResponse, Failure
         "recorder": {
             "running": now_ms() - recorder.heartbeat_ms < HEARTBEAT_MS,
             "started_ms": recorder.started_ms,
+            "seen_ms": recorder.heartbeat_ms,
             "free_bytes": recorder.free_bytes,
             "error": recorder.error,
         },
@@ -282,14 +304,20 @@ async fn segment(
     }
 }
 
+#[derive(Deserialize)]
+struct Picture {
+    #[serde(default)]
+    full: bool,
+}
+
 async fn live_view(
     State(app): State<Shared>,
     Path(camera): Path<String>,
+    Query(picture): Query<Picture>,
     upgrade: WebSocketUpgrade,
 ) -> Result<Response, Failure> {
-    if !app.config.cameras.iter().any(|c| c.name == camera) {
-        return Err(NOT_FOUND);
-    }
+    let camera = app.config.cameras.iter().find(|c| c.name == camera);
+    let source = live::source(camera.ok_or(NOT_FOUND)?, picture.full);
     let Ok(place) = app.live.clone().try_acquire_owned() else {
         return Err(Failure(StatusCode::SERVICE_UNAVAILABLE, "too many viewers"));
     };
@@ -297,7 +325,7 @@ async fn live_view(
     Ok(upgrade
         .max_message_size(16 << 10)
         .on_upgrade(async move |socket| {
-            live::relay(socket, go2rtc, camera).await;
+            live::relay(socket, go2rtc, source).await;
             drop(place);
         }))
 }
@@ -350,7 +378,6 @@ pub async fn run(config: Config, web: PathBuf) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use index::Segment;
 
     const T0: i64 = 1_700_000_000_000;
 
@@ -503,6 +530,18 @@ mod tests {
         for secret in ["hunter2", "10.9.8.7", "user"] {
             assert!(!a.body.contains(secret), "{}", a.body);
         }
+    }
+
+    #[tokio::test]
+    async fn status_says_how_far_recordings_reach() {
+        let f = Fixture::new("");
+        let body = f.get("/api/cameras").await.body;
+        let value: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let camera = &value["cameras"][0];
+        assert_eq!(camera["oldest_ms"], T0);
+        assert_eq!(camera["newest_ms"], T0 + 10_000);
+        assert_eq!(camera["state"], "connecting");
+        assert_eq!(value["recorder"]["seen_ms"], 0);
     }
 
     #[tokio::test]

@@ -7,7 +7,7 @@
 use std::time::Duration;
 
 use axum::extract::ws::{Message, WebSocket};
-use config::Config;
+use config::{Camera, Config, Stream};
 use futures::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::time::timeout;
@@ -16,18 +16,31 @@ use url::Url;
 
 const PATIENCE: Duration = Duration::from_secs(15);
 
+/// Name of the full picture of a camera in go2rtc. Names of cameras have no dot.
+fn full(camera: &str) -> String {
+    format!("{camera}.main")
+}
+
+/// The stream to show: the small one, unless the full picture is wanted.
+pub fn source(camera: &Camera, want_full: bool) -> String {
+    if want_full && camera.sub.is_some() {
+        full(&camera.name)
+    } else {
+        camera.name.clone()
+    }
+}
+
 /// Configuration of go2rtc in JSON, which is also valid YAML. Contains camera
-/// passwords.
+/// passwords. A camera is asked for a stream only while somebody watches it.
 pub fn go2rtc_config(config: &Config) -> String {
-    let streams: serde_json::Map<String, Value> = config
-        .cameras
-        .iter()
-        .map(|c| {
-            let stream = c.sub.as_ref().unwrap_or(&c.main);
-            let url = stream.url_with_credentials();
-            (c.name.clone(), json!(url.reveal()))
-        })
-        .collect();
+    let address = |s: &Stream| json!(s.url_with_credentials().reveal());
+    let mut streams = serde_json::Map::new();
+    for c in &config.cameras {
+        streams.insert(c.name.clone(), address(c.sub.as_ref().unwrap_or(&c.main)));
+        if c.sub.is_some() {
+            streams.insert(full(&c.name), address(&c.main));
+        }
+    }
     let port = config.api.go2rtc.port().unwrap_or(80);
     let local = config
         .api
@@ -68,28 +81,28 @@ fn reply(text: &str) -> Option<String> {
         .then(|| json!({ "type": "mse", "value": mime }).to_string())
 }
 
-fn address(go2rtc: &Url, camera: &str) -> String {
+fn address(go2rtc: &Url, source: &str) -> String {
     let host = go2rtc.host_str().unwrap_or("127.0.0.1");
     let port = go2rtc.port().unwrap_or(80);
     // Names are checked when the configuration is loaded, nothing to escape.
-    format!("ws://{host}:{port}/api/ws?src={camera}")
+    format!("ws://{host}:{port}/api/ws?src={source}")
 }
 
-pub async fn relay(mut browser: WebSocket, go2rtc: Url, camera: String) {
-    if stream(&mut browser, &go2rtc, &camera).await.is_err() {
+pub async fn relay(mut browser: WebSocket, go2rtc: Url, source: String) {
+    if stream(&mut browser, &go2rtc, &source).await.is_err() {
         let text = json!({ "type": "error", "value": "unavailable" }).to_string();
         let _ = browser.send(Message::Text(text.into())).await;
     }
     let _ = browser.send(Message::Close(None)).await;
 }
 
-async fn stream(browser: &mut WebSocket, go2rtc: &Url, camera: &str) -> Result<(), ()> {
+async fn stream(browser: &mut WebSocket, go2rtc: &Url, source: &str) -> Result<(), ()> {
     let first = timeout(PATIENCE, browser.recv()).await.map_err(drop)?;
     let Some(Ok(Message::Text(text))) = first else {
         return Ok(());
     };
     let request = request(&text).ok_or(())?;
-    let connecting = tokio_tungstenite::connect_async(address(go2rtc, camera));
+    let connecting = tokio_tungstenite::connect_async(address(go2rtc, source));
     let (mut server, _) = timeout(PATIENCE, connecting)
         .await
         .map_err(drop)?
@@ -153,14 +166,27 @@ mod tests {
     }
 
     #[test]
-    fn go2rtc_gets_the_substream_and_only_harmless_modules() {
+    fn go2rtc_gets_the_streams_and_only_harmless_modules() {
         let text = "[storage]\nrecordings='/r'\ndata='/d'\n\
             [[camera]]\nname='a'\nmain='rtsp://h/main'\nsub='rtsp://h/sub'\nusername='u'\npassword='p#w'\n\
             [[camera]]\nname='b'\nmain='rtsp://h/main'";
         let config = Config::parse(text, |_| None).unwrap();
         let value: Value = serde_json::from_str(&go2rtc_config(&config)).unwrap();
         assert_eq!(value["streams"]["a"], "rtsp://u:p%23w@h/sub");
+        assert_eq!(value["streams"]["a.main"], "rtsp://u:p%23w@h/main");
         assert_eq!(value["streams"]["b"], "rtsp://h/main");
+        assert_eq!(value["streams"].as_object().unwrap().len(), 3);
+        let [a, b] = &config.cameras[..] else {
+            panic!("two cameras")
+        };
+        assert_eq!(
+            (source(a, false), source(a, true)),
+            ("a".into(), "a.main".into())
+        );
+        assert_eq!(
+            (source(b, false), source(b, true)),
+            ("b".into(), "b".into())
+        );
         assert_eq!(value["api"]["listen"], "127.0.0.1:1984");
         assert!(!value["app"]["modules"].to_string().contains("exec"));
     }
