@@ -126,6 +126,7 @@ impl Options {
         let container = Container::new(&c.name);
         let mut options = vec!["--network-alias".into(), c.name.clone()];
         options.extend(strings(&[
+            "--init",
             "--cap-add",
             "NET_ADMIN",
             "--memory",
@@ -157,7 +158,7 @@ impl Options {
         let container = Container::new("recorder");
         match self.scenario.sut {
             Sut::Reference => {
-                let mut options = strings(&["--memory", "4g", "-v"]);
+                let mut options = strings(&["--init", "--memory", "4g", "-v"]);
                 options.push(format!("{}:/recordings", dir.display()));
                 let moves_clock =
                     |f: &crate::config::Fault| matches!(f.kind, FaultKind::ClockStep { .. });

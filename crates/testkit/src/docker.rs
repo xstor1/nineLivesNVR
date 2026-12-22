@@ -64,19 +64,12 @@ impl Container {
     }
 
     /// Starts a container. `options` go before the image, `args` after it.
+    /// Our own images also need `--init`; Frigate brings its own and refuses it.
     pub fn start(&self, options: &[String], image: &str, args: &[String]) -> Result<()> {
         // Low CPU weight: whatever else runs on the machine goes first.
         let mut command = Command::new("docker");
         command
-            .args([
-                "run",
-                "-d",
-                "--init",
-                "--cpu-shares",
-                "128",
-                "--label",
-                LABEL,
-            ])
+            .args(["run", "-d", "--cpu-shares", "128", "--label", LABEL])
             .args(["--network", NETWORK, "--name", &self.0])
             .args(options)
             .arg(image)
