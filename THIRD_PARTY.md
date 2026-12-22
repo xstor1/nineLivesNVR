@@ -38,6 +38,7 @@ in `/usr/share/doc/nvr` of the image.
 | tokio, tokio-tungstenite, futures | MIT (or Apache-2.0) | networking |
 | axum, tower, tower-http | MIT | web server |
 | [ort](https://github.com/pykeio/ort) 2.0.0-rc.15 | MIT or Apache-2.0 | interface to ONNX Runtime |
+| [rustix](https://github.com/bytecodealliance/rustix) | Apache-2.0 or MIT | waiting for a question |
 | [zune-jpeg](https://github.com/etemesi254/zune-image) | MIT, Apache-2.0 or Zlib | reading thumbnails for searching |
 | libloading | ISC | loading the libraries of the graphics card |
 | [jpeg-encoder](https://github.com/vstroebel/jpeg-encoder) | (MIT or Apache-2.0) and IJG | thumbnails |

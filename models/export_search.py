@@ -14,6 +14,7 @@ import argparse
 import hashlib
 import json
 import pathlib
+import shutil
 import struct
 import urllib.request
 
@@ -71,6 +72,10 @@ class TextSide(torch.nn.Module):
         return torch.nn.functional.normalize(
             text.head(text.final_layer_norm(hidden)[:, -1]), dim=-1
         )
+
+
+# With 8 bits pictures differ too much and questions find 3 % less.
+SHIPPED = {"image": "fp32", "text": "fp32"}
 
 
 def digest(file):
@@ -138,11 +143,24 @@ def pieces(file, count):
     return b"".join(entries)
 
 
+def ship(out, name, folder):
+    folder.mkdir(parents=True, exist_ok=True)
+    for side, kind in SHIPPED.items():
+        graph = onnx.load(out / f"{name}-{side}-{kind}.onnx")
+        # Weights in a file of their own are not copied through memory, which saves up to 40 % of it.
+        onnx.save(
+            graph, folder / f"{side}.onnx", save_as_external_data=True, location=f"{side}.bin", size_threshold=1024
+        )
+    for file in ("tokens.bin", "pieces.bin"):
+        shutil.copy(out / f"{name}-{file}", folder / file)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("name", choices=MODELS)
     parser.add_argument("--cache", type=pathlib.Path, default=pathlib.Path("/cache"))
     parser.add_argument("--out", type=pathlib.Path, default=pathlib.Path("/out"))
+    parser.add_argument("--ship", type=pathlib.Path, help="folder for what `nvr` needs, made in addition")
     args = parser.parse_args()
 
     source = fetch(args.name, args.cache)
@@ -198,6 +216,8 @@ def main():
             alike = (got[:2] * expected).sum(axis=1).min()
             print(f"{file.name}: {file.stat().st_size >> 20} MB, {got.shape}, likeness {alike:.5f}")
             print(f"  sha256 {digest(file)}")
+    if args.ship:
+        ship(args.out, args.name, args.ship)
 
 
 main()

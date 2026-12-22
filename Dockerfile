@@ -30,10 +30,7 @@ RUN mkdir /out && python /export.py dfine-s
 
 FROM export AS search
 RUN --mount=type=cache,target=/cache \
-    mkdir /out && python /export_search.py siglip2-b32-256 && mkdir /search && cd /out \
- && mv siglip2-b32-256-image-fp32.onnx /search/image.onnx && mv siglip2-b32-256-text-fp32.onnx /search/text.onnx \
- && mv siglip2-b32-256-tokens.bin /search/tokens.bin && mv siglip2-b32-256-pieces.bin /search/pieces.bin \
- && rm -r /out
+    mkdir /out && python /export_search.py siglip2-b32-256 --ship /search && rm -r /out
 
 # ONNX Runtime with the libraries of NVIDIA, checked against known checksums.
 FROM python:3.13-slim-trixie AS runtime

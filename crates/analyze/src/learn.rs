@@ -17,6 +17,7 @@ use anyhow::{Context, Result};
 use config::Config;
 use events::Events;
 use gpu::Runtime;
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use search::{Eye, LONGEST_QUESTION, Reader};
 use serde_json::json;
 use tracing::{info, warn};
@@ -29,6 +30,9 @@ const AT_ONCE: u32 = 8;
 const IDLE: Duration = Duration::from_secs(1);
 /// The web server asks at once, anything slower is broken.
 const PATIENCE: Duration = Duration::from_secs(2);
+/// The model for questions takes 350 MB, but only half a second to load. It is
+/// forgotten when nobody has asked for this long.
+const FORGET_AFTER: Duration = Duration::from_secs(300);
 
 /// Images without the model for searching work as well.
 pub fn wanted(search: &config::Search) -> bool {
@@ -67,16 +71,26 @@ impl Searching {
         })?);
         let (state, stop) = (state.clone(), this.stop.clone());
         this.threads.push(crate::thread("answer".into(), move || {
-            let mut reader = match Reader::open(&runtime_texts, &texts) {
-                Ok(reader) => reader,
+            let open = || Reader::open(&runtime_texts, &texts);
+            // Tried at once, so that a problem is known before somebody asks.
+            let mut reader = match open() {
+                Ok(reader) => Some(reader),
                 Err(e) => {
                     trouble(&state, &e);
                     return Ok(());
                 }
             };
             lock(&state.analyzer).search.ready = true;
-            answer(&listener, &stop, |question| {
+            answer(&listener, &stop, FORGET_AFTER, |question| {
+                let Some(question) = question else {
+                    reader = None;
+                    return Ok(Vec::new());
+                };
                 lock(&state.analyzer).search.questions += 1;
+                let reader = match &mut reader {
+                    Some(reader) => reader,
+                    none => none.insert(open()?),
+                };
                 reader.read(question)
             });
             Ok(())
@@ -194,27 +208,45 @@ fn listen(path: &Path) -> Result<UnixListener> {
     Ok(listener)
 }
 
+/// Whether somebody connects in time. Errors are left to accepting.
+fn asked(listener: &UnixListener, within: Duration) -> bool {
+    let Ok(within) = Timespec::try_from(within) else {
+        return true;
+    };
+    let mut waiting = [PollFd::new(listener, PollFlags::IN)];
+    !matches!(poll(&mut waiting, Some(&within)), Ok(0))
+}
+
 /// One question at a time: text up to the end of the stream, then JSON back.
+/// `read` gets nothing when nobody has asked for the time `quiet`.
 fn answer(
     listener: &UnixListener,
     stop: &AtomicBool,
-    mut read: impl FnMut(&str) -> Result<Vec<f32>>,
+    quiet: Duration,
+    mut read: impl FnMut(Option<&str>) -> Result<Vec<f32>>,
 ) {
-    let mut one = |stream: &mut UnixStream| -> Result<()> {
-        stream.set_read_timeout(Some(PATIENCE))?;
-        stream.set_write_timeout(Some(PATIENCE))?;
-        let mut question = String::new();
-        // A letter has four bytes at most.
-        let most = 4 * LONGEST_QUESTION as u64;
-        (&mut *stream).take(most).read_to_string(&mut question)?;
-        let answer = match read(&question) {
-            Ok(vector) => json!({ "vector": vector }),
-            Err(e) => json!({ "error": format!("{e:#}") }),
+    let one =
+        |stream: &mut UnixStream, read: &mut dyn FnMut(Option<&str>) -> Result<_>| -> Result<()> {
+            stream.set_read_timeout(Some(PATIENCE))?;
+            stream.set_write_timeout(Some(PATIENCE))?;
+            let mut question = String::new();
+            // A letter has four bytes at most.
+            let most = 4 * LONGEST_QUESTION as u64;
+            (&mut *stream).take(most).read_to_string(&mut question)?;
+            let answer: Result<Vec<f32>> = read(Some(&question));
+            let answer = match answer {
+                Ok(vector) => json!({ "vector": vector }),
+                Err(e) => json!({ "error": format!("{e:#}") }),
+            };
+            stream.write_all(answer.to_string().as_bytes())?;
+            Ok(())
         };
-        stream.write_all(answer.to_string().as_bytes())?;
-        Ok(())
-    };
     loop {
+        if !asked(listener, quiet)
+            && let Err(e) = read(None)
+        {
+            warn!("{e:#}");
+        }
         let stream = listener.accept();
         if stop.load(Ordering::Relaxed) {
             return;
@@ -222,7 +254,7 @@ fn answer(
         // The question itself is private and stays out of the log.
         match stream {
             Ok((mut stream, _)) => {
-                if let Err(e) = one(&mut stream) {
+                if let Err(e) = one(&mut stream, &mut read) {
                     warn!("cannot answer a question: {e}");
                 }
             }
@@ -330,7 +362,15 @@ mod tests {
         };
         let stop = searching.stop.clone();
         let thread = std::thread::spawn(move || {
-            answer(&listener, &stop, |question| {
+            let mut rests = 0;
+            answer(&listener, &stop, Duration::from_millis(50), |question| {
+                let Some(question) = question else {
+                    rests += 1;
+                    return Ok(vec![]);
+                };
+                if question == "rests" {
+                    return Ok(vec![rests as f32]);
+                }
                 anyhow::ensure!(!question.is_empty(), "empty");
                 Ok(vec![question.chars().count() as f32])
             });
@@ -347,6 +387,11 @@ mod tests {
         assert_eq!(ask(b""), r#"{"error":"empty"}"#);
         assert_eq!(ask(&[0xff, 0xfe]), "", "not a text");
         assert_eq!(ask(b"cat"), r#"{"vector":[3.0]}"#);
+        let rests = || -> serde_json::Value { serde_json::from_str(&ask(b"rests")).unwrap() };
+        let before = rests()["vector"][0].as_f64().unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        let after = rests()["vector"][0].as_f64().unwrap();
+        assert_eq!(after, before + 1.0, "it rests once, not again and again");
         searching.stop();
         thread.join().unwrap();
         assert!(!socket.exists());

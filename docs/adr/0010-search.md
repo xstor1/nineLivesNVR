@@ -23,7 +23,8 @@ Measurements: [report](../reports/2026-12-22-search.md).
 most 64 rows of it. The table is therefore a separate file of which only these rows are read. This saves memory and
 needs no special support from ONNX Runtime. Questions are changed to small letters, because the model was trained so; it matters.
 
-**Where it runs.** On the processor, one thread, at most half of its time, inside `analyze`. A picture takes 0.13 s. The graphics card
+**Where it runs.** On the processor, one thread, at most half of its time, inside `analyze`. A picture takes 0.13 s. The model for
+pictures takes 380 MB of memory. The one for questions takes 350 MB more, but only for five minutes after a search. The graphics card
 stays free for detection and for a language model later. Pictures wait in the database, so a restart loses
 none; the newest are first. If more than 20,000 wait, the oldest are dropped and counted.
 
