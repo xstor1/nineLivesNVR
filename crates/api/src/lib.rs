@@ -50,7 +50,7 @@ struct App {
     config: Config,
     logins: Logins,
     /// One password at a time: checking is expensive and guessing must be slow.
-    login_queue: Semaphore,
+    login_queue: Arc<Semaphore>,
     live: Arc<Semaphore>,
     index: Arc<Database<Index>>,
     events: Arc<Database<Events>>,
@@ -118,24 +118,35 @@ struct Credentials {
     password: config::Secret,
 }
 
+/// Checks one password at a time, because that is made expensive on purpose. A
+/// wrong one costs a second more. `None` if too many are waiting.
+async fn check_password(app: &Shared, name: String, password: config::Secret) -> Option<bool> {
+    let turn = app.login_queue.clone().acquire_owned();
+    let turn = tokio::time::timeout(Duration::from_secs(10), turn).await;
+    let turn = turn.ok()?.ok()?;
+    let app = app.clone();
+    // The turn belongs to the work: who hangs up early does not get another one.
+    let check = move || {
+        let _turn = turn;
+        let right = app.logins.check(&name, password.reveal());
+        if !right {
+            warn!("refused a login");
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        right
+    };
+    Some(tokio::task::spawn_blocking(check).await.unwrap_or(false))
+}
+
 async fn log_in(
     State(app): State<Shared>,
     Json(given): Json<Credentials>,
 ) -> Result<Response, Failure> {
-    let busy = Failure(StatusCode::TOO_MANY_REQUESTS, "too many attempts");
-    let turn = tokio::time::timeout(Duration::from_secs(10), app.login_queue.acquire()).await;
-    let Ok(Ok(_turn)) = turn else {
-        return Err(busy);
-    };
     let name = given.name.clone();
-    let checked = {
-        let app = app.clone();
-        tokio::task::spawn_blocking(move || app.logins.check(&given.name, given.password.reveal()))
-    };
-    if !checked.await.unwrap_or(false) {
-        warn!("refused a login");
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        return Err(Failure(StatusCode::UNAUTHORIZED, "wrong name or password"));
+    match check_password(&app, given.name, given.password).await {
+        Some(true) => {}
+        Some(false) => return Err(Failure(StatusCode::UNAUTHORIZED, "wrong name or password")),
+        None => return Err(Failure(StatusCode::TOO_MANY_REQUESTS, "too many attempts")),
     }
     let cookie = app
         .logins
@@ -344,7 +355,7 @@ async fn live_view(
 fn router(config: Config, web: &FilePath) -> Result<Router> {
     let app = Arc::new(App {
         logins: Logins::new(config.api.user.clone(), config.api.https)?,
-        login_queue: Semaphore::new(1),
+        login_queue: Arc::new(Semaphore::new(1)),
         live: Arc::new(Semaphore::new(MAX_LIVE)),
         index: Database::new(config.storage.recorder_db(), Index::open_read_only),
         events: Database::new(config.storage.events_db(), Events::open_read_only),
