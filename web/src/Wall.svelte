@@ -56,7 +56,7 @@
   >
     {#each overview.cameras as camera (camera.name)}
       <a href="#camera/{camera.name}">
-        <Picture {camera} contain />
+        <Picture {camera} count={overview.cameras.length} contain />
         <span class="name">{camera.title}</span>
         {#if trouble(camera, time.now) === "Not being saved"}<span class="name bad">Not being saved</span>{/if}
       </a>

@@ -277,6 +277,7 @@ impl Eye {
                         let now = Instant::now();
                         if verdict != Verdict::Quiet {
                             last_motion = Some(now);
+                            self.state.update(|s| s.motion_ms = receive::now_ms());
                         }
                         let within = |since: Option<Instant>, time| {
                             since.is_some_and(|s: Instant| now - s < time)

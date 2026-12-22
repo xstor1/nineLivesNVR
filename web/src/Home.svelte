@@ -34,7 +34,7 @@
 <div class={["grid", overview.cameras.length < 5 && "few", overview.cameras.length === 1 && "one"]}>
   {#each overview.cameras as camera (camera.name)}
     <a class="card" href="#camera/{camera.name}">
-      <span class="picture"><Picture {camera} /></span>
+      <span class="picture"><Picture {camera} count={overview.cameras.length} /></span>
       <span class="name" title={camera.title}>{camera.title}</span>
       {#if trouble(camera, now) === "Not being saved"}<span class="name red">Not being saved</span>{/if}
     </a>

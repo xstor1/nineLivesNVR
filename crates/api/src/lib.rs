@@ -10,6 +10,7 @@ mod login;
 mod metrics;
 mod playlist;
 mod question;
+mod still;
 
 use std::path::{Path as FilePath, PathBuf};
 use std::sync::Arc;
@@ -57,6 +58,8 @@ struct App {
     events: Arc<Database<Events>>,
     /// The same again: searching takes longer and nothing else should wait.
     search: Arc<Database<Events>>,
+    /// Many questions at once would take the threads that everything else needs.
+    questions: Arc<Semaphore>,
 }
 
 type Shared = Arc<App>;
@@ -113,6 +116,26 @@ async fn session(State(app): State<Shared>, headers: HeaderMap) -> impl IntoResp
         "login_required": app.logins.required(),
         "user": app.logins.user(&headers),
     }))
+}
+
+/// Lets people add the page to the home screen. Made here because of the name.
+async fn manifest() -> impl IntoResponse {
+    let manifest = json!({
+        "name": config::APP_NAME,
+        "short_name": config::APP_NAME,
+        "id": "/",
+        "start_url": "/",
+        "display": "standalone",
+        "background_color": "#111113",
+        "theme_color": "#111113",
+        "icons": [
+            { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+            { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
+            { "src": "/icon-180.png", "sizes": "180x180", "type": "image/png" },
+        ],
+    });
+    let kind = [(header::CONTENT_TYPE, "application/manifest+json")];
+    (kind, manifest.to_string())
 }
 
 #[derive(Deserialize)]
@@ -178,6 +201,7 @@ struct Detect {
     state: DetectState,
     error: Option<String>,
     zones: Vec<String>,
+    motion_ms: i64,
 }
 
 /// What the index knows about a camera.
@@ -247,6 +271,7 @@ async fn cameras(State(app): State<Shared>) -> Result<impl IntoResponse, Failure
                     state: status.state,
                     error: status.error,
                     zones: d.zones.iter().map(|z| z.name.clone()).collect(),
+                    motion_ms: status.motion_ms,
                 }
             }),
         })
@@ -365,6 +390,7 @@ fn router(config: Config, web: &FilePath) -> Result<Router> {
         index: Database::new(config.storage.recorder_db(), Index::open_read_only),
         events: Database::new(config.storage.events_db(), Events::open_read_only),
         search: Database::new(config.storage.events_db(), Events::open_read_only),
+        questions: Arc::new(Semaphore::new(2)),
         config,
     });
     let pages = ServeDir::new(web);
@@ -380,6 +406,7 @@ fn router(config: Config, web: &FilePath) -> Result<Router> {
         .route("/api/events", get(found::list))
         .route("/api/events/{id}", get(found::one))
         .route("/api/events/{id}/thumbnail.jpg", get(found::thumbnail))
+        .route("/manifest.webmanifest", get(manifest))
         .route("/metrics", get(metrics::metrics))
         .route("/api/{*rest}", get(async || NOT_FOUND))
         .fallback_service(pages)
@@ -614,6 +641,16 @@ mod tests {
         f.send("POST", "/api/logout", &cookie, "").await;
         let after = f.send("GET", "/api/cameras", &cookie, "").await;
         assert_eq!(after.status, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn the_page_can_be_added_to_a_home_screen_before_the_login() {
+        let f = Fixture::new(&with_user());
+        let answer = f.get("/manifest.webmanifest").await;
+        assert_eq!(answer.status, StatusCode::OK);
+        assert_eq!(answer.headers["content-type"], "application/manifest+json");
+        let value: serde_json::Value = serde_json::from_str(&answer.body).unwrap();
+        assert_eq!(value["name"], config::APP_NAME);
     }
 
     #[tokio::test]

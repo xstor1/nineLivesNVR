@@ -14,6 +14,8 @@ use tokio::time::timeout;
 use tokio_tungstenite::tungstenite;
 use url::Url;
 
+use crate::still::Still;
+
 const PATIENCE: Duration = Duration::from_secs(15);
 
 /// Name of the full picture of a camera in go2rtc. Names of cameras have no dot.
@@ -73,6 +75,12 @@ fn request(text: &str) -> Option<String> {
         .then(|| json!({ "type": "mse", "value": codecs }).to_string())
 }
 
+/// Whether the video should stand still, in the first message or in a later one.
+fn stillness(text: &str) -> Option<bool> {
+    let value: Value = serde_json::from_str(text).ok()?;
+    value.get("still")?.as_bool()
+}
+
 /// What may pass to the browser: the type of the video that follows.
 fn reply(text: &str) -> Option<String> {
     let value: Value = serde_json::from_str(text).ok()?;
@@ -91,9 +99,10 @@ fn address(go2rtc: &Url, source: &str) -> String {
 pub async fn relay(mut browser: WebSocket, go2rtc: Url, source: String) {
     if stream(&mut browser, &go2rtc, &source).await.is_err() {
         let text = json!({ "type": "error", "value": "unavailable" }).to_string();
-        let _ = browser.send(Message::Text(text.into())).await;
+        sent(&mut browser, Message::Text(text.into())).await;
     }
-    let _ = browser.send(Message::Close(None)).await;
+    // Not without a limit: a page that stopped reading would keep its place.
+    sent(&mut browser, Message::Close(None)).await;
 }
 
 async fn stream(browser: &mut WebSocket, go2rtc: &Url, source: &str) -> Result<(), ()> {
@@ -102,6 +111,7 @@ async fn stream(browser: &mut WebSocket, go2rtc: &Url, source: &str) -> Result<(
         return Ok(());
     };
     let request = request(&text).ok_or(())?;
+    let mut still = Still::new(stillness(&text) == Some(true));
     let connecting = tokio_tungstenite::connect_async(address(go2rtc, source));
     let (mut server, _) = timeout(PATIENCE, connecting)
         .await
@@ -115,25 +125,51 @@ async fn stream(browser: &mut WebSocket, go2rtc: &Url, source: &str) -> Result<(
         tokio::select! {
             message = timeout(PATIENCE, server.next()) => {
                 let message = match message.map_err(drop)?.ok_or(())?.map_err(drop)? {
-                    tungstenite::Message::Binary(data) => Message::Binary(data),
+                    tungstenite::Message::Binary(data) => {
+                        let before = still.is_rare();
+                        let pieces = still.next(data);
+                        if still.is_rare() && !before {
+                            let text = json!({ "type": "moving" }).to_string();
+                            if !sent(browser, Message::Text(text.into())).await {
+                                return Ok(());
+                            }
+                        }
+                        for piece in pieces {
+                            if !sent(browser, Message::Binary(piece)).await {
+                                return Ok(());
+                            }
+                        }
+                        continue;
+                    }
                     tungstenite::Message::Text(text) => {
                         Message::Text(reply(&text).ok_or(())?.into())
                     }
                     tungstenite::Message::Close(_) => return Err(()),
                     _ => continue,
                 };
-                // A browser that is too slow is cut off instead of piling up video.
-                match timeout(PATIENCE, browser.send(message)).await {
-                    Ok(Ok(())) => {}
-                    _ => return Ok(()),
+                if !sent(browser, message).await {
+                    return Ok(());
                 }
             }
             message = browser.recv() => match message {
                 Some(Ok(Message::Close(_)) | Err(_)) | None => return Ok(()),
+                Some(Ok(Message::Text(text))) => {
+                    let Some(wanted) = stillness(&text) else { continue };
+                    for piece in still.set(wanted) {
+                        if !sent(browser, Message::Binary(piece)).await {
+                            return Ok(());
+                        }
+                    }
+                }
                 Some(Ok(_)) => {}
             }
         }
     }
+}
+
+/// A browser that is too slow is cut off instead of piling up video.
+async fn sent(browser: &mut WebSocket, message: Message) -> bool {
+    matches!(timeout(PATIENCE, browser.send(message)).await, Ok(Ok(())))
 }
 
 #[cfg(test)]
@@ -163,6 +199,11 @@ mod tests {
         ] {
             assert_eq!(request(bad), None, "{bad}");
         }
+        let both = r#"{"type":"mse","value":"avc1.640029","still":true}"#;
+        assert!(!request(both).unwrap().contains("still"));
+        assert_eq!(stillness(both), Some(true));
+        assert_eq!(stillness(r#"{"still":false}"#), Some(false));
+        assert_eq!(stillness(r#"{"still":"yes"}"#), None);
     }
 
     #[test]

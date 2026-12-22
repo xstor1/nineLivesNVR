@@ -59,6 +59,8 @@
   let panel = $state(false);
   let ranges = $state.raw<Range[]>([]);
   let known = $state.raw<{ camera: string; range: Range }>();
+  /** The small picture is often squeezed. */
+  const shape = $derived(camera.height ? camera.width / camera.height : undefined);
   let events = $state.raw<Found[]>([]);
   let note = $state<{ text: string; to?: number; label?: string }>();
   let small = $state<LiveState>("loading");
@@ -333,10 +335,10 @@
       {:else}
         {#key name}
           {#if !fullShown}
-            <LiveVideo camera={name} contain bind:shown={smallShown} bind:status={small} />
+            <LiveVideo camera={name} contain ratio={shape} bind:shown={smallShown} bind:status={small} />
           {/if}
           {#if full !== "unsupported"}
-            <LiveVideo camera={name} full contain bind:shown={fullShown} bind:status={full} />
+            <LiveVideo camera={name} full contain ratio={shape} bind:shown={fullShown} bind:status={full} />
           {/if}
         {/key}
         {#if !smallShown && !fullShown}
@@ -426,7 +428,7 @@
     <h2 class="small mute">Live now</h2>
     {#each overview.cameras as c, i (c.name)}
       <a href="#camera/{c.name}{followed}" aria-current={c.name === name} onclick={(e) => choose(e, c.name)}>
-        <span class="thumb"><Picture camera={c} tiny /></span>
+        <span class="thumb"><Picture camera={c} count={overview.cameras.length} tiny /></span>
         <span class="name">{c.title}{#if trouble(c, now)}<span class="small red">{isOffline(c) ? "Offline" : "Not being saved"}</span>{/if}</span>
         <span class="small mute number" aria-hidden="true">{i + 1}</span>
       </a>

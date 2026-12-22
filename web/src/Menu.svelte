@@ -1,5 +1,7 @@
 <script lang="ts">
   import Icon from "./Icon.svelte";
+  import { choosePreviews, previews } from "./previews.svelte.ts";
+  import { PREVIEWS } from "./previews.ts";
   import { getTheme, setTheme, THEMES } from "./theme.ts";
 
   let { onlogout }: { onlogout?: () => void } = $props();
@@ -9,6 +11,7 @@
   let keys = $state<HTMLDialogElement>();
 
   const NAMES = { system: "Auto", light: "Light", dark: "Dark" };
+  const MOVING = { auto: "Auto", all: "All", still: "Still" };
   const KEYS = [
     ["Space", "Pause or play"],
     ["← →", "10 seconds back or forward"],
@@ -41,6 +44,7 @@
   </button>
   {#if open}
     <div class="card">
+      <p class="small mute">Colours</p>
       <div class="choice" role="group" aria-label="Colours">
         {#each THEMES as name (name)}
           <button
@@ -53,6 +57,18 @@
           >
         {/each}
       </div>
+      <p class="small mute">Moving pictures</p>
+      <div class="choice" role="group" aria-label="Moving pictures">
+        {#each PREVIEWS as name (name)}
+          <button type="button" aria-pressed={previews.choice === name} onclick={() => choosePreviews(name)}
+            >{MOVING[name]}</button
+          >
+        {/each}
+      </div>
+      <p class="small mute hint">
+        Auto saves power: with more than 9 cameras, only those with motion or under the pointer move. The others are
+        renewed every few seconds.
+      </p>
       <button
         class="item"
         type="button"
@@ -91,6 +107,13 @@
     width: 240px;
     padding: 6px;
     box-shadow: var(--shadow);
+  }
+  p {
+    margin: 8px 12px 4px;
+  }
+  p.hint {
+    margin-bottom: 8px;
+    line-height: 18px;
   }
   .item {
     min-height: 44px;

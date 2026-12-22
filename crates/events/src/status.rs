@@ -47,6 +47,8 @@ pub struct DetectStatus {
     /// Changes of light that were not taken for motion.
     pub light_changes: u64,
     pub events: u64,
+    /// Wall clock time of the last motion, 0 for never.
+    pub motion_ms: i64,
 }
 
 /// Counts of measured times in the form Prometheus expects.

@@ -1,5 +1,7 @@
 //! Events: what the analysis has found.
 
+use std::time::Duration;
+
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::{StatusCode, header};
@@ -16,6 +18,9 @@ const PAGE: u32 = 60;
 const MAX_PAGE: u32 = 500;
 /// More names than any sensible selection has.
 const MAX_NAMES: usize = 200;
+
+/// So long a question waits for others.
+const TURN: Duration = Duration::from_secs(10);
 
 const BAD: Failure = Failure(StatusCode::BAD_REQUEST, "bad filter");
 
@@ -108,8 +113,15 @@ async fn search(app: &Shared, filter: Filter, text: &str) -> Result<Json<Value>,
     if filter.before.is_some() || text.chars().count() > question::LONGEST {
         return Err(BAD);
     }
+    let turn = tokio::time::timeout(TURN, app.questions.clone().acquire_owned());
+    let turn = turn.await.ok().and_then(Result::ok);
+    let turn = turn.ok_or(Failure(StatusCode::TOO_MANY_REQUESTS, "too many questions"))?;
     let vector = ask(&app.config.storage.questions_socket(), text).await?;
-    let run = move |db: &Events| db.find(&filter, &vector);
+    // The turn belongs to the work: who hangs up early does not get another one.
+    let run = move |db: &Events| {
+        let _turn = &turn;
+        db.find(&filter, &vector)
+    };
     let found = app.search.query(run).await?;
     let events: Vec<_> = found
         .into_iter()
