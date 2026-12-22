@@ -310,7 +310,7 @@
     top: 12px;
     z-index: 3;
     justify-self: center;
-    margin-bottom: -56px;
+    margin-bottom: -64px;
     box-shadow: var(--shadow);
   }
   .more {
