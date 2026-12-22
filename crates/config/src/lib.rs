@@ -3,6 +3,8 @@
 //! Loading reports every problem at once, in words a camera owner understands,
 //! and never repeats passwords.
 
+mod detect;
+
 use std::collections::BTreeSet;
 use std::fmt;
 use std::net::SocketAddr;
@@ -10,6 +12,8 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 use url::Url;
+
+pub use detect::{CameraDetect, Detect, Object, Polygon, Zone};
 
 /// The only place that defines the name of the product.
 pub const APP_NAME: &str = "nvr";
@@ -46,6 +50,7 @@ pub enum Transport {
 pub struct Config {
     pub storage: Storage,
     pub api: Api,
+    pub detect: Detect,
     pub cameras: Vec<Camera>,
 }
 
@@ -69,6 +74,9 @@ fn default_min_free_gb() -> f64 {
 impl Storage {
     pub fn recorder_db(&self) -> PathBuf {
         self.data.join("recorder.db")
+    }
+    pub fn events_db(&self) -> PathBuf {
+        self.data.join("events.db")
     }
 }
 
@@ -157,6 +165,8 @@ pub struct Camera {
     pub main: Stream,
     pub sub: Option<Stream>,
     pub keep_days: Option<f64>,
+    /// Always `None` without a substream: only that one is analysed.
+    pub detect: Option<CameraDetect>,
 }
 
 #[derive(Deserialize)]
@@ -165,6 +175,8 @@ struct RawConfig {
     storage: Storage,
     #[serde(default)]
     api: Api,
+    #[serde(default)]
+    detect: Detect,
     #[serde(default)]
     camera: Vec<RawCamera>,
 }
@@ -182,6 +194,8 @@ struct RawCamera {
     #[serde(default)]
     transport: Transport,
     keep_days: Option<f64>,
+    #[serde(default)]
+    detect: detect::RawCameraDetect,
     #[serde(default = "default_true")]
     enabled: bool,
 }
@@ -234,6 +248,7 @@ impl Config {
         let mut problems = Vec::new();
         check_storage(&raw.storage, &mut problems);
         check_api(&raw.api, &mut problems);
+        raw.detect.check(&mut problems);
 
         let mut names = BTreeSet::new();
         let mut cameras = Vec::new();
@@ -253,7 +268,7 @@ impl Config {
                 problems.push(format!("{who}: the name is used twice"));
             }
             let enabled = c.enabled;
-            if let Some(camera) = camera(c, &who, &env, &mut problems)
+            if let Some(camera) = camera(c, &raw.detect, &who, &env, &mut problems)
                 && enabled
             {
                 cameras.push(camera);
@@ -263,6 +278,7 @@ impl Config {
             Ok(Self {
                 storage: raw.storage,
                 api: raw.api,
+                detect: raw.detect,
                 cameras,
             })
         } else {
@@ -328,6 +344,7 @@ fn check_api(api: &Api, problems: &mut Vec<String>) {
 
 fn camera(
     c: RawCamera,
+    detect: &Detect,
     who: &str,
     env: &impl Fn(&str) -> Option<String>,
     problems: &mut Vec<String>,
@@ -363,6 +380,7 @@ fn camera(
     };
     let main = open("main", &c.main);
     let sub = c.sub.as_ref().map(|s| open("sub", s));
+    let detect = detect.camera(c.detect, who, problems);
     Some(Camera {
         title: c.title.unwrap_or_else(|| c.name.clone()),
         name: c.name,
@@ -371,6 +389,7 @@ fn camera(
             Some(sub) => Some(sub?),
             None => None,
         },
+        detect: detect.filter(|_| c.sub.is_some()),
         keep_days: c.keep_days,
     })
 }
@@ -532,6 +551,46 @@ mod tests {
         .unwrap();
         assert_eq!(c.cameras.len(), 1);
         assert!(problem("[[camera]]\nname='a'\nmain='x'\nenabled=false").contains("main must be"));
+    }
+
+    #[test]
+    fn cameras_take_over_detection_settings() {
+        let c = parse(
+            "[detect]\nobjects=['person','car']\nmin_score=0.5\nmin_scores={car=0.7}\n\
+             [[camera]]\nname='a'\nmain='rtsp://h/'\nsub='rtsp://h/2'\n\
+             [[camera]]\nname='b'\nmain='rtsp://h/'\nsub='rtsp://h/2'\n\
+             detect={objects=['dog','person'],min_scores={dog=0.4},masks=[[[0,0],[1,0],[1,0.1]]]}\n\
+             [[camera]]\nname='c'\nmain='rtsp://h/'\n\
+             [[camera]]\nname='d'\nmain='rtsp://h/'\nsub='rtsp://h/2'\ndetect={enabled=false}",
+        )
+        .unwrap();
+        let objects = |i: usize| c.cameras[i].detect.as_ref().map(|d| d.objects.clone());
+        let expected = [(Object::Person, 0.5), (Object::Car, 0.7)];
+        assert_eq!(objects(0), Some(expected.into()));
+        let expected = [(Object::Dog, 0.4), (Object::Person, 0.5)];
+        assert_eq!(objects(1), Some(expected.into()));
+        assert_eq!(c.cameras[1].detect.as_ref().unwrap().masks.len(), 1);
+        // Without a substream or when switched off there is no detection.
+        assert_eq!((objects(2), objects(3)), (None, None));
+    }
+
+    #[test]
+    fn wrong_detection_settings_are_explained() {
+        let message = problem(
+            "[detect]\nfps=0\n[[camera]]\nname='a'\nmain='rtsp://h/'\nsub='rtsp://h/'\n\
+             detect={min_score=60,only_zones=true,masks=[[[0,0],[640,0],[640,480]]]}",
+        );
+        for part in [
+            "detect: fps",
+            "scores must be",
+            "needs at least one zone",
+            "from 0 to 1",
+        ] {
+            assert!(message.contains(part), "{part} missing in {message}");
+        }
+        let message =
+            problem("[detect]\nobjects=['horse']\n[[camera]]\nname='a'\nmain='rtsp://h/'");
+        assert!(message.contains("`person`"), "{message}");
     }
 
     #[test]

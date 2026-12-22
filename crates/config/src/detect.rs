@@ -1,0 +1,255 @@
+//! What to look for in the pictures and where.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Object {
+    Person,
+    Car,
+    Bicycle,
+    Motorcycle,
+    Dog,
+    Cat,
+}
+
+impl Object {
+    pub const ALL: [Self; 6] = [
+        Self::Person,
+        Self::Car,
+        Self::Bicycle,
+        Self::Motorcycle,
+        Self::Dog,
+        Self::Cat,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Person => "person",
+            Self::Car => "car",
+            Self::Bicycle => "bicycle",
+            Self::Motorcycle => "motorcycle",
+            Self::Dog => "dog",
+            Self::Cat => "cat",
+        }
+    }
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|o| o.name() == name)
+    }
+}
+
+impl fmt::Display for Object {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+/// Settings of `nvr analyze` and defaults for all cameras.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Detect {
+    pub enabled: bool,
+    pub model: PathBuf,
+    /// Library of ONNX Runtime.
+    pub runtime: PathBuf,
+    pub fps: f32,
+    pub objects: Vec<Object>,
+    /// From 0 to 1. An event needs at least one detection this certain.
+    pub min_score: f32,
+    pub min_scores: BTreeMap<Object, f32>,
+    /// Smallest change of brightness, from 0 to 255, that counts as motion.
+    pub motion_threshold: f32,
+    /// How long events are kept.
+    pub keep_days: f64,
+}
+
+impl Default for Detect {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            model: "/usr/share/nvr/models/detector.onnx".into(),
+            runtime: "/usr/lib/onnxruntime/libonnxruntime.so".into(),
+            fps: 5.0,
+            objects: Object::ALL.to_vec(),
+            min_score: 0.6,
+            min_scores: BTreeMap::new(),
+            motion_threshold: 20.0,
+            keep_days: 60.0,
+        }
+    }
+}
+
+/// Points relative to the picture, from 0 to 1, starting at the top left.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(transparent)]
+pub struct Polygon(pub Vec<[f32; 2]>);
+
+impl Polygon {
+    pub fn contains(&self, x: f32, y: f32) -> bool {
+        let mut inside = false;
+        let mut previous = self.0.last().copied().unwrap_or_default();
+        for &[x1, y1] in &self.0 {
+            let [x0, y0] = previous;
+            if (y0 > y) != (y1 > y) && x < (x1 - x0) * (y - y0) / (y1 - y0) + x0 {
+                inside = !inside;
+            }
+            previous = [x1, y1];
+        }
+        inside
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Zone {
+    pub name: String,
+    pub area: Polygon,
+}
+
+/// `[camera.detect]`: everything missing is taken from `[detect]`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub(crate) struct RawCameraDetect {
+    enabled: Option<bool>,
+    fps: Option<f32>,
+    objects: Option<Vec<Object>>,
+    min_score: Option<f32>,
+    min_scores: BTreeMap<Object, f32>,
+    motion_threshold: Option<f32>,
+    masks: Vec<Polygon>,
+    zones: Vec<Zone>,
+    only_zones: bool,
+}
+
+/// Complete settings of one camera.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CameraDetect {
+    pub fps: f32,
+    /// What to look for, with the lowest accepted score.
+    pub objects: BTreeMap<Object, f32>,
+    pub motion_threshold: f32,
+    /// Motion and objects standing here are ignored.
+    pub masks: Vec<Polygon>,
+    pub zones: Vec<Zone>,
+    /// Events are made only by objects that were in one of the zones.
+    pub only_zones: bool,
+}
+
+fn check_numbers(
+    who: &str,
+    fps: f32,
+    scores: impl IntoIterator<Item = f32>,
+    motion: f32,
+    problems: &mut Vec<String>,
+) {
+    if !(0.5..=30.0).contains(&fps) {
+        problems.push(format!("{who}: fps must be between 0.5 and 30"));
+    }
+    if scores.into_iter().any(|s| !(0.1..=1.0).contains(&s)) {
+        problems.push(format!("{who}: scores must be between 0.1 and 1"));
+    }
+    if !(2.0..=200.0).contains(&motion) {
+        problems.push(format!("{who}: motion_threshold must be between 2 and 200"));
+    }
+}
+
+impl Detect {
+    pub(crate) fn check(&self, problems: &mut Vec<String>) {
+        let scores = self.min_scores.values().copied().chain([self.min_score]);
+        check_numbers("detect", self.fps, scores, self.motion_threshold, problems);
+        if !self.keep_days.is_finite() || self.keep_days <= 0.0 {
+            problems.push("detect: keep_days must be greater than zero".into());
+        }
+    }
+
+    /// `None` if nothing should be detected on this camera.
+    pub(crate) fn camera(
+        &self,
+        raw: RawCameraDetect,
+        who: &str,
+        problems: &mut Vec<String>,
+    ) -> Option<CameraDetect> {
+        let who = format!("{who}: detect");
+        let score = |o: Object| {
+            let of = |scores: &BTreeMap<Object, f32>| scores.get(&o).copied();
+            of(&raw.min_scores)
+                .or(raw.min_score)
+                .or_else(|| of(&self.min_scores))
+                .unwrap_or(self.min_score)
+        };
+        let wanted = raw.objects.as_ref().unwrap_or(&self.objects);
+        let settings = CameraDetect {
+            fps: raw.fps.unwrap_or(self.fps),
+            objects: wanted.iter().map(|o| (*o, score(*o))).collect(),
+            motion_threshold: raw.motion_threshold.unwrap_or(self.motion_threshold),
+            masks: raw.masks,
+            zones: raw.zones,
+            only_zones: raw.only_zones,
+        };
+        let scores = settings.objects.values().copied();
+        check_numbers(
+            &who,
+            settings.fps,
+            scores,
+            settings.motion_threshold,
+            problems,
+        );
+        let mut names = BTreeSet::new();
+        for zone in &settings.zones {
+            if zone.name.trim().is_empty() || !names.insert(&zone.name) {
+                problems.push(format!(
+                    "{who}: zone name {:?} is empty or used twice",
+                    zone.name
+                ));
+            }
+        }
+        let areas = settings.zones.iter().map(|z| &z.area);
+        for Polygon(points) in areas.chain(&settings.masks) {
+            let inside = |p: &[f32; 2]| p.iter().all(|v| (0.0..=1.0).contains(v));
+            if points.len() < 3 || !points.iter().all(inside) {
+                problems.push(format!(
+                    "{who}: an area needs at least 3 points [x, y] with values from 0 to 1"
+                ));
+            }
+        }
+        if settings.only_zones && settings.zones.is_empty() {
+            problems.push(format!("{who}: only_zones needs at least one zone"));
+        }
+        let enabled = self.enabled && raw.enabled.unwrap_or(true);
+        (enabled && !settings.objects.is_empty()).then_some(settings)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn polygons_know_their_inside() {
+        // An L: the top right quarter is missing.
+        let l = Polygon(vec![
+            [0.0, 0.0],
+            [0.5, 0.0],
+            [0.5, 0.5],
+            [1.0, 0.5],
+            [1.0, 1.0],
+            [0.0, 1.0],
+        ]);
+        assert!(l.contains(0.25, 0.25) && l.contains(0.75, 0.75));
+        assert!(!l.contains(0.75, 0.25) && !l.contains(1.2, 0.7));
+        assert!(!Polygon(vec![]).contains(0.5, 0.5));
+    }
+
+    #[test]
+    fn names_are_the_same_everywhere() {
+        for object in Object::ALL {
+            assert_eq!(Object::from_name(object.name()), Some(object));
+            let json = serde_json::to_string(&object).unwrap();
+            assert_eq!(json, format!("{:?}", object.name()));
+        }
+    }
+}
