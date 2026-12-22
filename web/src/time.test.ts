@@ -4,7 +4,9 @@ import {
   clock,
   covers,
   DAY,
+  fromDay,
   gaps,
+  gridColumns,
   HOUR,
   MINUTE,
   moment,
@@ -20,6 +22,7 @@ import {
   timeOf,
   view,
   wallColumns,
+  when,
   withClock,
 } from "./time.ts";
 
@@ -131,4 +134,25 @@ test("player position and wall clock convert over gaps", () => {
   assert.equal(covers(pieces, 1_013_000), true);
   assert.equal(covers(pieces, 1_050_000), false);
   assert.equal(covers(pieces, 1_110_000), false);
+});
+
+test("a sentence with a time is a sentence", () => {
+  const now = new Date(2026, 11, 22, 13).getTime();
+  assert.equal(when(new Date(2026, 11, 22, 9, 5).getTime(), now), "at 09:05");
+  assert.equal(when(new Date(2026, 11, 21, 9, 5).getTime(), now), "yesterday at 09:05");
+  assert.equal(when(new Date(2026, 11, 2, 9, 5).getTime(), now), "on December 2 at 09:05");
+  assert.equal(fromDay(new Date(2026, 11, 2, 9, 5).getTime(), now), "from Wed, Dec 2");
+});
+
+test("a day of live video ends now", () => {
+  const now = new Date(2026, 11, 22, 0, 30).getTime();
+  assert.deepEqual(view(now, DAY, true), [now - DAY, now]);
+  assert.deepEqual(view(now, HOUR, true), view(now, HOUR));
+});
+
+test("the last row is not left almost empty", () => {
+  const columns = (count: number, width = 1856) => gridColumns(count, width, 300, 16);
+  assert.deepEqual([12, 5, 32, 7, 16].map((n) => columns(n)), [4, 5, 4, 4, 4]);
+  assert.equal(columns(12, 940), 3);
+  assert.equal(columns(3, 500), 1);
 });

@@ -5,14 +5,21 @@
   import Menu from "./Menu.svelte";
   import { time } from "./now.svelte.ts";
   import Picture from "./Picture.svelte";
-  import { summary, trouble } from "./status.ts";
+  import Groups from "./Groups.svelte";
+  import { numberKeys } from "./numbers.ts";
+  import { inGroup, present, summary, trouble } from "./status.ts";
   import { clock, wallColumns } from "./time.ts";
 
-  let { overview, onlogout }: { overview: Overview; onlogout?: () => void } = $props();
+  let { overview, group, onlogout }: { overview: Overview; group?: string; onlogout?: () => void } = $props();
+  const cameras = $derived(inGroup(overview.cameras, group));
+  const numbers = numberKeys(
+    () => overview.cameras.length,
+    (i) => (location.hash = `camera/${overview.cameras[i]?.name}`),
+  );
   const health = $derived(summary(overview));
   let [width, height] = $state([1600, 900]);
-  const columns = $derived(wallColumns(overview.cameras.length, width, height));
-  const rows = $derived(Math.ceil(overview.cameras.length / columns));
+  const columns = $derived(wallColumns(cameras.length, width, height));
+  const rows = $derived(Math.ceil(cameras.length / columns));
   let full = $state(document.fullscreenElement !== null);
 
   function toggle() {
@@ -30,6 +37,7 @@
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.key === "Escape") leave();
     if (e.key === "f") toggle();
+    numbers(e.key);
   }}
 />
 <svelte:document onfullscreenchange={() => (full = document.fullscreenElement !== null)} />
@@ -41,6 +49,7 @@
     </button>
     <Cat size={28} asleep={!overview.recorder.running} />
     <p><b class={{ red: health.bad }}>{health.title}.</b> <span class="mute">{health.detail}</span></p>
+    <Groups cameras={overview.cameras} page="wall" {group} />
     <time class="digits">{clock(time.now)}</time>
     <button class="button icon" type="button" aria-label="Full screen" title="Full screen" onclick={toggle}>
       <Icon name={full ? "leave" : "full"} />
@@ -54,10 +63,10 @@
     style:grid-template-columns="repeat({columns}, minmax(0, 1fr))"
     style:grid-template-rows="repeat({rows}, minmax(0, 1fr))"
   >
-    {#each overview.cameras as camera (camera.name)}
-      <a href="#camera/{camera.name}">
-        <Picture {camera} count={overview.cameras.length} contain />
-        <span class="name">{camera.title}</span>
+    {#each cameras as camera (camera.name)}
+      <a class={{ busy: present(camera) }} href="#camera/{camera.name}">
+        <Picture {camera} count={cameras.length} contain />
+        <span class="name">{camera.title}{present(camera) && `: ${present(camera).toLowerCase()}`}</span>
         {#if trouble(camera, time.now) === "Not being saved"}<span class="name bad">Not being saved</span>{/if}
       </a>
     {/each}
@@ -100,6 +109,15 @@
     min-height: 0;
     overflow: hidden;
     border-radius: 8px;
+  }
+  /* Something is in front of the camera right now. */
+  .busy::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border: 2px solid var(--ink);
+    border-radius: 8px;
+    pointer-events: none;
   }
   .name {
     position: absolute;

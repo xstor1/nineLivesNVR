@@ -1,22 +1,36 @@
 <script lang="ts">
-  import { getEvents, getRanges, type Camera, type Found, type Overview } from "./api.ts";
+  import { untrack } from "svelte";
+  import { getEvent, getEvents, getMarks, getRanges, type Camera, type Found, type Mark, type Overview } from "./api.ts";
   import Cat from "./Cat.svelte";
-  import { eventNear, LEAD, nameOf } from "./events.ts";
+  import {
+    choiceQuery,
+    hasRecording,
+    isDoubtful,
+    LEAD,
+    length,
+    markNear,
+    markTitle,
+    nameOf,
+    OBJECTS,
+    parseChoice,
+  } from "./events.ts";
   import Header from "./Header.svelte";
   import Icon from "./Icon.svelte";
+  import { keptList } from "./listed.ts";
   import type { LiveState } from "./live.ts";
   import LiveVideo from "./LiveVideo.svelte";
   import { time } from "./now.svelte.ts";
+  import { numberKeys } from "./numbers.ts";
   import Picture from "./Picture.svelte";
   import Player from "./Player.svelte";
   import SaveBar from "./SaveBar.svelte";
   import { around } from "./save.ts";
-  import { isOffline, lastSeen, offlineSince, summary, trouble } from "./status.ts";
+  import { isOffline, lastSeen, offlineSince, present, summary, trouble } from "./status.ts";
   import TimeBar from "./TimeBar.svelte";
   import {
     clock,
     DAY,
-    fullDay,
+    fromDay,
     HOUR,
     MINUTE,
     moment,
@@ -24,6 +38,7 @@
     type Range,
     SECOND,
     view,
+    when,
   } from "./time.ts";
   import TimePanel from "./TimePanel.svelte";
 
@@ -32,9 +47,13 @@
     camera: Camera;
     /** The moment in the address; live without it. */
     start?: number;
+    /** The rest of the address: the event and the filters of the list it was opened from. */
+    context: string;
+    /** The page that led here. */
+    origin: string;
     onlogout?: () => void;
   }
-  let { overview, camera, start, onlogout }: Props = $props();
+  let { overview, camera, start, context, origin, onlogout }: Props = $props();
 
   const SPANS = [
     ["10 min", 10 * MINUTE],
@@ -65,7 +84,7 @@
   let known = $state.raw<{ camera: string; range: Range }>();
   /** The small picture is often squeezed. */
   const shape = $derived(camera.height ? camera.width / camera.height : undefined);
-  let events = $state.raw<Found[]>([]);
+  let marks = $state.raw<Mark[]>([]);
   let note = $state<{ text: string; to?: number; label?: string }>();
   let small = $state<LiveState>("loading");
   let smallShown = $state(false);
@@ -77,6 +96,16 @@
     full = "loading";
     fullShown = false;
   });
+  let strip = $state<HTMLElement>();
+  // On a phone the cameras are in a row, and the open one may be outside of it.
+  $effect(() => {
+    void name;
+    const link = strip?.querySelector<HTMLElement>("[aria-current=true]");
+    if (strip && link) strip.scrollLeft = link.offsetLeft - (strip.clientWidth - link.offsetWidth) / 2;
+  });
+  const back = $derived(
+    origin.startsWith("#events") ? "Back to events" : origin.startsWith("#activity") ? "Back to activity" : "Back to all cameras",
+  );
   let player = $state<Player>();
   let box = $state<HTMLElement>();
   let fullscreen = $state(false);
@@ -86,6 +115,7 @@
   // Without a picture the last moment that was seen is more useful than now.
   const at = $derived(target ? (current ?? target.ms) : offline ? (lastSeen(camera) ?? now) : now);
   const shown = $derived(preview ?? at);
+  const range = $derived(live && span >= DAY ? view(now, span, true) : view(shown, span));
 
   // The address decides, so that the back button and links work.
   $effect(() => {
@@ -97,8 +127,8 @@
   });
 
   // Whole hours, so that playback does not ask again every second.
-  const from = $derived(Math.floor(view(shown, span)[0] / HOUR) * HOUR - HOUR);
-  const to = $derived(Math.ceil(view(shown, span)[1] / HOUR) * HOUR + HOUR);
+  const from = $derived(Math.floor(range[0] / HOUR) * HOUR - HOUR);
+  const to = $derived(Math.ceil(range[1] / HOUR) * HOUR + HOUR);
   $effect(() => {
     const [camera, range]: [string, Range] = [name, [from, to]];
     let active = true;
@@ -119,15 +149,15 @@
   });
   const detected = $derived(camera.detect !== null && Boolean(overview.analyzer?.seen_ms));
   $effect(() => {
-    if (!detected) return void (events = []);
-    const query = `camera=${name}&from=${from}&to=${to}`;
+    if (!detected) return void (marks = []);
+    const [camera, a, b] = [name, from, to];
     let active = true;
     const load = async () => {
-      const page = await getEvents(query, { limit: 500 }).catch(() => undefined);
-      if (active && page) events = page.events;
+      const found = await getMarks(camera, a, b).catch(() => undefined);
+      if (active && found) marks = found;
     };
     const first = setTimeout(load, 150);
-    const timer = setInterval(load, 10_000);
+    const timer = setInterval(() => b > time.now && !document.hidden && load(), 10_000);
     return () => {
       active = false;
       clearTimeout(first);
@@ -136,9 +166,71 @@
   });
   /** A mark on the bar is a few points wide, so what is close to it means it. */
   function pick(ms: number) {
-    const event = eventNear(events, ms, span / 250);
-    void play(event ? event.start_ms - LEAD : ms, { quiet: event !== undefined });
+    const begin = markNear(marks, ms, span / 250);
+    void play(begin === undefined ? ms : begin - LEAD, { quiet: begin !== undefined });
   }
+
+  // The event that is being played, and where the next one comes from.
+  const values = $derived(new URLSearchParams(context));
+  const eventId = $derived(Number(values.get("event")) || undefined);
+  const list = $derived.by(() => {
+    const rest = new URLSearchParams(context);
+    rest.delete("event");
+    return rest.toString();
+  });
+  const choice = $derived(parseChoice(list));
+  // Without a list, only what this camera has seen.
+  const query = $derived(list ? choiceQuery(choice, now) : `camera=${name}`);
+  let event = $state.raw<Found>();
+  $effect(() => {
+    const id = eventId;
+    if (id === undefined) return void (event = undefined);
+    if (untrack(() => event?.id) === id) return;
+    event = undefined;
+    getEvent(id).then(
+      (found) => {
+        if (eventId === id) event = found;
+      },
+      () => {},
+    );
+  });
+  /** Results of a search have their own order, which only the list knows. */
+  const results = $derived(choice.text === undefined ? undefined : keptList(query));
+  const steps = $derived(detected && (choice.text === undefined || (results !== undefined && event !== undefined)));
+  const recordedStill = (e: Found) =>
+    hasRecording(e, overview.cameras.find((c) => c.name === e.camera)?.oldest_ms);
+
+  let stepping = 0;
+  async function step(direction: 1 | -1) {
+    if (!steps || (live && direction > 0)) return;
+    const id = ++stepping;
+    let found: Found | undefined;
+    if (results) {
+      const all = [...new Map([...results.described, ...results.events].map((e) => [e.id, e])).values()];
+      const here = all.findIndex((e) => e.id === event?.id);
+      const rest = direction > 0 ? all.slice(here + 1) : all.slice(0, Math.max(here, 0)).reverse();
+      found = rest.find(recordedStill);
+    } else {
+      const cursor = event
+        ? `${event.start_ms}-${event.id}`
+        : `${Math.floor(at) + LEAD}-${direction > 0 ? Number.MAX_SAFE_INTEGER : 0}`;
+      const more = { limit: 20, ...(direction > 0 ? { after: cursor } : { before: cursor }) };
+      const page = await getEvents(query, more).catch(() => undefined);
+      if (id !== stepping) return;
+      if (!page) return say("The events cannot be read right now. Try again in a moment.");
+      found = page.events.find(recordedStill);
+    }
+    if (!found) return say(direction > 0 ? "This is the last event." : "There is no earlier event with a recording.");
+    event = found;
+    playing = true;
+    location.replace(addressOf(`${found.camera}/${Math.max(found.start_ms - LEAD, 0)}`, found.id));
+  }
+  /** What is on the screen, if it was not chosen from a list. */
+  const seen = $derived(
+    live
+      ? present(camera) && `${present(camera)}, right now`
+      : marks.filter((m) => m.from_ms <= shown && shown <= m.to_ms).map(markTitle)[0],
+  );
 
   // What is being recorded right now is not in the last answer yet.
   const recorded = $derived.by((): Range[] => {
@@ -156,7 +248,11 @@
   }
 
   /** Moments chosen one after another would only fill the back button. */
-  const address = (to: string) => location.replace(`#camera/${to}`);
+  function addressOf(to: string, event?: number) {
+    const rest = [event && `event=${event}`, list].filter(Boolean).join("&");
+    return `#camera/${to}${rest && `?${rest}`}`;
+  }
+  const address = (to: string, event?: number) => location.replace(addressOf(to, event));
 
   function goLive() {
     if (offline) return;
@@ -168,7 +264,7 @@
   }
 
   let request = 0;
-  async function play(wanted: number, { quiet = false } = {}) {
+  async function play(wanted: number, { quiet = false, event }: { quiet?: boolean; event?: number } = {}) {
     panel = false;
     const id = ++request;
     const present = time.now;
@@ -186,7 +282,7 @@
     if (ms === undefined && end !== undefined && wanted - end < 15 * SECOND) ms = Math.max(end - SECOND, 0);
     if (ms === undefined) {
       const newest = overview.cameras.find((c) => c.name === camera)?.newest_ms ?? undefined;
-      const text = `Nothing was recorded at ${moment(wanted, present)} or in the day after it.`;
+      const text = `Nothing was recorded ${when(wanted, present)} or in the day after it.`;
       if (newest === undefined || newest > wanted) return say(text);
       return say(text, newest - 30 * SECOND, "Watch the last recording");
     }
@@ -194,10 +290,10 @@
     const far = before !== undefined && Math.abs(ms - before) > MINUTE;
     const back = far && !quiet ? before : undefined;
     const skipped = ms - wanted > 2 * SECOND && !quiet;
-    say(skipped ? `Nothing was recorded at ${moment(wanted, present)}. This is the next recording.` : "", back);
+    say(skipped ? `Nothing was recorded ${when(wanted, present)}. This is the next recording.` : "", back);
     current = ms;
     target = { ms };
-    address(`${name}/${ms}`);
+    address(`${name}/${ms}`, event);
   }
 
   let missed = 0;
@@ -206,7 +302,7 @@
     // Asked once only: what the index knows may still be impossible to play.
     if (missed === ms) return;
     missed = ms;
-    void play(ms);
+    void play(ms, { event: eventId, quiet: eventId !== undefined });
   }
 
   function toggle() {
@@ -253,20 +349,10 @@
     video?.webkitEnterFullscreen?.();
   }
 
-  let digits = "";
-  let digitTimer: ReturnType<typeof setTimeout> | undefined;
-  function number(key: string) {
-    clearTimeout(digitTimer);
-    digits += key;
-    const pick = () => {
-      const chosen = overview.cameras[Number(digits) - 1];
-      digits = "";
-      if (chosen) address(`${chosen.name}${followed}`);
-    };
-    // 1 may be the beginning of 12, so wait for the rest when that is possible.
-    if (Number(digits) * 10 > overview.cameras.length) pick();
-    else digitTimer = setTimeout(pick, 700);
-  }
+  const numbers = numberKeys(
+    () => overview.cameras.length,
+    (i) => address(`${overview.cameras[i]?.name}${followed}`),
+  );
 
   function key(event: KeyboardEvent) {
     if (event.ctrlKey || event.metaKey || event.altKey || event.defaultPrevented) return;
@@ -274,7 +360,7 @@
     if (event.key === "Escape") {
       if (panel) panel = false;
       else if (chosen) chosen = undefined;
-      else if (!document.fullscreenElement) location.hash = "";
+      else if (!document.fullscreenElement) location.hash = origin;
       return;
     }
     if (element?.closest("input, select, dialog, [role=dialog]")) return;
@@ -284,13 +370,14 @@
     else if (press === "arrowright") void play(at + 10 * SECOND, { quiet: true });
     else if (press === "," && !live) player?.step(-1);
     else if (press === "." && !live) player?.step(1);
+    else if (press === "p") void step(-1);
+    else if (press === "n") void step(1);
     else if (press === "g") panel = true;
     else if (press === "l") goLive();
     else if (press === "f") toggleFullscreen();
     else if (press === "s" && camera.newest_ms !== null) openSave();
     else if (press === "e" && detected) location.hash = `events?camera=${name}`;
-    else if (/^\d$/.test(press)) number(press);
-    else return;
+    else if (!numbers(press)) return;
     event.preventDefault();
   }
 </script>
@@ -312,10 +399,10 @@
 
 <Header title={camera.title} {onlogout}>
   {#snippet lead()}
-    <a class="button icon" href="#home" aria-label="Back to all cameras" title="Back to all cameras"><Icon name="back" /></a>
+    <a class="button icon" href={origin} aria-label={back} title={back}><Icon name="back" /></a>
   {/snippet}
   {#snippet detail()}
-    {#if !live}Recording from {fullDay(shown)}
+    {#if !live}Recording {fromDay(shown, now)}
     {:else if offline}<span class="red">{offlineSince(camera, now)}</span>, trying again by itself
     {:else}Live now{/if}
   {/snippet}
@@ -397,6 +484,32 @@
     </div>
     {#if fullscreen}{@render notice(true)}{/if}
 
+    {#if detected}
+      <div class="about">
+        <p>
+          {#if event}
+            <b>{nameOf(event)}</b>
+            <span class="mute digits"
+              >{moment(event.start_ms, now)}, {length(event.last_ms - event.start_ms)}{event.zones.length
+                ? `, ${event.zones.join(", ")}`
+                : ""}</span
+            >
+            {#if event.description}<span class="small words" title={event.description.text}
+                >{isDoubtful(event) ? `Probably not a ${OBJECTS[event.object][0].toLowerCase()}. ` : ""}{event.description.text}</span
+              >{/if}
+          {:else if seen}<b>{seen}</b>
+          {:else}<span class="mute">{live ? "Nothing in view right now" : "No event at this moment"}</span>{/if}
+        </p>
+        {#if steps}
+          <button class="button" type="button" aria-label="Previous event" onclick={() => step(-1)}
+            ><Icon name="back" size={18} /><span class="desk">Previous event</span></button
+          >
+          <button class="button" type="button" aria-label="Next event" disabled={live} onclick={() => step(1)}
+            ><span class="desk">Next event</span><Icon name="next" size={18} /></button
+          >
+        {/if}
+      </div>
+    {/if}
     <div class="controls">
       <div class="moves">
         <button class="button" type="button" aria-label="10 seconds back" onclick={() => play(at - 10 * SECOND, { quiet: true })}>−10 s</button>
@@ -444,11 +557,12 @@
           {at}
           {now}
           bind:span
+          {live}
           bind:preview
           ranges={recorded}
-          known={known?.camera === name && known.range[0] <= view(shown, span)[0] && known.range[1] >= view(shown, span)[1]}
+          known={known?.camera === name && known.range[0] <= range[0] && known.range[1] >= range[1]}
           {chosen}
-          marks={events.map((e) => ({ from: e.start_ms, to: e.last_ms, title: nameOf(e) }))}
+          marks={marks.map((m) => ({ from: m.from_ms, to: m.to_ms, title: markTitle(m) }))}
           onpick={pick}
         />
         {#if chosen}
@@ -474,10 +588,10 @@
     </div>
   </section>
 
-  <nav class="card" aria-label="Cameras">
+  <nav class="card" aria-label="Cameras" bind:this={strip}>
     <h2 class="small mute">Live now</h2>
     {#each overview.cameras as c, i (c.name)}
-      <a href="#camera/{c.name}{followed}" aria-current={c.name === name} onclick={(e) => choose(e, c.name)}>
+      <a href={addressOf(`${c.name}${followed}`)} aria-current={c.name === name} onclick={(e) => choose(e, c.name)}>
         <span class="thumb"><Picture camera={c} count={overview.cameras.length} tiny /></span>
         <span class="name">{c.title}{#if trouble(c, now)}<span class="small red">{isOffline(c) ? "Offline" : "Not being saved"}</span>{/if}</span>
         <span class="small mute number" aria-hidden="true">{i + 1}</span>
@@ -516,10 +630,10 @@
     align-items: start;
     gap: 16px;
     /* Everything around the picture, so that the controls stay on the screen. */
-    --rest: 338px;
+    --rest: 394px;
   }
   .columns.warned {
-    --rest: 402px;
+    --rest: 458px;
   }
   .viewer {
     min-width: 0;
@@ -592,6 +706,35 @@
   .note span + button {
     margin-left: 0;
   }
+  .about {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 44px;
+    padding: 12px 20px 0;
+  }
+  .about p {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    line-height: 20px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .about b {
+    margin-right: 6px;
+    font-weight: 500;
+  }
+  .about .button {
+    grid-auto-flow: column;
+    gap: 6px;
+    padding: 0 12px;
+  }
+  .words {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
   .controls {
     position: relative;
     display: grid;
@@ -647,6 +790,7 @@
     justify-self: center;
   }
   nav {
+    position: relative;
     display: flex;
     flex-direction: column;
     gap: 2px;
@@ -744,6 +888,15 @@
     }
   }
   @media (max-width: 760px) {
+    .desk {
+      display: none;
+    }
+    .about {
+      padding: 10px 14px 0;
+    }
+    .words {
+      white-space: normal;
+    }
     .controls {
       grid-template: "time live" auto "bar bar" auto "spans spans" auto "moves speed" auto / 1fr auto;
       padding: 14px 14px 16px;

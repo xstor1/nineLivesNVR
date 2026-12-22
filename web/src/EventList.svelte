@@ -1,13 +1,14 @@
 <script lang="ts">
-  import { type Found, getEvents, type Overview, thumbnailUrl } from "./api.ts";
+  import { untrack } from "svelte";
+  import { type Found, getEvents, type Overview, type Page, thumbnailUrl } from "./api.ts";
   import Cat from "./Cat.svelte";
   import {
     byDay,
     type Choice,
     choiceAddress,
     choiceQuery,
-    dateText,
     detectionTrouble,
+    FITS,
     hasRecording,
     isDoubtful,
     isGoingOn,
@@ -15,65 +16,88 @@
     length,
     merge,
     nameOf,
-    type ObjectName,
     OBJECTS,
-    parseChoice,
     update,
+    type Visit,
+    visits,
   } from "./events.ts";
+  import Filters from "./Filters.svelte";
   import Header from "./Header.svelte";
   import Icon from "./Icon.svelte";
+  import { keepList, keptList } from "./listed.ts";
   import { time } from "./now.svelte.ts";
   import { clock, moment } from "./time.ts";
 
   let { overview, choice, onlogout }: { overview: Overview; choice: Choice; onlogout?: () => void } = $props();
 
+  /** Described events are few or many; the newest are enough to see which it is. */
+  const DESCRIBED = 12;
+
   const now = $derived(time.now);
   // As text, so that a new but equal choice does not load everything again.
-  const query = $derived(choiceQuery(choice));
-  let events = $state.raw<Found[]>([]);
-  /** Found since the list was shown. */
-  let waiting = $state.raw<Found[]>([]);
-  let next = $state<string | null>(null);
-  let loaded = $state("");
-  let failed = $state(false);
-  let busy = $state(false);
-
-  const groups = $derived(
-    choice.text !== undefined ? [{ start: 0, title: "Best matches", events }] : byDay(events, now),
-  );
-  const cameras = $derived(new Map(overview.cameras.map((c) => [c.name, c])));
-  const zones = $derived([
-    ...new Set(
-      overview.cameras.filter((c) => !choice.camera || c.name === choice.camera).flatMap((c) => c.detect?.zones ?? []),
-    ),
-  ]);
-  const trouble = $derived(detectionTrouble(overview, now));
-  const filtered = $derived(query !== "");
+  const query = $derived(choiceQuery(choice, now));
   /** The most similar first instead of the newest. */
   const searching = $derived(choice.text !== undefined);
-  const today = $derived(dateText(now));
+  const filtered = $derived(choiceAddress(choice) !== "");
+
+  const kept = untrack(() => keptList(query));
+  let events = $state.raw<Found[]>(kept?.events ?? []);
+  /** Found since the list was shown. */
+  let waiting = $state.raw<Found[]>([]);
+  /** Set if there are so many new events that some between them and the list are unknown. */
+  let fresh = $state.raw<Page>();
+  let next = $state<string | null>(kept?.next ?? null);
+  let loaded = $state<string | undefined>(kept?.query);
+  let failed = $state(false);
+  let busy = $state(false);
+  /** The words are in the description. */
+  let described = $state.raw<Found[]>(kept?.described ?? []);
+  let apart = $state.raw<ReadonlySet<number>>(kept?.apart ?? new Set());
+
+  const cameras = $derived(new Map(overview.cameras.map((c) => [c.name, c])));
+  const alone = (e: Found): Visit => ({ events: [e], best: e });
+  const groups = $derived(
+    searching
+      ? [
+          { title: "Described like this", visits: described.map(alone) },
+          { title: "Looks like this", visits: events.map(alone) },
+        ].filter((g) => g.visits.length)
+      : byDay(events, now).map((d) => ({ title: d.title, visits: visits(d.events, apart) })),
+  );
+  const trouble = $derived(detectionTrouble(overview, now));
+  const vague = $derived(searching && !described.length && (events[0]?.likeness ?? 1) < FITS);
+  const unsearched = $derived(overview.analyzer?.search_waiting ?? 0);
 
   $effect(() => {
     const wanted = query;
     const once = searching;
+    const text = choice.text;
     let active = true;
     const load = async () => {
       // An answer that changes while somebody looks through it only confuses.
       if (once && loaded === wanted) return;
-      const page = await getEvents(wanted).catch(() => undefined);
+      const values = new URLSearchParams(wanted);
+      values.delete("text");
+      const [page, words] = await Promise.all([
+        getEvents(wanted).catch(() => undefined),
+        once
+          ? getEvents(values.toString(), { words: text, limit: DESCRIBED }).catch(() => undefined)
+          : undefined,
+      ]);
       if (!active) return;
       failed = !page;
+      if (words) described = words.events;
       if (!page) return;
-      const oldest = page.events.at(-1);
-      const known = events[0];
-      // After a long sleep of the computer there may be a hole, so start again.
-      const joined = !once && loaded === wanted && known && oldest && oldest.start_ms <= known.start_ms;
-      if (joined) {
-        ({ shown: events, waiting } = update(events, page.events));
+      if (!once && loaded === wanted && events.length) {
+        const result = update(events, page);
+        ({ shown: events, waiting } = result);
+        fresh = result.hole ? page : undefined;
       } else {
         next = page.next;
         waiting = [];
+        fresh = undefined;
         events = page.events;
+        if (!once) described = [];
       }
       loaded = wanted;
     };
@@ -83,6 +107,13 @@
       active = false;
       clearInterval(timer);
     };
+  });
+
+  // Only a video leads back to the same place; from elsewhere the list starts anew.
+  $effect(() => () => {
+    keepList(
+      location.hash.startsWith("#camera") && loaded === query ? { query, events, next, described, apart } : undefined,
+    );
   });
 
   async function older() {
@@ -97,8 +128,10 @@
   }
 
   function showNew() {
-    events = merge(events, waiting);
+    if (fresh) ({ events, next } = fresh);
+    else events = merge(events, waiting);
     waiting = [];
+    fresh = undefined;
     window.scrollTo({ top: 0 });
   }
 
@@ -109,43 +142,42 @@
     return () => observer.disconnect();
   }
 
-  const choose = (change: Partial<Choice>) =>
-    location.replace(`#events${choiceAddress({ ...choice, ...change })}`);
-
-  function toggle(name: ObjectName) {
-    const on = choice.objects.includes(name);
-    choose({ objects: on ? choice.objects.filter((o) => o !== name) : [...choice.objects, name] });
-  }
-
   function search(e: SubmitEvent) {
     e.preventDefault();
     const field = new FormData(e.currentTarget as HTMLFormElement).get("text");
-    choose({ text: String(field ?? "").trim() || undefined });
+    ask(String(field ?? "").trim() || undefined);
   }
+  const ask = (text: string | undefined) => location.replace(`#events${choiceAddress({ ...choice, text })}`);
 
-  const zoneExists = (camera: string | undefined) =>
-    overview.cameras.some((c) => (!camera || c.name === camera) && c.detect?.zones.includes(choice.zone ?? ""));
+  /** The rest of the address tells the video which events come before and after. */
+  const link = (e: Found) =>
+    `#camera/${e.camera}/${Math.max(e.start_ms - LEAD, 0)}?event=${e.id}&${choiceAddress(choice).slice(1) || "all=1"}`;
 </script>
 
 <svelte:window
   onkeydown={(e) => {
-    if (e.key === "Escape" && !(e.target instanceof HTMLElement && e.target.closest("input, select, dialog"))) {
-      location.hash = "";
-    }
+    if (e.key !== "Escape" || e.defaultPrevented) return;
+    if (!(e.target instanceof HTMLElement && e.target.closest("input, select, dialog"))) location.hash = "";
   }}
 />
 
-{#snippet content(e: Found)}
+{#snippet content({ events, best }: Visit)}
+  {const first = $derived(events.at(-1) ?? best)}
+  {const last = $derived(events[0] ?? best)}
   <span class="picture">
-    <img src={thumbnailUrl(e)} alt="" loading="lazy" onerror={(i) => ((i.currentTarget as HTMLElement).style.visibility = "hidden")} />
+    <img src={thumbnailUrl(best)} alt="" loading="lazy" onerror={(i) => ((i.currentTarget as HTMLElement).style.visibility = "hidden")} />
   </span>
-  <span class="text">
-    <b>{nameOf(e)}</b>
-    <span class="time digits">{searching ? moment(e.start_ms, now) : clock(e.start_ms)}</span>
-    <span class="small mute place">{cameras.get(e.camera)?.title ?? e.camera}{e.zones.length ? `, ${e.zones.join(", ")}` : ""}</span>
-    <span class="small mute">{isGoingOn(e, now) ? "Still there" : length(e.last_ms - e.start_ms)}</span>
-    {#if e.description}
-      <span class="small about" title={e.description.text}>{#if isDoubtful(e)}<i>Probably not a {OBJECTS[e.object][0].toLowerCase()}.</i>{" "}{/if}{e.description.text}</span>
+  <span class={["text", searching && "long"]}>
+    <b>{nameOf(best)}</b>
+    <span class="time digits"
+      >{searching ? moment(best.start_ms, now) : clock(first.start_ms, events.length < 2)}{events.length > 1
+        ? `–${clock(last.last_ms, false)}`
+        : ""}</span
+    >
+    <span class="small mute place">{cameras.get(best.camera)?.title ?? best.camera}{best.zones.length ? `, ${best.zones.join(", ")}` : ""}</span>
+    <span class="small mute">{isGoingOn(last, now) ? "Still there" : events.length > 1 ? "" : length(best.last_ms - best.start_ms)}</span>
+    {#if best.description}
+      <span class="small about" title={best.description.text}>{#if isDoubtful(best)}<i>Probably not a {OBJECTS[best.object][0].toLowerCase()}.</i>{" "}{/if}{best.description.text}</span>
     {/if}
   </span>
 {/snippet}
@@ -155,8 +187,11 @@
     <a class="button icon" href="#home" aria-label="Back to all cameras" title="Back to all cameras"><Icon name="back" /></a>
   {/snippet}
   {#snippet detail()}{searching
-      ? "What fits the description, the best match first"
-      : "Everything the cameras noticed, the newest first"}{/snippet}
+      ? "The closest to the description first"
+      : filtered ? "What fits the filters, the newest first" : "Everything the cameras noticed, the newest first"}{/snippet}
+  {#snippet actions()}
+    <a class="button" href="#activity">Activity</a>
+  {/snippet}
 </Header>
 
 {#if trouble}<p class="card trouble">{trouble}</p>{/if}
@@ -169,73 +204,19 @@
       name="text"
       maxlength="300"
       aria-label="Describe what to look for"
-      placeholder="Describe it, such as “man with a red backpack”"
+      placeholder="Such as “man with a red backpack”"
       autocomplete="off"
       enterkeyhint="search"
       value={choice.text ?? ""}
       oninput={(e) => {
-        if (!e.currentTarget.value && searching) choose({ text: undefined });
+        if (!e.currentTarget.value && searching) ask(undefined);
       }}
     />
     <button class="button main" type="submit">Search</button>
   </form>
 {/if}
 
-<div class="filters">
-  <div class="objects" role="group" aria-label="What to show">
-    {#each Object.entries(OBJECTS) as [name, [, many]] (name)}
-      <button
-        class={["button", choice.objects.includes(name as ObjectName) && "main"]}
-        type="button"
-        aria-pressed={choice.objects.includes(name as ObjectName)}
-        onclick={() => toggle(name as ObjectName)}>{many}</button
-      >
-    {/each}
-  </div>
-  <div class="rest">
-    <select
-      class="button"
-      aria-label="Camera"
-      value={choice.camera ?? ""}
-      onchange={(e) => {
-        const camera = e.currentTarget.value || undefined;
-        choose({ camera, zone: zoneExists(camera) ? choice.zone : undefined });
-      }}
-    >
-      <option value="">All cameras</option>
-      {#each overview.cameras as c (c.name)}<option value={c.name}>{c.title}</option>{/each}
-    </select>
-    {#if zones.length}
-      <select
-        class="button"
-        aria-label="Zone"
-        value={choice.zone ?? ""}
-        onchange={(e) => choose({ zone: e.currentTarget.value || undefined })}
-      >
-        <option value="">Whole picture</option>
-        {#each zones as zone (zone)}<option value={zone}>{zone}</option>{/each}
-      </select>
-    {/if}
-    <input
-      class="button"
-      type="date"
-      aria-label="Day"
-      max={today}
-      value={choice.day === undefined ? "" : dateText(choice.day)}
-      onchange={(e) => choose({ day: parseChoice(`day=${e.currentTarget.value}`).day })}
-    />
-    {#if overview.analyzer?.describe != null || choice.sure}
-      <button
-        class={["button", choice.sure && "main"]}
-        type="button"
-        aria-pressed={choice.sure ?? false}
-        title="Leaves out events where the language model does not see what the detector reported"
-        onclick={() => choose({ sure: choice.sure ? undefined : true })}>Hide doubtful</button
-      >
-    {/if}
-    {#if filtered}<a class="button" href="#events">Show all</a>{/if}
-  </div>
-</div>
+<Filters {overview} {choice} />
 
 {#if loaded !== query && !failed}
   <p class="mute empty">{searching ? "Searching…" : "Loading…"}</p>
@@ -245,36 +226,63 @@
       ? "Searching does not work right now. Trying again."
       : overview.analyzer?.seen_ms ? "The list cannot be read right now. Trying again." : "Detection has not been started yet."}
   </p>
-{:else if !events.length}
+{:else if !groups.length}
   <div class="empty">
     <Cat size={64} asleep />
     <h2>{filtered ? "Nothing like that" : "Nothing yet"}</h2>
     <p class="mute">
-      {filtered ? "No event matches this choice." : "People, vehicles and animals will show up here once a camera sees them."}
+      {filtered
+        ? "No event matches this choice. It also finds nothing from times when the detection was not running."
+        : "People, vehicles and animals will show up here once a camera sees them."}
     </p>
   </div>
 {:else}
   {#if waiting.length}
     <button class="button main new" type="button" onclick={showNew}>
-      Show {waiting.length} new
+      Show {waiting.length}{fresh ? "+" : ""} new
     </button>
   {/if}
-  {#each groups as day (day.start)}
+  {#if vague}
+    <p class="card trouble">Nothing seems to fit well. These are the closest pictures.</p>
+  {/if}
+  {#if searching && unsearched > 20}
+    <p class="card trouble">{unsearched} new pictures cannot be found yet. The computer is still looking at them.</p>
+  {/if}
+  {#if choice.sure}
+    <p class="small mute">Events the language model has not looked at yet are still shown.</p>
+  {/if}
+  {#each groups as group (group.title)}
     <section>
-      <h2>{day.title}</h2>
+      <h2>{group.title}</h2>
       <div class="grid">
-        {#each day.events as e (e.id)}
-          {#if hasRecording(e, cameras.get(e.camera)?.oldest_ms)}
-            <a class="card event" href="#camera/{e.camera}/{Math.max(e.start_ms - LEAD, 0)}" title="Play the recording">
-              {@render content(e)}
-            </a>
-          {:else}
-            <div class="card event" title="The recording has been deleted already">{@render content(e)}</div>
-          {/if}
+        {#each group.visits as visit (visit.best.id)}
+          {const first = $derived(visit.events.at(-1) ?? visit.best)}
+          <div class="card event">
+            {#if hasRecording(first, cameras.get(first.camera)?.oldest_ms)}
+              <a href={link(first)} title="Play the recording">{@render content(visit)}</a>
+            {:else}
+              {@render content(visit)}
+              <span class="small mute gone">
+                {cameras.has(first.camera) ? "The recording has been deleted" : "This camera has been removed"}
+              </span>
+            {/if}
+            {#if visit.events.length > 1}
+              <button
+                class="count small"
+                type="button"
+                title="Show them one by one"
+                onclick={() => (apart = new Set([...apart, ...visit.events.map((e) => e.id)]))}
+                >{visit.events.length} times</button
+              >
+            {/if}
+          </div>
         {/each}
       </div>
     </section>
   {/each}
+  {#if searching && events.length}
+    <p class="small mute end">These are the {events.length} most similar pictures. Filters narrow the search.</p>
+  {/if}
   {#if next}
     <button class="button more" type="button" disabled={busy} onclick={older} {@attach reaching}>Show older</button>
   {/if}
@@ -310,24 +318,6 @@
     color: var(--mute);
     opacity: 1;
   }
-  .filters,
-  .objects,
-  .rest {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-  }
-  .filters {
-    justify-content: space-between;
-    gap: 12px;
-  }
-  select.button {
-    max-width: 220px;
-    text-overflow: ellipsis;
-  }
-  input.button {
-    display: inline-block;
-  }
   section {
     display: grid;
     gap: 12px;
@@ -338,12 +328,35 @@
     gap: 14px;
   }
   .event {
-    display: block;
+    position: relative;
     min-width: 0;
     overflow: hidden;
   }
-  a.event:hover {
+  .event > a {
+    display: block;
+  }
+  .event:has(> a:hover) {
     border-color: var(--edge);
+  }
+  .count {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    height: 32px;
+    padding: 0 10px;
+    border: 0;
+    border-radius: 8px;
+    background: rgb(17 17 19 / 0.78);
+    color: #f2f2f3;
+    font-weight: 500;
+    cursor: pointer;
+  }
+  .gone {
+    display: block;
+    padding: 0 14px 12px;
+  }
+  .end {
+    text-align: center;
   }
   .picture {
     display: block;
@@ -373,6 +386,19 @@
   }
   .text > :nth-child(even) {
     text-align: right;
+  }
+  /* A day does not fit beside the name. */
+  .text.long > .time {
+    grid-row: 3;
+    grid-column: 1 / -1;
+    font-size: 13px;
+    line-height: 18px;
+    text-align: left;
+  }
+  .text.long > :nth-child(4) {
+    grid-row: 1;
+    grid-column: 2;
+    line-height: 20px;
   }
   .text > .about {
     grid-column: 1 / -1;
@@ -406,22 +432,6 @@
     justify-self: center;
   }
   @media (max-width: 760px) {
-    .objects {
-      flex-wrap: nowrap;
-      margin: 0 -16px;
-      padding: 2px 16px;
-      overflow-x: auto;
-    }
-    .objects > * {
-      flex: none;
-    }
-    .rest {
-      width: 100%;
-    }
-    .rest > * {
-      flex: 1 0 140px;
-      min-width: 0;
-    }
     .grid {
       grid-template-columns: repeat(2, minmax(0, 1fr));
       gap: 10px;

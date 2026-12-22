@@ -10,6 +10,8 @@ export interface Session {
 export interface Camera {
   name: string;
   title: string;
+  /** Cameras with the same one can be shown together. */
+  group: string | null;
   state: "connecting" | "recording" | "waiting";
   error: string | null;
   last_frame_ms: number | null;
@@ -19,7 +21,7 @@ export interface Camera {
   width: number;
   height: number;
   /** Missing if the camera is not meant to be analysed. */
-  detect: { state: "connecting" | "running" | "waiting"; error: string | null; zones: string[]; /** When there was motion for the last time, 0 for never. */ motion_ms: number } | null;
+  detect: { state: "connecting" | "running" | "waiting"; error: string | null; zones: string[]; /** When there was motion for the last time, 0 for never. */ motion_ms: number; /** What it sees right now. */ present: ObjectName[] } | null;
 }
 
 /** Something the analysis has found. */
@@ -36,6 +38,8 @@ export interface Found {
   best_ms: number;
   zones: string[];
   /** Added by a language model some time after the end. */
+  /** How well it fits the question, only for searching. */
+  likeness?: number;
   description: { text: string; /** The model sees the object, too. */ confirmed: boolean } | null;
 }
 
@@ -49,6 +53,8 @@ export interface Overview {
     error: string | null;
     /** Questions are answered. */
     search: boolean;
+    /** Pictures that cannot be found yet. */
+    search_waiting: number;
     /** Whether the language model works, missing if there is none. */
     describe: boolean | null;
   } | null;
@@ -107,12 +113,40 @@ export interface Page {
   next: string | null;
 }
 
-export async function getEvents(query: string, more: { before?: string; limit?: number } = {}): Promise<Page> {
+/** Newest first. With `after` (an event as `START-ID`) those that follow it, oldest first. */
+export async function getEvents(
+  query: string,
+  more: { before?: string; after?: string; words?: string; limit?: number } = {},
+): Promise<Page> {
   const values = new URLSearchParams(query);
-  if (more.before) values.set("before", more.before);
-  if (more.limit) values.set("limit", String(more.limit));
+  for (const [name, value] of Object.entries(more)) if (value) values.set(name, String(value));
   return (await request(`/api/events?${values}`)).json();
 }
 
+export const getEvent = async (id: number): Promise<Found> => (await (await request(`/api/events/${id}`)).json()).event;
+
+/** Events that touch each other on the time bar. */
+export interface Mark {
+  from_ms: number;
+  to_ms: number;
+  count: number;
+  objects: ObjectName[];
+  /** At least one of them is not doubted. */
+  sure: boolean;
+}
+export async function getMarks(camera: string, from: number, to: number): Promise<Mark[]> {
+  return (await (await request(`/api/events/marks?camera=${camera}&${period(from, to)}`)).json()).marks;
+}
+
+/** How many events began in a part of the time, counted from the first one. */
+export interface Part {
+  camera: string;
+  part: number;
+  count: number;
+}
+export async function getActivity(query: string, from: number, to: number, step: number): Promise<Part[]> {
+  return (await (await request(`/api/activity?${query}&${period(from, to)}&step=${step}`)).json()).parts;
+}
+
 /** Changes with the moment of the best picture, so that a better one is loaded. */
-export const thumbnailUrl = (e: Found): string => `/api/events/${e.id}/thumbnail.jpg?${e.best_ms}`;
+export const thumbnailUrl = (e: Found): string => `/api/events/${e.id}/thumbnail.jpg?${e.best_ms}-${Math.round(e.score * 1000)}`;

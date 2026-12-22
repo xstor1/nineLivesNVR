@@ -18,6 +18,8 @@
     now: number;
     /** Length of the bar. */
     span: number;
+    /** Live video is on the screen. */
+    live?: boolean;
     ranges: Range[];
     /** The ranges are known, so what is missing was not recorded. */
     known: boolean;
@@ -29,7 +31,7 @@
     chosen?: Range;
     onpick: (ms: number) => void;
   }
-  let { at, now, span = $bindable(), ranges, known, preview = $bindable(), marks = [], chosen, onpick }: Props = $props();
+  let { at, now, span = $bindable(), live = false, ranges, known, preview = $bindable(), marks = [], chosen, onpick }: Props = $props();
 
   const SHORTEST = 10 * MINUTE;
   let width = $state(1000);
@@ -40,7 +42,7 @@
 
   const day = $derived(span >= DAY);
   const shown = $derived(preview ?? at);
-  const range = $derived(view(shown, span));
+  const range = $derived(live && day ? view(now, span, true) : view(shown, span));
   const place = (ms: number) => ((ms - range[0]) / (range[1] - range[0])) * 100;
   const pixels = ([a, b]: Range) => ((place(b) - place(a)) / 100) * width;
   const cut = ([a, b]: Range): Range => [Math.max(a, range[0]), Math.min(b, range[1])];
@@ -145,7 +147,7 @@
   <div class="window">
     {#each labels as t (t)}
       <span class="label" style:left="{place(t)}%">
-        {t === startOfDay(t) && !day ? dayName(t, now) : clock(t, false)}
+        {t === startOfDay(t) && (!day || live) ? dayName(t, now) : clock(t, false)}
       </span>
     {/each}
     {#each missing as gap (gap[0])}

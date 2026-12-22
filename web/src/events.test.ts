@@ -6,14 +6,20 @@ import {
   choiceAddress,
   choiceQuery,
   detectionTrouble,
-  eventNear,
   hasRecording,
   isGoingOn,
+  lastNight,
   length,
+  markNear,
+  markTitle,
   merge,
   nameOf,
   parseChoice,
+  parseDay,
+  periods,
+  timeText,
   update,
+  visits,
 } from "./events.ts";
 
 const at = (day: number, h: number, m = 0) => new Date(2026, 11, day, h, m).getTime();
@@ -32,24 +38,62 @@ const event = (id: number, start_ms: number, more: Partial<Found> = {}): Found =
 });
 
 test("a choice survives the address", () => {
-  const choice = { objects: ["person" as const, "dog" as const], camera: "gate", zone: "back yard", day: at(5, 0), text: "café & dog", sure: true };
+  const choice = {
+    objects: ["person" as const, "dog" as const],
+    cameras: ["gate", "yard"],
+    zone: "back yard",
+    day: at(5, 0),
+    until: at(7, 0),
+    hours: [22 * 60, 6 * 60 + 30] as [number, number],
+    long: 10,
+    text: "café & dog",
+    sure: true,
+  };
   const address = choiceAddress(choice);
-  assert.equal(address, "?text=caf%C3%A9+%26+dog&object=person,dog&camera=gate&zone=back+yard&day=2026-12-05&sure=1");
+  assert.equal(
+    address,
+    "?text=caf%C3%A9+%26+dog&object=person,dog&camera=gate,yard&zone=back+yard&day=2026-12-05&until=2026-12-07&hours=22:00-06:30&long=10&sure=1",
+  );
   assert.deepEqual(parseChoice(address.slice(1)), choice);
-  assert.equal(choiceAddress({ objects: [] }), "");
+  assert.equal(choiceAddress({ objects: [], cameras: [] }), "");
 });
 
 test("nonsense in the address is ignored", () => {
-  const nothing = { objects: [], camera: undefined, zone: undefined, day: undefined, text: undefined, sure: undefined };
-  assert.deepEqual(parseChoice("object=ghost,toString&day=soon&camera=&text=+"), nothing);
+  const nothing = parseChoice("");
+  assert.deepEqual([nothing.objects, nothing.cameras, nothing.day, nothing.hours], [[], [], undefined, undefined]);
+  const nonsense = "object=ghost,toString&day=soon&camera=&text=+&hours=25:00-6&long=-3&until=x";
+  assert.deepEqual(parseChoice(nonsense), nothing);
+  assert.equal(parseChoice("hours=8:00-8:00").hours, undefined);
+  const turned = parseChoice("day=2026-12-07&until=2026-12-05");
+  assert.deepEqual([turned.day, turned.until], [at(5, 0), at(7, 0)]);
 });
 
-test("a day goes to the server as local midnights", () => {
-  const values = new URLSearchParams(choiceQuery({ objects: ["car"], day: at(5, 13) }));
-  assert.equal(values.get("from"), String(at(5, 0)));
-  assert.equal(values.get("to"), String(at(6, 0)));
-  assert.equal(values.get("object"), "car");
-  assert.equal(values.has("day"), false);
+test("a year that is still being typed is not a date", () => {
+  for (const text of ["0002-12-22", "0202-12-22", "", "2026-12"]) assert.equal(parseDay(text), undefined);
+  assert.equal(parseDay("2026-12-22"), at(22, 0));
+});
+
+test("days go to the server as local midnights", () => {
+  const values = new URLSearchParams(choiceQuery({ objects: ["car"], cameras: [], day: at(5, 13), long: 5 }, at(9, 1)));
+  assert.equal(values.get("periods"), `${at(5, 0)}-${at(6, 0)}`);
+  assert.deepEqual([values.get("object"), values.get("min_ms"), values.has("day")], ["car", "5000", false]);
+  assert.deepEqual(periods({ objects: [], cameras: [], day: at(5, 1), until: at(7, 1) }, at(9, 1)), [[at(5, 0), at(8, 0)]]);
+});
+
+test("a night belongs to the day it begins", () => {
+  const nights = { objects: [], cameras: [], day: at(5, 0), until: at(6, 0), hours: [1320, 360] as [number, number] };
+  assert.deepEqual(periods(nights, at(9, 1)), [
+    [at(5, 22), at(6, 6)],
+    [at(6, 22), at(7, 6)],
+  ]);
+  const noon = { objects: [], cameras: [], hours: [720, 780] as [number, number] };
+  const all = periods(noon, at(22, 9));
+  assert.deepEqual([all.length, all.at(-1)], [31, [at(22, 12), at(22, 13)]]);
+  assert.equal(periods({ ...noon, day: 0 }, at(22, 9)).length <= 62, true);
+  const last = { objects: [], cameras: [], ...lastNight(at(22, 9)) };
+  assert.deepEqual(periods(last, at(22, 9)), [[at(21, 22), at(22, 6)]]);
+  assert.equal(timeText(last, at(22, 9)), "Yesterday, 22:00–06:00");
+  assert.equal(timeText({ ...nights, until: at(22, 0), hours: undefined }, at(22, 9)), "Sat, Dec 5 to today");
 });
 
 test("news replace what is known and stay sorted", () => {
@@ -60,10 +104,41 @@ test("news replace what is known and stay sorted", () => {
 
 test("new events wait until they are asked for", () => {
   const shown = [event(2, 2000, { end_ms: null }), event(1, 1000)];
-  const result = update(shown, [event(4, 4000), event(2, 2000), event(3, 1500), event(1, 1000), event(0, 10)]);
+  const page = [event(4, 4000), event(2, 2000), event(3, 1500), event(1, 1000), event(0, 10)];
+  const result = update(shown, { events: page, next: "10-0" });
   assert.deepEqual(result.shown.map((e) => [e.id, e.end_ms]), [[2, 7000], [1, 6000]]);
   assert.deepEqual(result.waiting.map((e) => e.id), [4, 3]);
-  assert.deepEqual(update([], shown), { shown, waiting: [] });
+  assert.deepEqual(update([], { events: shown, next: null }), { shown, waiting: [], hole: false });
+});
+
+test("an event that does not fit any more disappears", () => {
+  const shown = [event(3, 3000), event(2, 2000), event(1, 1000)];
+  const page = [event(3, 3000), event(1, 1000)];
+  assert.deepEqual(update(shown, { events: page, next: null }).shown, page);
+  // Nobody knows about those that are older than the page.
+  assert.deepEqual(update(shown, { events: [event(3, 3000)], next: "3000-3" }).shown, shown);
+});
+
+test("many new events do not throw away what is shown", () => {
+  const shown = [event(2, 2000), event(1, 1000)];
+  const page = [event(9, 9000), event(8, 8000)];
+  assert.deepEqual(update(shown, { events: page, next: "8000-8" }), { shown, waiting: page, hole: true });
+});
+
+test("events that follow closely are one visit", () => {
+  const minute = 60_000;
+  const list = [
+    event(6, 20 * minute),
+    event(5, 11 * minute, { camera: "yard" }),
+    event(4, 11 * minute),
+    event(3, 10 * minute, { object: "dog" }),
+    event(2, 10 * minute, { score: 0.95 }),
+    event(1, 5 * minute),
+  ];
+  const ids = (apart?: Set<number>) => visits(list, apart).map((v) => v.events.map((e) => e.id));
+  assert.deepEqual(ids(), [[6], [5], [4, 2], [3], [1]]);
+  assert.equal(visits(list)[2]?.best.id, 2);
+  assert.deepEqual(ids(new Set([4, 2])), [[6], [5], [4], [3], [2], [1]]);
 });
 
 test("events are grouped by local days", () => {
@@ -93,7 +168,7 @@ test("trouble with the detection is told, unless it was never set up", () => {
   const camera = { title: "Gate", state: "recording", detect: { state: "running", error: null, zones: [] } };
   const overview = (analyzer: Overview["analyzer"], error: string | null = null) =>
     ({ analyzer, cameras: [{ ...camera, detect: { ...camera.detect, error } } as unknown as Camera] }) as unknown as Overview;
-  const fine = { running: true, seen_ms: at(22, 8), error: null, search: true, describe: null };
+  const fine = { running: true, seen_ms: at(22, 8), error: null, search: true, search_waiting: 0, describe: null };
   assert.equal(detectionTrouble(overview(null), at(22, 9)), "");
   assert.equal(detectionTrouble(overview({ ...fine, running: false, seen_ms: 0 }), at(22, 9)), "");
   assert.equal(detectionTrouble(overview(fine), at(22, 9)), "");
@@ -102,11 +177,21 @@ test("trouble with the detection is told, unless it was never set up", () => {
   assert.match(detectionTrouble(overview(fine, "AV1 is not supported"), at(22, 9)), /on Gate: AV1/);
 });
 
-test("a click near an event finds the closest one", () => {
-  const list = [event(1, 10_000), event(2, 17_000)];
-  assert.equal(eventNear(list, 16_500, 1000)?.id, 2);
-  assert.equal(eventNear(list, 9_500, 1000)?.id, 1);
-  assert.equal(eventNear(list, 5000, 1000), undefined);
+test("a click near a mark finds the beginning of the event", () => {
+  const mark = (from_ms: number, count = 1) => ({ from_ms, to_ms: from_ms + 5000, count, objects: ["person" as const], sure: true });
+  const list = [mark(10_000), mark(17_000), mark(30_000, 4)];
+  assert.equal(markNear(list, 16_500, 1000), 17_000);
+  assert.equal(markNear(list, 9_500, 1000), 10_000);
+  assert.equal(markNear(list, 14_000, 1000), 10_000);
+  assert.equal(markNear(list, 5000, 1000), undefined);
+  assert.equal(markNear(list, 30_500, 1000), 30_000);
+  assert.equal(markNear(list, 34_000, 1000), undefined, "several events, so the place itself");
+});
+
+test("marks say what was seen", () => {
+  const mark = { from_ms: 0, to_ms: 1, count: 3, objects: ["person" as const, "dog" as const], sure: true };
+  assert.equal(markTitle(mark), "Person and dog, 3 events");
+  assert.equal(markTitle({ ...mark, count: 1, objects: ["cat"], sure: false }), "Cat?");
 });
 
 test("a doubtful event says so and can be left out", () => {
@@ -117,5 +202,5 @@ test("a doubtful event says so and can be left out", () => {
   const choice = parseChoice("sure=1&object=dog");
   assert.equal(choice.sure, true);
   assert.equal(choiceAddress(choice), "?object=dog&sure=1");
-  assert.equal(choiceQuery(choice), "object=dog&hide_doubtful=true");
+  assert.equal(choiceQuery(choice, 0), "object=dog&hide_doubtful=true");
 });

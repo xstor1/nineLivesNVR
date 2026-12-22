@@ -19,6 +19,7 @@
     ["G", "Go to a day and time"],
     ["L", "Go to live"],
     ["E", "All events of this camera"],
+    ["P N", "Previous and next event"],
     ["S", "Save video or picture"],
     ["F", "Full screen"],
     ["1 to 99", "Show the camera with this number"],

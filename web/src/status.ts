@@ -1,6 +1,7 @@
 /** What the state of the system means in one sentence. */
 
 import type { Camera, Overview } from "./api.ts";
+import { OBJECTS } from "./events.ts";
 import { dayName, moment } from "./time.ts";
 
 /** Trying again after a failure is still a failure for the person who watches. */
@@ -20,6 +21,16 @@ export const lastSeen = (c: Camera): number | null => c.last_frame_ms ?? c.newes
 export function offlineSince(c: Camera, now: number): string {
   const seen = lastSeen(c);
   return seen === null ? "No picture yet" : `Offline since ${moment(seen, now)}`;
+}
+
+/** What the camera sees right now, such as "Person, car". */
+export const present = (c: Camera): string =>
+  (c.detect?.present ?? []).map((o, i) => (i ? OBJECTS[o][0].toLowerCase() : OBJECTS[o][0])).join(", ");
+
+/** The cameras of a group; all of them if nobody belongs to it. */
+export function inGroup(list: Camera[], group: string | undefined): Camera[] {
+  const some = list.filter((c) => c.group === group);
+  return group === undefined || some.length === 0 ? list : some;
 }
 
 export interface Summary {

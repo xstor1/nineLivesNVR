@@ -45,6 +45,21 @@ export function dayName(ms: number, now: number): string {
   });
 }
 
+/** "Tue, Dec 22", for places with little room. */
+export function shortDay(ms: number, now: number): string {
+  const sameYear = new Date(ms).getFullYear() === new Date(now).getFullYear();
+  return new Date(ms).toLocaleDateString("en-US", {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+    year: sameYear ? undefined : "numeric",
+  });
+}
+
+/** "from today", "from yesterday", "from Tue, Dec 22". */
+export const fromDay = (ms: number, now: number): string =>
+  `from ${ms >= startOfDay(now) ? "today" : ms >= startOfDay(now, -1) ? "yesterday" : shortDay(ms, now)}`;
+
 export function fullDay(ms: number): string {
   return new Date(ms).toLocaleDateString("en-US", {
     weekday: "long",
@@ -60,6 +75,13 @@ export function moment(ms: number, now: number): string {
   if (ms >= startOfDay(now)) return time;
   if (ms >= startOfDay(now, -1)) return `yesterday ${time}`;
   return `${dayName(ms, now)}, ${time}`;
+}
+
+/** The same inside of a sentence: "at 13:20", "yesterday at 13:20", "on December 22 at 13:20". */
+export function when(ms: number, now: number): string {
+  const time = `at ${clock(ms, false)}`;
+  if (ms >= startOfDay(now)) return time;
+  return ms >= startOfDay(now, -1) ? `yesterday ${time}` : `on ${dayName(ms, now)} ${time}`;
 }
 
 /** Reads 14:30, 14:30:05, 14.30, 1430 and 9, as seconds are rarely typed. */
@@ -87,8 +109,9 @@ export function month(ms: number): { days: number[]; empty: number } {
   };
 }
 
-/** The part of time that the bar shows. */
-export function view(at: number, span: number): Range {
+/** The part of time that the bar shows. With live video a day is the last 24 hours, not the empty rest of today. */
+export function view(at: number, span: number, live = false): Range {
+  if (span >= DAY && live) return [at - DAY, at];
   if (span >= DAY) return [startOfDay(at), startOfDay(at, 1)];
   return [at - span / 2, at + span / 2];
 }
@@ -138,6 +161,17 @@ export function wallColumns(count: number, width: number, height: number): numbe
     const rows = Math.ceil(count / columns);
     const w = Math.min(width / columns, (height / rows) * (16 / 9));
     if (w > size) [best, size] = [columns, w];
+  }
+  return best;
+}
+
+/** As many columns as fit, or a few less if that avoids an almost empty last row. */
+export function gridColumns(count: number, width: number, narrowest: number, gap: number): number {
+  const most = Math.max(Math.floor((width + gap) / (narrowest + gap)), 1);
+  const empty = (columns: number) => (columns - (count % columns)) % columns;
+  let best = Math.min(most, Math.max(count, 1));
+  for (let columns = best - 1; columns >= Math.max(most * 0.6, 2); columns--) {
+    if (empty(columns) < empty(best)) best = columns;
   }
   return best;
 }

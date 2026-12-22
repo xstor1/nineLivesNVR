@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { tick } from "svelte";
+  import Activity from "./Activity.svelte";
   import { getOverview, getSession, HttpError, logOut, type Overview, type Session } from "./api.ts";
   import CameraView from "./CameraView.svelte";
   import Cat from "./Cat.svelte";
@@ -17,9 +19,30 @@
   let hash = $state(location.hash);
 
   // `#camera/NAME` is live, `#camera/NAME/TIME` a moment that can be bookmarked or sent,
-  // `#events?object=dog` a list of events.
+  // `#events?object=dog` a list of events, `#wall?group=Outside` some of the cameras.
   const address = $derived(hash.slice(1).split("?"));
   const route = $derived((address[0] ?? "").split("/"));
+  const group = $derived(new URLSearchParams(address[1]).get("group") ?? undefined);
+  /** The page that a camera was opened from. */
+  let origin = $state("#home");
+
+  history.scrollRestoration = "manual";
+  const kind = (hash: string) => /^#(camera|events|wall|activity)/.exec(hash)?.[1] ?? "home";
+  let left = { hash: "", y: 0 };
+  /** Pages begin at the top, but who comes back from a camera continues where they were. */
+  async function moved() {
+    const [was, is] = [hash, location.hash];
+    const same = kind(was) === kind(is);
+    if (!same && kind(is) === "camera") {
+      left = { hash: was, y: window.scrollY };
+      origin = was || "#home";
+    }
+    const y = kind(was) === "camera" && left.hash === is ? left.y : 0;
+    hash = is;
+    if (same) return;
+    await tick();
+    window.scrollTo(0, y);
+  }
   const camera = $derived(
     route[0] === "camera" ? overview?.cameras.find((c) => c.name === route[1]) : undefined,
   );
@@ -72,7 +95,7 @@
   }
 </script>
 
-<svelte:window onhashchange={() => (hash = location.hash)} />
+<svelte:window onhashchange={moved} />
 
 {#snippet alarm(title: string, text: string)}
   <section class="alarm" role="alert">
@@ -108,17 +131,19 @@
   {#if route[0] === "wall"}
     <div class="screen">
       {@render alarms()}
-      <Wall {overview} {onlogout} />
+      <Wall {overview} {group} {onlogout} />
     </div>
   {:else}
     <main>
       {@render alarms()}
       {#if camera}
-        <CameraView {overview} {camera} {start} {onlogout} />
+        <CameraView {overview} {camera} {start} context={address[1] ?? ""} {origin} {onlogout} />
       {:else if route[0] === "events"}
         <EventList {overview} choice={parseChoice(address[1] ?? "")} {onlogout} />
+      {:else if route[0] === "activity"}
+        <Activity {overview} address={address[1] ?? ""} {onlogout} />
       {:else}
-        <Home {overview} {onlogout} />
+        <Home {overview} {group} {onlogout} />
       {/if}
     </main>
   {/if}

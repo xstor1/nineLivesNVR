@@ -6,15 +6,31 @@
   import Icon from "./Icon.svelte";
   import { time } from "./now.svelte.ts";
   import Picture from "./Picture.svelte";
-  import { history, summary, trouble } from "./status.ts";
-  import { clock } from "./time.ts";
+  import Groups from "./Groups.svelte";
+  import { numberKeys } from "./numbers.ts";
+  import { history, inGroup, present, summary, trouble } from "./status.ts";
+  import { clock, gridColumns } from "./time.ts";
 
-  let { overview, onlogout }: { overview: Overview; onlogout?: () => void } = $props();
+  let { overview, group, onlogout }: { overview: Overview; group?: string; onlogout?: () => void } = $props();
+  const cameras = $derived(inGroup(overview.cameras, group));
+  let width = $state(1200);
+  const columns = $derived(gridColumns(cameras.length, width, 300, 16));
+  const numbers = numberKeys(
+    () => overview.cameras.length,
+    (i) => (location.hash = `camera/${overview.cameras[i]?.name}`),
+  );
   const now = $derived(time.now);
   const health = $derived(summary(overview));
   const blind = $derived(detectionTrouble(overview, now));
   const back = $derived(history(overview.cameras, now));
 </script>
+
+<svelte:window
+  onkeydown={(e) => {
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (!(e.target instanceof HTMLElement && e.target.closest("input, select, dialog"))) numbers(e.key);
+  }}
+/>
 
 <Header title={health.title} href={health.camera && `#camera/${health.camera.name}`} {onlogout}>
   {#snippet lead()}<Cat size={44} />{/snippet}
@@ -26,16 +42,23 @@
   {#snippet actions()}
     <time class="desk digits"><span class="mute">Live</span> {clock(now)}</time>
     {#if overview.analyzer?.seen_ms}<a class="button events" href="#events">Events</a>{/if}
-    <a class="button icon" href="#wall" aria-label="Pictures only" title="Pictures only"><Icon name="full" /></a>
+    <a class="button icon" href="#wall{group ? `?${new URLSearchParams({ group })}` : ''}" aria-label="Pictures only" title="Pictures only"><Icon name="full" /></a>
   {/snippet}
 </Header>
 {#if blind}<p class="card blind">{blind}</p>{/if}
 
-<div class={["grid", overview.cameras.length < 5 && "few", overview.cameras.length === 1 && "one"]}>
-  {#each overview.cameras as camera (camera.name)}
-    <a class="card" href="#camera/{camera.name}">
-      <span class="picture"><Picture {camera} count={overview.cameras.length} /></span>
-      <span class="name" title={camera.title}>{camera.title}</span>
+<Groups cameras={overview.cameras} page="home" {group} />
+<div
+  class={["grid", cameras.length < 5 && "few", cameras.length === 1 && "one"]}
+  bind:clientWidth={width}
+  style:--columns={columns}
+>
+  {#each cameras as camera (camera.name)}
+    <a class={["card", present(camera) && "busy"]} href="#camera/{camera.name}">
+      <span class="picture"><Picture {camera} count={cameras.length} /></span>
+      <span class="name" title={camera.title}
+        ><span>{camera.title}</span>{#if present(camera)}<span class="small now">{present(camera)}</span>{/if}</span
+      >
       {#if trouble(camera, now) === "Not being saved"}<span class="name red">Not being saved</span>{/if}
     </a>
   {/each}
@@ -45,7 +68,7 @@
 <style>
   .grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr));
+    grid-template-columns: repeat(var(--columns), minmax(0, 1fr));
     gap: 16px;
   }
   .few {
@@ -70,14 +93,28 @@
     display: block;
     aspect-ratio: 16 / 9;
   }
+  /* Something is in front of the camera right now. */
+  a.busy {
+    border-color: var(--ink);
+    box-shadow: 0 0 0 1px var(--ink);
+  }
   .name {
-    display: block;
+    display: flex;
+    justify-content: space-between;
+    gap: 10px;
     padding: 11px 14px 12px;
-    overflow: hidden;
     font-weight: 500;
     line-height: 20px;
-    text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .name > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .now {
+    flex: none;
+    max-width: 60%;
+    line-height: 20px;
   }
   .name.red {
     padding-top: 0;

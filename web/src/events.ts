@@ -1,7 +1,17 @@
 /** What the list of events needs and no browser is involved in. */
 
-import type { Found, Overview } from "./api.ts";
-import { dayName, MINUTE, moment, SECOND, startOfDay } from "./time.ts";
+import type { Found, Mark, Overview, Page } from "./api.ts";
+import {
+  dayName,
+  MINUTE,
+  moment,
+  parseClock,
+  type Range,
+  SECOND,
+  shortDay,
+  startOfDay,
+  withClock,
+} from "./time.ts";
 
 export const OBJECTS = {
   person: ["Person", "People"],
@@ -23,10 +33,16 @@ export const LEAD = 3 * SECOND;
 
 export interface Choice {
   objects: ObjectName[];
-  camera?: string;
+  cameras: string[];
   zone?: string;
-  /** Any time of the day to show. */
+  /** Any time of the first day to show. */
   day?: number;
+  /** The last day, if there are more. */
+  until?: number;
+  /** Only this part of every day, in minutes after midnight. A night belongs to the day it begins. */
+  hours?: [from: number, to: number];
+  /** Leaves out what was shorter, in seconds. */
+  long?: number;
   /** What should be in the picture. */
   text?: string;
   /** Without events the language model doubts. */
@@ -35,16 +51,38 @@ export interface Choice {
 
 const isObject = (name: string): name is ObjectName => Object.hasOwn(OBJECTS, name);
 
+/** Reads what fields for dates write. While somebody types a year, it is 0002 for a moment. */
+export function parseDay(text: string): number | undefined {
+  const [year, month, day] = text.split("-").map(Number);
+  if (!year || !month || !day || year < 2000) return undefined;
+  const ms = new Date(year, month - 1, day).getTime();
+  return Number.isFinite(ms) ? ms : undefined;
+}
+
+function parseHours(text: string): [number, number] | undefined {
+  const [from, to] = text.split("-").map((t) => parseClock(t));
+  if (!from || !to) return undefined;
+  const hours: [number, number] = [from[0] * 60 + from[1], to[0] * 60 + to[1]];
+  return hours[0] === hours[1] ? undefined : hours;
+}
+const two = (n: number) => String(n).padStart(2, "0");
+/** 90 is 01:30. */
+export const hoursText = (minutes: number): string => `${two(Math.floor(minutes / 60))}:${two(minutes % 60)}`;
+
 /** The choice is a part of the address, so that it can be bookmarked and "back" returns to it. */
 export function parseChoice(address: string): Choice {
   const values = new URLSearchParams(address);
-  const [year, month, day] = (values.get("day") ?? "").split("-").map(Number);
-  const date = year && month && day ? new Date(year, month - 1, day).getTime() : undefined;
+  const list = (name: string) => (values.get(name) ?? "").split(",").filter(Boolean);
+  let [day, until] = [parseDay(values.get("day") ?? ""), parseDay(values.get("until") ?? "")];
+  if (day !== undefined && until !== undefined && until < day) [day, until] = [until, day];
   return {
-    objects: (values.get("object") ?? "").split(",").filter(isObject),
-    camera: values.get("camera") || undefined,
+    objects: list("object").filter(isObject),
+    cameras: list("camera"),
     zone: values.get("zone") || undefined,
-    day: date && Number.isFinite(date) ? date : undefined,
+    day: day ?? until,
+    until: until === day ? undefined : until,
+    hours: parseHours(values.get("hours") ?? ""),
+    long: Math.floor(Math.max(Number(values.get("long")) || 0, 0)) || undefined,
     text: values.get("text")?.trim() || undefined,
     sure: values.has("sure") || undefined,
   };
@@ -53,31 +91,73 @@ export function parseChoice(address: string): Choice {
 /** `2026-12-24`, as fields for dates write it. */
 export function dateText(ms: number): string {
   const d = new Date(ms);
-  const two = (n: number) => String(n).padStart(2, "0");
   return `${String(d.getFullYear()).padStart(4, "0")}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
 }
 
-export function choiceAddress({ objects, camera, zone, day, text: question, sure }: Choice): string {
+export function choiceAddress({ objects, cameras, zone, day, until, hours, long, text: question, sure }: Choice): string {
   const values = new URLSearchParams();
   if (question) values.set("text", question);
   if (objects.length) values.set("object", objects.join(","));
-  if (camera) values.set("camera", camera);
+  if (cameras.length) values.set("camera", cameras.join(","));
   if (zone) values.set("zone", zone);
   if (day !== undefined) values.set("day", dateText(day));
+  if (day !== undefined && until !== undefined) values.set("until", dateText(until));
+  if (hours) values.set("hours", hours.map(hoursText).join("-"));
+  if (long) values.set("long", String(long));
   if (sure) values.set("sure", "1");
-  const text = values.toString().replaceAll("%2C", ",");
+  const text = values.toString().replaceAll("%2C", ",").replaceAll("%3A", ":");
   return text && `?${text}`;
 }
 
-/** The same choice as the server understands it. */
-export function choiceQuery(choice: Choice): string {
-  const values = new URLSearchParams(choiceAddress({ ...choice, day: undefined, sure: undefined }));
-  if (choice.day !== undefined) {
-    values.set("from", String(startOfDay(choice.day)));
-    values.set("to", String(startOfDay(choice.day, 1)));
+/** How many days are searched if only hours are chosen. */
+export const DAYS = 31;
+/** The server does not accept more. */
+const MOST_DAYS = 62;
+
+/** The times to search. Days with a clock change are shorter or longer, so the calendar counts. */
+export function periods({ day, until, hours }: Choice, now: number): Range[] {
+  if (day === undefined && !hours) return [];
+  const last = startOfDay(until ?? day ?? now);
+  if (!hours) return [[startOfDay(day ?? now), startOfDay(last, 1)]];
+  const [from, to] = hours;
+  const first = day === undefined ? startOfDay(last, 1 - DAYS) : startOfDay(day);
+  const list: Range[] = [];
+  for (let d = last; d >= first && list.length < MOST_DAYS; d = startOfDay(d, -1)) {
+    const at = (day: number, minutes: number) => withClock(day, [Math.floor(minutes / 60), minutes % 60, 0]);
+    list.push([at(d, from), at(to > from ? d : startOfDay(d, 1), to)]);
   }
-  if (choice.sure) values.set("hide_doubtful", "true");
-  return values.toString();
+  return list.filter(([a, b]) => a < b).reverse();
+}
+
+/** The same choice as the server understands it. */
+export function choiceQuery(choice: Choice, now: number): string {
+  const { objects, cameras, zone, long, text, sure } = choice;
+  const values = new URLSearchParams();
+  if (text) values.set("text", text);
+  if (objects.length) values.set("object", objects.join(","));
+  if (cameras.length) values.set("camera", cameras.join(","));
+  if (zone) values.set("zone", zone);
+  const times = periods(choice, now);
+  if (times.length) values.set("periods", times.map((t) => t.join("-")).join(","));
+  if (long) values.set("min_ms", String(long * SECOND));
+  if (sure) values.set("hide_doubtful", "true");
+  return values.toString().replaceAll("%2C", ",");
+}
+
+/** The night that ended this morning, or the one before if this one has only begun. */
+export const lastNight = (now: number): Pick<Choice, "day" | "until" | "hours"> => ({
+  day: startOfDay(now, -1),
+  until: undefined,
+  hours: [22 * 60, 6 * 60],
+});
+
+/** The chosen time in a few words. */
+export function timeText({ day, until, hours }: Choice, now: number): string {
+  const name = (ms: number) =>
+    startOfDay(ms) === startOfDay(now) ? "Today" : startOfDay(ms) === startOfDay(now, -1) ? "Yesterday" : shortDay(ms, now);
+  const days = day === undefined ? "" : until === undefined ? name(day) : `${name(day)} to ${name(until).replace(/^[TY]/, (c) => c.toLowerCase())}`;
+  const part = hours ? hours.map(hoursText).join("–") : "";
+  return [days, part].filter(Boolean).join(", ");
 }
 
 /** Newest first, each once, in its latest state. */
@@ -86,14 +166,57 @@ export function merge(known: Found[], news: Found[]): Found[] {
   return [...all.values()].sort((a, b) => b.start_ms - a.start_ms || b.id - a.id);
 }
 
-/** Brings what is shown up to date and keeps newer events apart, so that nothing moves under a finger. */
-export function update(shown: Found[], page: Found[]): { shown: Found[]; waiting: Found[] } {
+/**
+ * Brings what is shown up to date and keeps newer events apart, so that nothing moves under a finger.
+ * `page` holds the newest events; `next` says that there are older ones. `hole` means that
+ * events may be missing between the page and what is shown.
+ */
+export function update(
+  shown: Found[],
+  { events: page, next }: Page,
+): { shown: Found[]; waiting: Found[]; hole: boolean } {
   const first = shown[0];
-  if (!first) return { shown: page, waiting: [] };
+  if (!first) return { shown: page, waiting: [], hole: false };
   const known = new Set(shown.map((e) => e.id));
+  const latest = new Set(page.map((e) => e.id));
+  const oldest = next === null ? undefined : page.at(-1);
+  if (oldest && oldest.start_ms > first.start_ms) return { shown, waiting: page, hole: true };
+  // What the server leaves out now does not fit the choice any more, for example because it is doubted.
+  const still = shown.filter((e) => latest.has(e.id) || (oldest && e.start_ms <= oldest.start_ms));
   // An event begins a little before it is found, so it may belong between the known ones.
   const waiting = page.filter((e) => !known.has(e.id) && e.start_ms > (shown.at(-1)?.start_ms ?? 0));
-  return { shown: merge(shown, page.filter((e) => known.has(e.id))), waiting };
+  return { shown: merge(still, page.filter((e) => known.has(e.id))), waiting, hole: false };
+}
+
+/** Events that belong together, such as somebody who walks in and out. */
+export interface Visit {
+  /** Newest first. */
+  events: Found[];
+  /** The one with the best picture. */
+  best: Found;
+}
+
+/** So much time may pass between two events of one visit. */
+const PAUSE = 2 * MINUTE;
+
+/** Joins events of the same kind that follow closely, unless they are in `apart`. */
+export function visits(events: Found[], apart: ReadonlySet<number> = new Set()): Visit[] {
+  const list: Visit[] = [];
+  const open = new Map<string, Visit>();
+  for (const e of events) {
+    const kind = `${e.camera} ${e.object} ${isDoubtful(e)}`;
+    const visit = open.get(kind);
+    const later = visit?.events.at(-1);
+    if (visit && later && !apart.has(e.id) && later.start_ms - e.last_ms < PAUSE) {
+      visit.events.push(e);
+      if (e.score > visit.best.score) visit.best = e;
+    } else {
+      const fresh = { events: [e], best: e };
+      list.push(fresh);
+      open.set(kind, fresh);
+    }
+  }
+  return list;
 }
 
 export interface Day {
@@ -145,13 +268,26 @@ export function detectionTrouble({ analyzer, cameras }: Overview, now: number): 
     : `Detection does not work on ${blind.length} cameras.`;
 }
 
-/** The event to jump to from a place on the time bar. */
-export function eventNear(events: Found[], ms: number, tolerance: number): Found | undefined {
-  let best: Found | undefined;
-  for (const e of events) {
-    if (ms < e.start_ms - tolerance || ms > e.last_ms + tolerance) continue;
-    if (!best || Math.abs(e.start_ms - ms) < Math.abs(best.start_ms - ms)) best = e;
-  }
-  return best;
+/** What was seen, such as "Person and dog, 3 times". */
+export function markTitle({ objects, count, sure }: Mark): string {
+  const names = objects.map((o, i) => (i ? OBJECTS[o][0].toLowerCase() : OBJECTS[o][0]));
+  const last = names.length > 1 ? ` and ${names.pop()}` : "";
+  return `${names.join(", ")}${last}${sure ? "" : "?"}${count > 1 ? `, ${count} events` : ""}`;
 }
 
+/** Where to jump to from a place on the time bar. Inside a long mark the place itself counts. */
+export function markNear(marks: Mark[], ms: number, tolerance: number): number | undefined {
+  let best: Mark | undefined;
+  for (const m of marks) {
+    if (ms < m.from_ms - tolerance || ms > m.to_ms + tolerance) continue;
+    if (!best || Math.abs(m.from_ms - ms) < Math.abs(best.from_ms - ms)) best = m;
+  }
+  if (!best || (best.count > 1 && ms - best.from_ms > tolerance)) return undefined;
+  return best.from_ms;
+}
+
+/**
+ * How similar the best picture is if the thing is really there. Measured on the demo only: 0.13 for
+ * something present, 0.07 for something absent. So it decides about a sentence, not about results.
+ */
+export const FITS = 0.1;

@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Camera, Overview } from "./api.ts";
-import { history, isOffline, offlineSince, summary, trouble } from "./status.ts";
+import { history, inGroup, isOffline, offlineSince, present, summary, trouble } from "./status.ts";
 
 const NOW = new Date(2026, 11, 22, 14, 32).getTime();
 
 const camera = (title: string, change: Partial<Camera> = {}): Camera => ({
   name: title.toLowerCase(),
   title,
+  group: null,
   state: "recording",
   error: null,
   last_frame_ms: NOW,
@@ -70,4 +71,17 @@ test("history reaches to the oldest recording of any camera", () => {
   const [a, b] = [new Date(2026, 10, 28).getTime(), new Date(2026, 11, 1).getTime()];
   assert.equal(history([camera("A", { oldest_ms: b }), camera("B", { oldest_ms: a }), camera("C")], NOW), "Recordings go back to November 28.");
   assert.equal(history([camera("A")], NOW), "");
+});
+
+test("what is in front of a camera is one short text", () => {
+  const detect = { state: "running" as const, error: null, zones: [], motion_ms: 0, present: ["person" as const, "car" as const] };
+  assert.equal(present(camera("Gate", { detect })), "Person, car");
+  assert.equal(present(camera("Gate")), "");
+});
+
+test("a group that does not exist hides nothing", () => {
+  const list = [camera("Gate", { group: "Outside" }), camera("Hall")];
+  assert.deepEqual(inGroup(list, "Outside").map((c) => c.title), ["Gate"]);
+  assert.equal(inGroup(list, "Garage").length, 2);
+  assert.equal(inGroup(list, undefined).length, 2);
 });
