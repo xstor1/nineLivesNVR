@@ -1,0 +1,109 @@
+# Acceptance test of recording: a day with a fault about every hour. The limit
+# is reached after half a day, so old recordings are being deleted as well.
+name = "nvr-day"
+sut = "nvr"
+warmup_s = 60
+duration_s = 86400
+cooldown_s = 90
+max_gb = 700
+
+[[fault]]
+at_s = 3600
+camera = "cam02"
+kind = "outage"
+duration_s = 300
+
+[[fault]]
+at_s = 7200
+kind = "kill"
+
+[[fault]]
+at_s = 10800
+camera = "cam03"
+kind = "freeze"
+duration_s = 60
+
+[[fault]]
+at_s = 14400
+camera = "cam04"
+kind = "packet_loss"
+duration_s = 120
+percent = 3
+
+[[fault]]
+at_s = 18000
+camera = "cam07"
+kind = "restart"
+
+[[fault]]
+at_s = 21600
+kind = "clock_step"
+duration_s = 60
+offset_s = -2
+
+[[fault]]
+at_s = 25200
+camera = "cam01"
+kind = "resolution_change"
+duration_s = 600
+
+[[fault]]
+at_s = 28800
+kind = "kill"
+
+[[fault]]
+at_s = 36000
+camera = "cam05"
+kind = "outage"
+duration_s = 1800
+
+[[fault]]
+at_s = 39600
+camera = "cam12"
+kind = "packet_loss"
+duration_s = 120
+percent = 3
+
+[[fault]]
+at_s = 43200
+kind = "clock_step"
+duration_s = 120
+offset_s = 3600
+
+[[fault]]
+at_s = 46800
+camera = "cam16"
+kind = "freeze"
+duration_s = 30
+
+[[fault]]
+at_s = 54000
+kind = "kill"
+
+[[fault]]
+at_s = 57600
+camera = "cam11"
+kind = "outage"
+duration_s = 60
+
+[[fault]]
+at_s = 61200
+camera = "cam09"
+kind = "packet_loss"
+duration_s = 300
+percent = 10
+
+[[fault]]
+at_s = 64800
+camera = "cam13"
+kind = "restart"
+
+[[fault]]
+at_s = 72000
+camera = "cam06"
+kind = "resolution_change"
+duration_s = 60
+
+[[fault]]
+at_s = 79200
+kind = "kill"

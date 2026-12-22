@@ -1,5 +1,6 @@
 //! Test environment: simulated cameras, faults, measurements and reports.
 
+mod collect;
 mod config;
 mod docker;
 mod eval;
@@ -153,7 +154,15 @@ mod tests {
         let clips = Clips::load(&dir.join("clips.toml")).unwrap();
         let cameras = config::load_cameras(&dir.join("cameras.toml"), &clips).unwrap();
         assert_eq!(cameras.len(), 16);
-        for name in ["smoke", "clean", "full", "frigate"] {
+        for name in [
+            "smoke",
+            "clean",
+            "full",
+            "frigate",
+            "nvr-smoke",
+            "nvr-full",
+            "nvr-day",
+        ] {
             Scenario::load(&dir.join(format!("scenarios/{name}.toml")), &cameras).unwrap();
         }
     }

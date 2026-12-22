@@ -1,0 +1,54 @@
+# Quick check of `nvr record`: every kind of fault once.
+name = "nvr-smoke"
+sut = "nvr"
+warmup_s = 20
+duration_s = 200
+cooldown_s = 20
+
+[[fault]]
+at_s = 10
+camera = "cam02"
+kind = "outage"
+duration_s = 15
+
+[[fault]]
+at_s = 20
+camera = "cam03"
+kind = "freeze"
+duration_s = 12
+
+[[fault]]
+at_s = 30
+camera = "cam04"
+kind = "packet_loss"
+duration_s = 10
+percent = 5
+
+[[fault]]
+at_s = 35
+camera = "cam12"
+kind = "packet_loss"
+duration_s = 10
+percent = 5
+
+[[fault]]
+at_s = 50
+camera = "cam01"
+kind = "resolution_change"
+duration_s = 20
+
+[[fault]]
+at_s = 100
+kind = "clock_step"
+duration_s = 20
+offset_s = 3600
+
+# After the clock step on purpose: shifted frames must not confuse the evaluation.
+[[fault]]
+at_s = 130
+camera = "cam07"
+kind = "restart"
+
+[[fault]]
+at_s = 165
+kind = "kill"

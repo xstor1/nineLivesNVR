@@ -97,6 +97,8 @@ pub enum Sut {
     Reference,
     /// Separate Frigate instance, for comparison.
     Frigate,
+    /// `nvr record` from this repository.
+    Nvr,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -124,6 +126,8 @@ pub enum FaultKind {
         duration_s: u64,
         offset_s: i64,
     },
+    /// The recorder is killed without a chance to clean up and started again.
+    Kill,
 }
 
 impl FaultKind {
@@ -134,7 +138,7 @@ impl FaultKind {
             | Self::PacketLoss { duration_s, .. }
             | Self::ResolutionChange { duration_s }
             | Self::ClockStep { duration_s, .. } => *duration_s,
-            Self::Restart => 0,
+            Self::Restart | Self::Kill => 0,
         }
     }
     pub fn label(&self) -> &'static str {
@@ -143,14 +147,15 @@ impl FaultKind {
             Self::Freeze { .. } => "freeze",
             Self::PacketLoss { .. } => "packet_loss",
             Self::Restart => "restart",
+            Self::Kill => "kill",
             Self::ResolutionChange { .. } => "resolution_change",
             Self::ClockStep { .. } => "clock_step",
         }
     }
 }
 
-/// `at_s` counts from the start of the measured period. A clock step hits the
-/// recorder and therefore has no camera; every other fault needs one.
+/// `at_s` counts from the start of the measured period. Clock steps and kills hit
+/// the recorder and therefore have no camera; every other fault needs one.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Fault {
     pub at_s: u64,
@@ -169,6 +174,8 @@ pub struct Scenario {
     /// Time the recorder keeps running after the measured period, so that it
     /// can finish segments that started inside it.
     pub cooldown_s: u64,
+    /// Limit for `nvr record`, which then deletes its oldest recordings.
+    pub max_gb: Option<f64>,
     #[serde(default)]
     pub fault: Vec<Fault>,
 }
@@ -281,12 +288,15 @@ impl Scenario {
                 (FaultKind::ClockStep { offset_s, .. }, None) => {
                     ensure!(*offset_s != 0, "clock_step needs a non-zero offset_s");
                     ensure!(
-                        self.sut == Sut::Reference,
-                        "clock_step needs the reference recorder"
+                        self.sut != Sut::Frigate,
+                        "clock_step does not work with Frigate"
                     );
                 }
-                (FaultKind::ClockStep { .. }, Some(_)) => {
-                    bail!("clock_step affects the recorder, remove `camera`")
+                (FaultKind::Kill, None) => {
+                    ensure!(self.sut == Sut::Nvr, "kill needs the nvr recorder");
+                }
+                (FaultKind::ClockStep { .. } | FaultKind::Kill, Some(_)) => {
+                    bail!("{what} affects the recorder, remove `camera`")
                 }
                 (_, None) => bail!("{what} at {} s needs a camera", f.at_s),
                 (kind, Some(name)) => {

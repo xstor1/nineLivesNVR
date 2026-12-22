@@ -5,6 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::sleep;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -15,8 +16,8 @@ use crate::docker::{self, Container};
 use crate::frames::{SourceClip, output};
 use crate::gaps::{self, Window};
 use crate::monitor::Monitor;
-use crate::report::{CameraReport, FaultReport, Report, summarize};
-use crate::{frigate, recordings};
+use crate::report::{CameraReport, FaultReport, MAX_LOST_S, Report, summarize};
+use crate::{collect, frigate, recordings};
 
 const SAMPLE_EVERY: Duration = Duration::from_secs(2);
 /// Time a recorder has to pick a camera up again before it counts as its fault.
@@ -39,8 +40,9 @@ pub struct Options {
     pub keep_recordings: bool,
 }
 
-/// Index of a fault and how long a camera needed to recover from it.
-type Recovery = Vec<(usize, Option<f64>)>;
+/// Index of a fault, how long a camera needed to recover from it, and what was
+/// lost before it if the recorder was killed.
+type Recovery = Vec<(usize, Option<f64>, Option<f64>)>;
 
 struct ActiveFault {
     kind: FaultKind,
@@ -104,7 +106,8 @@ impl Options {
         for c in &self.cameras {
             kbit += f64::from(self.clips.encoding(&c.main)?.bitrate_k);
         }
-        Ok(kbit * seconds / 8e6)
+        let all = kbit * seconds / 8e6;
+        Ok(s.max_gb.map_or(all, |max| all.min(max)))
     }
 
     fn check_disk(&self) -> Result<()> {
@@ -154,6 +157,23 @@ impl Options {
         Ok(container)
     }
 
+    fn nvr_config(&self) -> String {
+        let mut text = "[storage]\nrecordings = \"/recordings\"\ndata = \"/data\"\n".to_owned();
+        text += &format!("min_free_gb = {}\n", self.min_free_gb);
+        if let Some(max) = self.scenario.max_gb {
+            text += &format!("max_gb = {max}\n");
+        }
+        for c in &self.cameras {
+            text += &format!(
+                "\n[[camera]]\nname = \"{0}\"\nmain = \"rtsp://{0}:8554/main\"\n\
+                 sub = \"rtsp://{0}:8554/sub\"\ntransport = \"{1}\"\n",
+                c.name,
+                c.transport.as_str()
+            );
+        }
+        text
+    }
+
     fn start_recorder(&self, dir: &Path) -> Result<Container> {
         let container = Container::new("recorder");
         match self.scenario.sut {
@@ -177,6 +197,26 @@ impl Options {
                         .map(|c| format!("{}:{}", c.name, c.transport.as_str())),
                 );
                 container.start(&options, &self.image, &args)?;
+            }
+            Sut::Nvr => {
+                let config = self.out.join("nvr.toml");
+                let data = self.out.join("nvr-data");
+                fs::write(&config, self.nvr_config())?;
+                fs::create_dir_all(&data)?;
+                let mut options = strings(&["--init", "--memory", "4g"]);
+                for mount in [
+                    format!("{}:/recordings", dir.display()),
+                    format!("{}:/data", data.display()),
+                    format!("{}:/etc/nvr/nvr.toml:ro", config.display()),
+                ] {
+                    options.extend(["-v".into(), mount]);
+                }
+                let script = format!(
+                    "echo +0 > {FAKETIME_FILE}; exec env FAKETIME_TIMESTAMP_FILE={FAKETIME_FILE} \
+                     FAKETIME_NO_CACHE=1 FAKETIME_DONT_FAKE_MONOTONIC=1 \
+                     LD_PRELOAD=/usr/local/lib/libfaketime.so.1 nvr record"
+                );
+                container.start(&options, &self.image, &strings(&["sh", "-c", &script]))?;
             }
             Sut::Frigate => {
                 let model = self
@@ -238,6 +278,11 @@ fn switch(
                 format!("echo {profile} > /tmp/profile-main; kill $(cat /tmp/publisher-main.pid)"),
             )
         }
+        (FaultKind::Kill, true) => {
+            recorder.action(&["kill", "-s", "KILL"])?;
+            recorder.action(&["start"])
+        }
+        (FaultKind::Kill, false) => Ok(()),
         (FaultKind::ClockStep { offset_s, .. }, _) => {
             let offset = if on { *offset_s } else { 0 };
             shell(recorder, format!("echo {offset:+} > {FAKETIME_FILE}"))
@@ -268,13 +313,44 @@ fn execute(options: &Options) -> Result<bool> {
     let recording_dir = options.out.join("recordings");
     fs::create_dir_all(&recording_dir)?;
 
+    if scenario.sut != Sut::Nvr {
+        return measure(options, &recording_dir, || Ok(BTreeMap::new()));
+    }
+    let mut cameras = Vec::new();
+    for c in &options.cameras {
+        cameras.push((c.name.clone(), options.clips.encoding(&c.main)?.codec));
+    }
+    let ended = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let collector = scope.spawn(|| collect::collect(&recording_dir, &cameras, &ended));
+        let result = measure(options, &recording_dir, || {
+            ended.store(true, Ordering::SeqCst);
+            match collector.join() {
+                Ok(collected) => Ok(collected),
+                Err(_) => bail!("reading the recordings failed"),
+            }
+        });
+        ended.store(true, Ordering::SeqCst);
+        result
+    })
+}
+
+type AllCollected = BTreeMap<String, collect::Collected>;
+
+fn measure(
+    options: &Options,
+    recording_dir: &Path,
+
+    collected: impl FnOnce() -> Result<AllCollected>,
+) -> Result<bool> {
+    let scenario = &options.scenario;
     println!("starting {} cameras", options.cameras.len());
     let mut cameras = BTreeMap::new();
     for c in &options.cameras {
         cameras.insert(c.name.as_str(), options.start_camera(c)?);
     }
     sleep(Duration::from_secs(3));
-    let recorder = options.start_recorder(&recording_dir)?;
+    let recorder = options.start_recorder(recording_dir)?;
     println!("warming up for {} s", scenario.warmup_s);
     sleep(Duration::from_secs(scenario.warmup_s));
     ensure!(recorder.running()?, "the recorder stopped during warm-up");
@@ -297,6 +373,7 @@ fn execute(options: &Options) -> Result<bool> {
     let mut events = events.into_iter().peekable();
     let mut faults: BTreeMap<usize, ActiveFault> = BTreeMap::new();
     let mut recorder_stopped = false;
+
     let mut round = 0u64;
 
     println!("measuring for {} s", scenario.duration_s);
@@ -343,16 +420,17 @@ fn execute(options: &Options) -> Result<bool> {
     recorder_stopped |= !recorder.running()?;
     recorder.action(&["stop", "-t", "30"])?;
     fs::write(options.out.join("recorder.log"), recorder.logs()?)?;
-    let recorded_gb = used_gb(&recording_dir)?;
+    let recorded_gb = used_gb(recording_dir)?;
 
     println!("comparing recordings with the source");
     let faults: Vec<_> = faults.into_values().collect();
-    let (cameras, faults) = compare(options, &recording_dir, (start, end), &faults)?;
+    let (cameras, faults) = compare(options, recording_dir, &collected()?, (start, end), &faults)?;
     let report = Report {
         scenario: scenario.name.clone(),
         recorder: match scenario.sut {
             Sut::Reference => "FFmpeg reference recorder (checks the test environment)".into(),
             Sut::Frigate => format!("Frigate, {}", options.frigate_image),
+            Sut::Nvr => "nvr record".into(),
         },
         command: std::env::args().collect::<Vec<_>>().join(" "),
         hardware: hardware(&monitor),
@@ -367,7 +445,7 @@ fn execute(options: &Options) -> Result<bool> {
     report.write(&options.out)?;
     println!("\n{}", report.markdown()?);
     if !options.keep_recordings {
-        fs::remove_dir_all(&recording_dir)?;
+        fs::remove_dir_all(recording_dir)?;
     }
     Ok(report.passed())
 }
@@ -375,6 +453,7 @@ fn execute(options: &Options) -> Result<bool> {
 fn compare(
     options: &Options,
     dir: &Path,
+    collected: &AllCollected,
     period: (f64, f64),
     faults: &[ActiveFault],
 ) -> Result<(Vec<CameraReport>, Vec<FaultReport>)> {
@@ -396,32 +475,53 @@ fn compare(
                 e.codec,
             )?);
         }
-        let segments = match options.scenario.sut {
-            Sut::Reference => recordings::reference(&dir.join(&c.name))?,
-            Sut::Frigate => recordings::frigate(&dir.join("media"), &c.name)?,
+        let empty = collect::Collected::default();
+        let from_disk;
+        let (frames, segments, unreadable_segments) = match options.scenario.sut {
+            Sut::Nvr => {
+                let c = collected.get(&c.name).unwrap_or(&empty);
+                (&c.frames, c.segments, c.unreadable)
+            }
+            sut => {
+                let list = if sut == Sut::Frigate {
+                    recordings::frigate(&dir.join("media"), &c.name)?
+                } else {
+                    recordings::reference(&dir.join(&c.name))?
+                };
+                let (frames, unreadable) = recordings::read(&list, main.codec);
+                from_disk = frames;
+                (&from_disk, list.len(), unreadable)
+            }
         };
-        let (frames, unreadable_segments) = recordings::read(&segments, main.codec);
         let own = |f: &ActiveFault| f.camera.as_deref().is_none_or(|name| name == c.name);
         let windows: Vec<_> = faults
             .iter()
             .filter(|f| own(f))
             .map(|f| Window {
-                start: f.start - 1.0,
+                // What a killed recorder loses is limited separately.
+                start: f.start
+                    - if f.kind == FaultKind::Kill {
+                        MAX_LOST_S
+                    } else {
+                        1.0
+                    },
                 // Recording can only resume at a keyframe.
                 end: f.end + RECOVERY_S + main.gop_s(),
                 label: f.kind.label().into(),
             })
             .collect();
-        let analysis = gaps::analyze(&clips, &frames, period, slack, &windows);
+        let analysis = gaps::analyze(&clips, frames, period, slack, &windows);
         let recovery = faults
             .iter()
             .enumerate()
             // Moving the clock does not interrupt the cameras.
             .filter(|(_, f)| own(f) && !matches!(f.kind, FaultKind::ClockStep { .. }))
-            .map(|(i, f)| (i, gaps::recovery(&clips, &frames, f.end)))
+            .map(|(i, f)| {
+                let lost = (f.kind == FaultKind::Kill).then(|| gaps::lost_before(frames, f.start));
+                (i, gaps::recovery(&clips, frames, f.end), lost)
+            })
             .collect();
         let camera = c.name.clone();
-        let segments = segments.len();
         Ok((
             CameraReport {
                 camera,
@@ -458,9 +558,14 @@ fn compare(
 
     let mut reports = Vec::new();
     let mut recovery: BTreeMap<usize, Option<f64>> = BTreeMap::new();
+    let mut lost: BTreeMap<usize, f64> = BTreeMap::new();
     for (report, times) in done {
         reports.push(report);
-        for (i, time) in times {
+        for (i, time, before) in times {
+            if let Some(before) = before {
+                let worst = lost.entry(i).or_insert(before);
+                *worst = worst.max(before);
+            }
             // The slowest camera counts; one that never came back beats them all.
             let worst = recovery.entry(i).or_insert(Some(0.0));
             *worst = worst.zip(time).map(|(a, b)| a.max(b));
@@ -476,6 +581,7 @@ fn compare(
             start: f.start,
             end: f.end,
             recovery_s: recovery.get(&i).copied().flatten(),
+            lost_before_s: lost.get(&i).copied(),
         })
         .collect();
     Ok((reports, faults))

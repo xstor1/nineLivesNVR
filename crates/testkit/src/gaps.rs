@@ -185,6 +185,12 @@ pub fn recovery(clips: &[SourceClip], frames: &[RecordedFrame], end: f64) -> Opt
     frames[after..].iter().find(intact).map(|f| f.time - end)
 }
 
+/// Seconds between the last frame recorded before `start` and `start`.
+pub fn lost_before(frames: &[RecordedFrame], start: f64) -> f64 {
+    let times = frames.iter().map(|f| f.time).filter(|t| *t <= start);
+    start - times.fold(f64::NEG_INFINITY, f64::max)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -314,6 +320,13 @@ mod tests {
         let f = frames([999, 1, 2, 3]);
         let a = analyze(&[clip(0)], &f, (101.0, 103.0), 3600.0, &[]);
         assert_eq!((a.anomalies.len(), a.damaged_frames), (0, 0));
+    }
+
+    #[test]
+    fn loss_before_a_kill_is_measured_to_the_last_frame() {
+        let f = frames([0, 1, 2]);
+        assert_eq!(lost_before(&f, 104.5), 2.5);
+        assert_eq!(lost_before(&[], 104.5), f64::INFINITY);
     }
 
     #[test]

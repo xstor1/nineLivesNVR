@@ -1,0 +1,93 @@
+# The faults of `full` against `nvr record`, which is also killed twice.
+name = "nvr-full"
+sut = "nvr"
+warmup_s = 30
+duration_s = 660
+cooldown_s = 30
+
+[[fault]]
+at_s = 30
+camera = "cam02"
+kind = "outage"
+duration_s = 30
+
+[[fault]]
+at_s = 45
+camera = "cam15"
+kind = "outage"
+duration_s = 30
+
+[[fault]]
+at_s = 90
+camera = "cam03"
+kind = "freeze"
+duration_s = 20
+
+[[fault]]
+at_s = 100
+camera = "cam05"
+kind = "freeze"
+duration_s = 20
+
+[[fault]]
+at_s = 150
+camera = "cam04"
+kind = "packet_loss"
+duration_s = 30
+percent = 3
+
+[[fault]]
+at_s = 150
+camera = "cam12"
+kind = "packet_loss"
+duration_s = 30
+percent = 3
+
+[[fault]]
+at_s = 160
+camera = "cam09"
+kind = "packet_loss"
+duration_s = 30
+percent = 10
+
+[[fault]]
+at_s = 230
+camera = "cam07"
+kind = "restart"
+
+[[fault]]
+at_s = 235
+camera = "cam13"
+kind = "restart"
+
+[[fault]]
+at_s = 280
+camera = "cam01"
+kind = "resolution_change"
+duration_s = 40
+
+[[fault]]
+at_s = 400
+kind = "clock_step"
+duration_s = 30
+offset_s = 3600
+
+[[fault]]
+at_s = 500
+camera = "cam02"
+kind = "outage"
+duration_s = 20
+
+[[fault]]
+at_s = 500
+camera = "cam11"
+kind = "outage"
+duration_s = 20
+
+[[fault]]
+at_s = 340
+kind = "kill"
+
+[[fault]]
+at_s = 600
+kind = "kill"

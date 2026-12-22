@@ -28,7 +28,12 @@ pub struct FaultReport {
     pub end: f64,
     /// Seconds from the end of the fault to the first intact recorded frame.
     pub recovery_s: Option<f64>,
+    /// After a kill: seconds of video before it that did not survive.
+    pub lost_before_s: Option<f64>,
 }
+
+/// Most a killed recorder may lose of what it had received.
+pub const MAX_LOST_S: f64 = 10.0;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Stats {
@@ -80,7 +85,11 @@ impl Report {
 
     pub fn passed(&self) -> bool {
         let unreadable: u64 = self.cameras.iter().map(|c| c.unreadable_segments).sum();
-        self.unplanned() == 0 && unreadable == 0 && !self.recorder_stopped
+        let lost = self.faults.iter().filter_map(|f| f.lost_before_s);
+        self.unplanned() == 0
+            && unreadable == 0
+            && !self.recorder_stopped
+            && lost.fold(0.0, f64::max) <= MAX_LOST_S
     }
 
     pub fn write(&self, dir: &Path) -> Result<()> {
@@ -176,10 +185,11 @@ impl Report {
                     f.kind,
                     f.camera.as_deref().unwrap_or("recorder"),
                     f.end - f.start,
-                    match f.recovery_s {
-                        Some(s) => format!("{s:.1} s"),
-                        None if f.kind == "clock_step" => "not applicable".into(),
-                        None => "not at all".into(),
+                    match (f.recovery_s, f.lost_before_s) {
+                        (Some(s), Some(lost)) => format!("{s:.1} s, lost {lost:.1} s before"),
+                        (Some(s), None) => format!("{s:.1} s"),
+                        _ if f.kind == "clock_step" => "not applicable".into(),
+                        _ => "not at all".into(),
                     }
                 )?;
             }
