@@ -12,15 +12,16 @@ export interface Camera {
   state: "connecting" | "recording" | "waiting";
   error: string | null;
   last_frame_ms: number | null;
-  codec: string;
+  /** Start of the oldest and end of the newest recording. */
+  oldest_ms: number | null;
+  newest_ms: number | null;
   width: number;
   height: number;
-  lost_packets: number;
 }
 
 export interface Overview {
   now_ms: number;
-  recorder: { running: boolean; free_bytes: number; error: string | null };
+  recorder: { running: boolean; seen_ms: number; free_bytes: number; error: string | null };
   cameras: Camera[];
 }
 
@@ -53,10 +54,16 @@ export async function logOut(): Promise<void> {
   await request("/api/logout", { method: "POST" });
 }
 
+/** Players report fractions of a millisecond, the server takes whole ones. */
+const period = (from: number, to: number) => `from=${Math.floor(from)}&to=${Math.ceil(to)}`;
+
 export async function getRanges(camera: string, from: number, to: number): Promise<Range[]> {
-  const response = await request(`/api/cameras/${camera}/recordings?from=${from}&to=${to}`);
+  const response = await request(rangesUrl(camera, from, to));
   return (await response.json()).ranges;
 }
 
+export const rangesUrl = (camera: string, from: number, to: number): string =>
+  `/api/cameras/${camera}/recordings?${period(from, to)}`;
+
 export const playlistUrl = (camera: string, from: number, to: number): string =>
-  `/api/cameras/${camera}/playlist.m3u8?from=${Math.floor(from)}&to=${Math.floor(to)}`;
+  `/api/cameras/${camera}/playlist.m3u8?${period(from, to)}`;

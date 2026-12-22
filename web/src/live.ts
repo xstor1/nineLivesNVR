@@ -6,6 +6,8 @@ const CODECS = ["avc1.640029", "avc1.64002A", "avc1.640033", "hvc1.1.6.L153.B0",
 const RETRY_MS = 5000;
 /** A viewer further behind than this is moved to the present. */
 const MAX_DELAY_S = 4;
+/** Kept ahead of the picture, so that an uneven network does not make it stutter. */
+const RESERVE_S = 0.5;
 const KEEP_S = 20;
 const MAX_QUEUE = 200;
 
@@ -14,6 +16,7 @@ type Source = typeof MediaSource;
 export function watch(
   video: HTMLVideoElement,
   camera: string,
+  full: boolean,
   report: (state: LiveState) => void,
 ): () => void {
   const Source: Source | undefined =
@@ -31,16 +34,18 @@ export function watch(
     const media = new Source();
     const url = URL.createObjectURL(media);
     const socket = new WebSocket(
-      `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/api/cameras/${camera}/live`,
+      `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/api/cameras/${camera}/live${full ? "?full=true" : ""}`,
     );
     socket.binaryType = "arraybuffer";
     let buffer: SourceBuffer | undefined;
     let queue: ArrayBuffer[] = [];
     let ended = false;
 
+    const hold = () => video.pause();
     const end = (state: LiveState) => {
       if (ended) return;
       ended = true;
+      video.removeEventListener("waiting", hold);
       socket.close();
       video.removeAttribute("src");
       video.load();
@@ -61,8 +66,10 @@ export function watch(
           return;
         }
         if (have.length && newest - video.currentTime > MAX_DELAY_S) {
-          video.currentTime = newest - 0.5;
+          video.currentTime = newest - RESERVE_S;
         }
+        // Muted video may start by itself; if not, the picture just stays still.
+        if (video.paused && newest - video.currentTime >= RESERVE_S) video.play().catch(() => {});
         const next = queue.shift();
         if (next) buffer.appendBuffer(next);
       } catch {
@@ -99,8 +106,7 @@ export function watch(
     };
     video.disableRemotePlayback = true;
     video.src = url;
-    // Muted video may start by itself; if not, the picture just stays still.
-    video.play().catch(() => {});
+    video.addEventListener("waiting", hold);
   };
 
   connect();

@@ -1,156 +1,194 @@
 <script lang="ts">
   import Hls from "hls.js/light";
+  import { untrack } from "svelte";
   import { playlistUrl } from "./api.ts";
-  import { t } from "./text.ts";
-  import { positionOf, timeOf, type Piece } from "./time.ts";
+  import { covers, HOUR, positionOf, timeOf, type Piece } from "./time.ts";
 
   interface Props {
     camera: string;
-    start: number;
+    /** Where to play from. A new object moves the player even to the same time. */
+    target: { ms: number };
+    playing: boolean;
+    speed: number;
     ontime: (ms: number) => void;
-    onseek: (ms: number) => void;
+    /** Everything known at the start of playback has been played. */
+    onend: (ms: number) => void;
+    /** There is no recording to start with. */
+    onmissing: (ms: number) => void;
   }
-  let { camera, start, ontime, onseek }: Props = $props();
+  let { camera, target, playing = $bindable(), speed, ontime, onend, onmissing }: Props = $props();
 
   /** One playlist covers this much; the next one follows by itself. */
-  const LENGTH_MS = 2 * 3_600_000;
+  const LENGTH_MS = 2 * HOUR;
 
   let video = $state<HTMLVideoElement>();
+  let hls: Hls | undefined;
+  let loaded = "";
   let pieces: Piece[] = [];
   let error = $state("");
-  let shown = $state<number>();
-  let paused = $state(true);
-  let speed = $state(1);
+  let loading = $state(true);
+  let last = 0;
+  /** Seconds between two pictures, measured while playing. */
+  let frame = 0.04;
 
   $effect(() => {
-    if (!video) return;
-    const element = video;
-    const from = start;
-    const url = playlistUrl(camera, from, Math.min(from + LENGTH_MS, Date.now()));
-    pieces = [];
-    error = "";
-    element.playbackRate = speed;
-    const begin = () => void element.play().catch(() => {});
-
-    if (!Hls.isSupported()) {
-      // Safari on older iPhones plays the same playlist without help.
-      element.src = url;
-      element.addEventListener("loadedmetadata", begin, { once: true });
-      return () => element.removeAttribute("src");
-    }
-    const hls = new Hls({
-      enableWorker: false,
-      autoStartLoad: false,
-      maxBufferLength: 20,
-      backBufferLength: 30,
-    });
-    hls.on(Hls.Events.LEVEL_LOADED, (_, data) => {
-      pieces = data.details.fragments;
-      hls.startLoad(positionOf(pieces, from));
-      begin();
-    });
-    let recovered = false;
-    hls.on(Hls.Events.ERROR, (_, data) => {
-      if (!data.fatal) return;
-      if (data.response?.code === 404) {
-        error = t.noVideo;
-      } else if (data.details === Hls.ErrorDetails.BUFFER_ADD_CODEC_ERROR) {
-        error = t.codecUnsupported;
-      } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR && !recovered) {
-        recovered = true;
-        hls.recoverMediaError();
-        return;
-      } else {
-        error = t.playFailed;
-      }
-      hls.destroy();
-    });
-    hls.loadSource(url);
-    hls.attachMedia(element);
-    return () => hls.destroy();
+    const [name, { ms }] = [camera, target];
+    if (video) untrack(() => seek(name, ms));
   });
-
+  $effect(() => () => hls?.destroy());
   $effect(() => {
     if (video) video.playbackRate = speed;
+    if (hls) hls.config.maxBufferLength = 20 * Math.max(speed, 1);
+  });
+  $effect(() => {
+    if (!video) return;
+    if (playing) start();
+    else video.pause();
+  });
+  $effect(() => {
+    const element = video;
+    if (!element?.requestVideoFrameCallback) return;
+    let id = 0;
+    let before = 0;
+    const measure = (_: number, { mediaTime }: { mediaTime: number }) => {
+      const step = mediaTime - before;
+      if (step > 0.005 && step < 0.21) frame = step;
+      before = mediaTime;
+      id = element.requestVideoFrameCallback(measure);
+    };
+    id = element.requestVideoFrameCallback(measure);
+    return () => element.cancelVideoFrameCallback(id);
   });
 
-  function tick() {
+  const start = () => void video?.play().catch(() => {});
+
+  function seek(name: string, ms: number) {
     if (!video) return;
-    const native = (video as unknown as { getStartDate?: () => Date }).getStartDate?.().getTime();
-    const now = timeOf(pieces, video.currentTime) ?? (native ? native + video.currentTime * 1000 : undefined);
-    if (now === undefined || Number.isNaN(now)) return;
-    shown = now;
+    last = ms;
+    if (hls && name === loaded && covers(pieces, ms)) {
+      video.currentTime = positionOf(pieces, ms);
+      if (playing) start();
+      return;
+    }
+    load(video, name, ms);
+  }
+
+  function load(element: HTMLVideoElement, name: string, ms: number) {
+    hls?.destroy();
+    hls = undefined;
+    pieces = [];
+    error = "";
+    loading = true;
+    loaded = name;
+    const url = playlistUrl(name, ms, Math.min(ms + LENGTH_MS, Date.now() + 60_000));
+    if (!Hls.isSupported()) {
+      // Safari on iPhones plays the same playlist without help.
+      element.src = url;
+      element.addEventListener(
+        "loadedmetadata",
+        () => {
+          const begin = startDate(element);
+          if (begin) element.currentTime = Math.max((ms - begin) / 1000, 0);
+          if (playing) start();
+        },
+        { once: true },
+      );
+      return;
+    }
+    const player = new Hls({
+      enableWorker: false,
+      autoStartLoad: false,
+      maxBufferLength: 20 * Math.max(speed, 1),
+      backBufferLength: 60,
+    });
+    hls = player;
+    player.on(Hls.Events.LEVEL_LOADED, (_, data) => {
+      pieces = data.details.fragments;
+      player.startLoad(positionOf(pieces, ms));
+      element.playbackRate = speed;
+      if (playing) start();
+    });
+    let recovered = false;
+    player.on(Hls.Events.ERROR, (_, data) => {
+      if (!data.fatal) return;
+      if (data.response?.code === 404) {
+        error = "Nothing was recorded at this time.";
+        onmissing(ms);
+      } else if (data.details === Hls.ErrorDetails.BUFFER_ADD_CODEC_ERROR) {
+        error = "This browser cannot play the video format of this camera. Try another one, such as Safari or Edge.";
+      } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR && !recovered) {
+        recovered = true;
+        player.recoverMediaError();
+        return;
+      } else {
+        error = "The recording cannot be played.";
+      }
+      loading = false;
+      player.destroy();
+      hls = undefined;
+    });
+    player.loadSource(url);
+    player.attachMedia(element);
+  }
+
+  function startDate(element: HTMLVideoElement): number | undefined {
+    const date = (element as unknown as { getStartDate?: () => Date }).getStartDate?.().getTime();
+    return date === undefined || Number.isNaN(date) ? undefined : date;
+  }
+
+  function tick() {
+    if (!video || video.seeking) return;
+    const begin = startDate(video);
+    const now = timeOf(pieces, video.currentTime) ?? (begin && begin + video.currentTime * 1000);
+    if (now === undefined) return;
+    last = now;
     ontime(now);
   }
 
-  function step(seconds: number) {
-    if (shown !== undefined) onseek(shown + seconds * 1000);
-  }
-
-  function toggle() {
-    if (video?.paused) void video.play().catch(() => {});
-    else video?.pause();
+  /** Shows the next or the previous picture. */
+  export function step(direction: 1 | -1) {
+    if (!video) return;
+    playing = false;
+    video.pause();
+    video.currentTime += direction * frame;
   }
 </script>
 
-<section>
-  <!-- svelte-ignore a11y_media_has_caption -->
-  <video
-    bind:this={video}
-    bind:paused
-    muted
-    playsinline
-    ontimeupdate={tick}
-    onended={() => step(1)}
-  ></video>
-  {#if error}<p role="alert">{error}</p>{/if}
-  <div class="controls">
-    <button onclick={() => step(-10)} aria-label={t.back}>−10 s</button>
-    <button onclick={toggle}>{paused ? t.play : t.pause}</button>
-    <button onclick={() => step(10)} aria-label={t.forward}>+10 s</button>
-    <label>
-      {t.speed}
-      <select bind:value={speed}>
-        {#each [0.5, 1, 2, 4, 8] as s (s)}<option value={s}>{s}×</option>{/each}
-      </select>
-    </label>
-    <time>{shown === undefined ? "" : new Date(shown).toLocaleString()}</time>
-  </div>
-</section>
+<!-- svelte-ignore a11y_media_has_caption -->
+<video
+  bind:this={video}
+  muted
+  playsinline
+  ontimeupdate={tick}
+  onseeked={tick}
+  onloadeddata={() => (loading = false)}
+  onended={() => onend(last)}
+></video>
+{#if error}<p role="alert">{error}</p>{:else if loading}<p class="wait">Loading the recording…</p>{/if}
 
 <style>
-  section {
-    position: relative;
-    max-width: 80rem;
-    margin: 0.5rem auto 0;
-  }
   video {
-    display: block;
+    position: absolute;
+    inset: 0;
     width: 100%;
-    max-height: 70vh;
-    aspect-ratio: 16 / 9;
-    background: #000;
-    border-radius: 6px;
+    height: 100%;
+    object-fit: contain;
   }
   p {
     position: absolute;
-    top: 30%;
-    width: 100%;
-    margin: 0;
+    inset: 0;
+    display: grid;
+    place-content: center;
+    padding: 24px;
+    color: #f2f2f3;
     text-align: center;
-    color: #cfd6dd;
-    font-weight: 600;
   }
-  .controls {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 0.5rem;
-    padding: 0.6rem 0;
+  .wait {
+    animation: appear 0s 0.6s both;
   }
-  time {
-    margin-left: auto;
-    font-variant-numeric: tabular-nums;
-    font-weight: 600;
+  @keyframes appear {
+    from {
+      visibility: hidden;
+    }
   }
 </style>

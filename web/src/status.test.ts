@@ -1,0 +1,71 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { Camera, Overview } from "./api.ts";
+import { history, isOffline, offlineSince, summary, trouble } from "./status.ts";
+
+const NOW = new Date(2026, 11, 22, 14, 32).getTime();
+
+const camera = (title: string, change: Partial<Camera> = {}): Camera => ({
+  name: title.toLowerCase(),
+  title,
+  state: "recording",
+  error: null,
+  last_frame_ms: NOW,
+  oldest_ms: null,
+  newest_ms: null,
+  width: 1920,
+  height: 1080,
+  ...change,
+});
+const dead = (title: string) => camera(title, { state: "waiting", error: "no answer" });
+const overview = (cameras: Camera[], running = true): Overview => ({
+  now_ms: NOW,
+  recorder: { running, seen_ms: NOW, free_bytes: 0, error: null },
+  cameras,
+});
+
+test("the headline says what is wrong, and where", () => {
+  const [a, b, c] = [camera("Gate"), camera("Yard"), camera("Hall")];
+  const say = (...list: Camera[]) => {
+    const s = summary(overview(list));
+    return `${s.title}|${s.detail}|${s.bad}`;
+  };
+  assert.equal(say(a), "Gate is recording||false");
+  assert.equal(say(a, b), "Both cameras are recording||false");
+  assert.equal(say(a, b, c), "All 3 cameras are recording||false");
+  assert.equal(say(a, b, dead("Shop")), "Shop is offline|The other 2 cameras are recording.|true");
+  assert.equal(say(a, dead("Shop")), "Shop is offline|The other camera is recording.|true");
+  assert.equal(say(dead("Shop"), dead("Dock")), "Shop and Dock are offline|Nothing is being recorded.|true");
+  assert.equal(say(a, dead("X"), dead("Y"), dead("Z")), "3 cameras are offline|The other camera is recording.|true");
+  assert.equal(say(a, camera("New", { state: "connecting" })), "Connecting to 1 camera|The other camera is recording.|false");
+  const full = camera("Shop", { error: "cannot write the recording" });
+  assert.equal(say(a, full), "Shop is not recording|The other camera is recording.|true");
+  assert.equal(say(a, full, dead("X")), "Shop and X are not recording|The other camera is recording.|true");
+  assert.equal(say(), "No cameras yet|Add them to the configuration file.|false");
+  assert.equal(summary(overview([a], false)).title, "Not recording");
+  assert.equal(summary(overview([a, dead("Shop")])).camera?.title, "Shop");
+});
+
+test("pictures that are not saved are a trouble too", () => {
+  assert.equal(trouble(camera("Gate"), NOW), "");
+  assert.equal(trouble(camera("Gate", { error: "cannot write" }), NOW), "Not being saved");
+});
+
+test("a camera that is being tried again stays offline", () => {
+  assert.equal(isOffline(camera("Gate", { state: "connecting", error: "no answer" })), true);
+  assert.equal(isOffline(camera("Gate", { state: "connecting" })), false);
+  assert.equal(isOffline(camera("Gate", { error: "cannot write" })), false);
+});
+
+test("an outage says since when, also after a restart of the recorder", () => {
+  const seen = new Date(2026, 11, 20, 8, 5).getTime();
+  assert.equal(offlineSince(camera("A", { last_frame_ms: seen }), NOW), "Offline since December 20, 08:05");
+  assert.equal(offlineSince(camera("A", { last_frame_ms: null, newest_ms: seen }), NOW), "Offline since December 20, 08:05");
+  assert.equal(offlineSince(camera("A", { last_frame_ms: null }), NOW), "No picture yet");
+});
+
+test("history reaches to the oldest recording of any camera", () => {
+  const [a, b] = [new Date(2026, 10, 28).getTime(), new Date(2026, 11, 1).getTime()];
+  assert.equal(history([camera("A", { oldest_ms: b }), camera("B", { oldest_ms: a }), camera("C")], NOW), "Recordings go back to November 28.");
+  assert.equal(history([camera("A")], NOW), "");
+});

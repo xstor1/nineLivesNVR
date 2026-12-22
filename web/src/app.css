@@ -1,16 +1,26 @@
 :root {
-  color-scheme: dark light;
-  --bg: light-dark(#eef1f4, #0f1419);
-  --panel: light-dark(#ffffff, #182028);
-  --line: light-dark(#cfd6dd, #2b3742);
-  --text: light-dark(#17212b, #e3e9ef);
-  --quiet: light-dark(#566472, #94a3b2);
-  --accent: light-dark(#0b6bb8, #62b5ff);
-  --good: light-dark(#1b7f4b, #4cc38a);
-  --bad: light-dark(#c0341d, #ff7a66);
-  font: 15px/1.45 system-ui, sans-serif;
+  color-scheme: light dark;
+  --bg: light-dark(#fafafa, #111113);
+  --card: light-dark(#ffffff, #1a1a1d);
+  --ink: light-dark(#18181a, #f2f2f3);
+  --on: light-dark(#ffffff, #111113);
+  --mute: light-dark(#66666b, #a5a5ad);
+  --line: light-dark(#e4e4e7, #2c2c31);
+  --edge: light-dark(#8a8a90, #85858e);
+  --fill: light-dark(#f1f1f2, #26262a);
+  --rec: light-dark(#7c7c83, #85858e);
+  --red: light-dark(#c4291c, #ff8a7a);
+  --alarm: light-dark(#ff8a7a, #c4291c);
+  --shadow: 0 16px 40px rgb(0 0 0 / 0.16);
+  font: 400 15px/1.45 "Host Grotesk Variable", system-ui, sans-serif;
   background: var(--bg);
-  color: var(--text);
+  color: var(--ink);
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
 }
 * {
   box-sizing: border-box;
@@ -18,28 +28,129 @@
 body {
   margin: 0;
 }
+h1,
+h2,
+p {
+  margin: 0;
+}
+h1 {
+  font-size: 28px;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+}
+h2 {
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 26px;
+}
+a {
+  color: inherit;
+  text-decoration: none;
+}
 button,
 input,
 select {
   font: inherit;
   color: inherit;
-  background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  padding: 0.4rem 0.75rem;
-  min-height: 2.4rem;
-}
-button {
-  cursor: pointer;
-}
-button:hover:not(:disabled) {
-  border-color: var(--accent);
-}
-button:disabled {
-  opacity: 0.5;
-  cursor: default;
 }
 :focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--ink);
   outline-offset: 2px;
+}
+.card {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+}
+.button {
+  display: inline-grid;
+  place-items: center;
+  height: 44px;
+  min-width: 44px;
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--card);
+  color: var(--ink);
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.button.icon {
+  flex: none;
+  padding: 0;
+}
+.button.main {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--on);
+}
+.button:hover:not(:disabled) {
+  border-color: var(--edge);
+}
+.button:active:not(:disabled) {
+  background: var(--fill);
+  color: var(--ink);
+}
+.button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.input {
+  width: 100%;
+  height: 46px;
+  padding: 0 14px;
+  border: 1px solid var(--edge);
+  border-radius: 12px;
+  background: var(--card);
+  font-size: 16px;
+}
+.choice {
+  display: flex;
+  padding: 4px;
+  border-radius: 12px;
+  background: var(--fill);
+}
+.choice button {
+  flex: 1;
+  height: 36px;
+  min-width: 60px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.choice button:hover {
+  border-color: var(--line);
+}
+.choice button[aria-pressed="true"] {
+  background: var(--card);
+  border-color: var(--edge);
+}
+.small {
+  font-size: 13px;
+  line-height: 18px;
+}
+.mute {
+  color: var(--mute);
+}
+.red {
+  color: var(--red);
+}
+.digits {
+  font-variant-numeric: tabular-nums;
+}
+.hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }

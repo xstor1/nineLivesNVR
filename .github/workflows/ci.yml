@@ -14,6 +14,20 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
+  web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+      # Zones with and without a change of the clock, on both sides of Greenwich.
+      - run: for zone in Europe/Prague America/New_York Asia/Kolkata; do TZ=$zone npm test || exit 1; done
   licences:
     runs-on: ubuntu-latest
     steps:

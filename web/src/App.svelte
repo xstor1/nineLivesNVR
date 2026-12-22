@@ -1,38 +1,55 @@
 <script lang="ts">
   import { getOverview, getSession, HttpError, logOut, type Overview, type Session } from "./api.ts";
-  import Live from "./Live.svelte";
+  import CameraView from "./CameraView.svelte";
+  import Cat from "./Cat.svelte";
+  import Home from "./Home.svelte";
   import Login from "./Login.svelte";
-  import Recordings from "./Recordings.svelte";
-  import { t } from "./text.ts";
+  import { runClock, setServerTime, time } from "./now.svelte.ts";
+  import { summary } from "./status.ts";
+  import { moment } from "./time.ts";
+  import Wall from "./Wall.svelte";
 
   let session = $state<Session>();
   let overview = $state<Overview>();
-  let reachable = $state(true);
+  let failures = $state(0);
   let hash = $state(location.hash);
 
-  // `#recordings/CAMERA/TIME`, so that a moment can be bookmarked or sent.
+  // `#camera/NAME` is live, `#camera/NAME/TIME` a moment that can be bookmarked or sent.
   const route = $derived(hash.slice(1).split("/"));
-  const page = $derived(route[0] === "recordings" ? "recordings" : "live");
+  const camera = $derived(
+    route[0] === "camera" ? overview?.cameras.find((c) => c.name === route[1]) : undefined,
+  );
+  const start = $derived(Number(route[2]) || undefined);
   const inside = $derived(session !== undefined && (!session.login_required || session.user !== null));
+  const health = $derived(overview && summary(overview));
+  const onlogout = $derived(session?.login_required ? leave : undefined);
+  const stopped = $derived(overview && !overview.recorder.running ? overview.recorder : undefined);
+
+  $effect(() => {
+    if (!session) return;
+    // Seen even when the page is one of many tabs.
+    document.title = [health?.bad ? health.title : camera?.title, session.app].filter(Boolean).join(" · ");
+  });
 
   async function refresh() {
     try {
-      if (!session) {
-        session = await getSession();
-        document.title = session.app;
+      session ??= await getSession();
+      if (inside) {
+        overview = await getOverview();
+        setServerTime(overview.now_ms);
       }
-      if (inside) overview = await getOverview();
-      reachable = true;
+      failures = 0;
     } catch (e) {
       if (e instanceof HttpError && e.status === 401) {
         session = undefined;
         overview = undefined;
       } else {
-        reachable = false;
+        failures += 1;
       }
     }
   }
 
+  $effect(runClock);
   $effect(() => {
     void refresh();
     const timer = setInterval(refresh, 3000);
@@ -45,7 +62,6 @@
     overview = undefined;
     await refresh();
   }
-
   async function entered() {
     session = undefined;
     await refresh();
@@ -54,76 +70,92 @@
 
 <svelte:window onhashchange={() => (hash = location.hash)} />
 
-{#if !reachable}
-  <p class="alarm" role="alert">{t.serverDown}</p>
-{/if}
+{#snippet alarm(title: string, text: string)}
+  <section class="alarm" role="alert">
+    <Cat size={40} asleep />
+    <div>
+      <h2>{title}</h2>
+      <p>{text}</p>
+    </div>
+  </section>
+{/snippet}
+
+{#snippet alarms()}
+  {#if failures > 1}
+    {@render alarm(
+      "No connection to the recorder",
+      "This page cannot reach it. It may still be recording. Check the network, the page tries again by itself.",
+    )}
+  {:else if stopped}
+    {@render alarm(
+      "Nothing is being recorded",
+      stopped.seen_ms
+        ? `The recorder stopped at ${moment(stopped.seen_ms, time.now)}. Restart the computer it runs on, or call the person who set it up. Older recordings can still be played.`
+        : "The recorder has not been started yet.",
+    )}
+  {:else if overview?.recorder.error}
+    {@render alarm("The recorder needs help", `${overview.recorder.error}. Call the person who set it up.`)}
+  {/if}
+{/snippet}
 
 {#if session && !inside}
   <Login app={session.app} onsuccess={entered} />
 {:else if session && overview}
-  <header>
-    <strong>{session.app}</strong>
-    <nav>
-      <a href="#live" aria-current={page === "live" ? "page" : undefined}>{t.live}</a>
-      <a href="#recordings" aria-current={page === "recordings" ? "page" : undefined}>{t.recordings}</a>
-    </nav>
-    <span class="space">{Math.round(overview.recorder.free_bytes / 1e9)} GB {t.free}</span>
-    {#if session.login_required}
-      <button onclick={leave}>{t.logout}</button>
-    {/if}
-  </header>
-  {#if !overview.recorder.running}
-    <p class="alarm" role="alert">{t.recorderDown}</p>
-  {:else if overview.recorder.error}
-    <p class="alarm" role="alert">{overview.recorder.error}</p>
+  {#if route[0] === "wall"}
+    <div class="screen">
+      {@render alarms()}
+      <Wall {overview} {onlogout} />
+    </div>
+  {:else}
+    <main>
+      {@render alarms()}
+      {#if camera}
+        <CameraView {overview} {camera} {start} {onlogout} />
+      {:else}
+        <Home {overview} {onlogout} />
+      {/if}
+    </main>
   {/if}
-  <main>
-    {#if page === "live"}
-      <Live cameras={overview.cameras} />
-    {:else}
-      <Recordings cameras={overview.cameras} camera={route[1]} time={Number(route[2]) || undefined} />
-    {/if}
-  </main>
+{:else if failures > 1}
+  <main>{@render alarms()}</main>
 {/if}
 
 <style>
-  header {
+  main {
+    display: grid;
+    align-content: start;
+    gap: 20px;
+    min-height: 100dvh;
+    padding: 24px 32px 32px;
+  }
+  .screen {
     display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 0.5rem 1.25rem;
-    padding: 0.6rem 1rem;
-    background: var(--panel);
-    border-bottom: 1px solid var(--line);
+    flex-direction: column;
+    height: 100dvh;
   }
-  nav {
-    display: flex;
-    gap: 0.25rem;
-  }
-  a {
-    color: var(--text);
-    text-decoration: none;
-    padding: 0.45rem 0.8rem;
-    border-radius: 6px;
-  }
-  a[aria-current] {
-    background: var(--bg);
-    color: var(--accent);
-    font-weight: 600;
-  }
-  .space {
-    margin-left: auto;
-    color: var(--quiet);
-    font-variant-numeric: tabular-nums;
+  .screen .alarm {
+    margin: 10px 10px 0;
   }
   .alarm {
-    margin: 0;
-    padding: 0.6rem 1rem;
-    background: var(--bad);
-    color: light-dark(#fff, #1b0d0a);
-    font-weight: 600;
+    display: flex;
+    align-items: center;
+    gap: 18px;
+    padding: 18px 22px;
+    border-radius: 16px;
+    background: var(--ink);
+    color: var(--on);
+    --behind: var(--ink);
   }
-  main {
-    padding: 1rem;
+  .alarm :global(svg) {
+    color: var(--alarm);
+  }
+  @media (max-width: 760px) {
+    main {
+      gap: 14px;
+      padding: 14px 16px 16px;
+    }
+    .alarm {
+      padding: 14px 16px;
+    }
   }
 </style>
