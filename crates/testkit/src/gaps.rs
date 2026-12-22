@@ -172,6 +172,19 @@ pub fn analyze(
     result
 }
 
+/// Seconds from `end` to the first intact frame recorded afterwards.
+///
+/// Looks behind the last frame older than `end` instead of at the first newer
+/// one, because frames from a time when the clock was ahead look newer as well.
+pub fn recovery(clips: &[SourceClip], frames: &[RecordedFrame], end: f64) -> Option<f64> {
+    let after = frames
+        .iter()
+        .rposition(|f| f.time < end)
+        .map_or(0, |i| i + 1);
+    let intact = |f: &&RecordedFrame| clips.iter().any(|c| c.hashes.contains(&f.hash));
+    frames[after..].iter().find(intact).map(|f| f.time - end)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -301,6 +314,14 @@ mod tests {
         let f = frames([999, 1, 2, 3]);
         let a = analyze(&[clip(0)], &f, (101.0, 103.0), 3600.0, &[]);
         assert_eq!((a.anomalies.len(), a.damaged_frames), (0, 0));
+    }
+
+    #[test]
+    fn recovery_ignores_damaged_frames_and_an_earlier_clock_shift() {
+        let mut f = frames([0, 1, 2, 3, 999, 5]);
+        f[1].time += 3600.0;
+        assert_eq!(recovery(&[clip(0)], &f, 103.5), Some(1.5));
+        assert_eq!(recovery(&[clip(0)], &f, 200.0), None);
     }
 
     #[test]

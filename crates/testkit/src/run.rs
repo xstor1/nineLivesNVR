@@ -413,16 +413,12 @@ fn compare(
             })
             .collect();
         let analysis = gaps::analyze(&clips, &frames, period, slack, &windows);
-        let known = |hash| clips.iter().any(|clip| clip.hashes.contains(hash));
         let recovery = faults
             .iter()
             .enumerate()
             // Moving the clock does not interrupt the cameras.
             .filter(|(_, f)| own(f) && !matches!(f.kind, FaultKind::ClockStep { .. }))
-            .map(|(i, f)| {
-                let back = frames.iter().find(|x| x.time >= f.end && known(&x.hash));
-                (i, back.map(|x| x.time - f.end))
-            })
+            .map(|(i, f)| (i, gaps::recovery(&clips, &frames, f.end)))
             .collect();
         let camera = c.name.clone();
         let segments = segments.len();

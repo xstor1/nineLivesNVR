@@ -32,11 +32,6 @@ duration_s = 10
 percent = 5
 
 [[fault]]
-at_s = 40
-camera = "cam07"
-kind = "restart"
-
-[[fault]]
 at_s = 50
 camera = "cam01"
 kind = "resolution_change"
@@ -47,3 +42,9 @@ at_s = 100
 kind = "clock_step"
 duration_s = 20
 offset_s = 3600
+
+# After the clock step on purpose: shifted frames must not confuse the evaluation.
+[[fault]]
+at_s = 130
+camera = "cam07"
+kind = "restart"

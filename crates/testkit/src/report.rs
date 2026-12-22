@@ -136,7 +136,14 @@ impl Report {
             t,
             "Undecodable frames are intact but depend on a lost or damaged one; a player"
         )?;
-        writeln!(t, "shows them grey or smeared.\n")?;
+        writeln!(
+            t,
+            "shows them grey or smeared. A camera that restarts also starts its video from the"
+        )?;
+        writeln!(
+            t,
+            "beginning, so frames missing after an outage or restart are not an exact count.\n"
+        )?;
         writeln!(
             t,
             "| camera | frames | missing | damaged | undecodable | not explained |"
