@@ -1,7 +1,47 @@
 # Status
 
-**Milestone:** M1, recording. Developed and tested except for the 24-hour test, which the owner has postponed.
-M0 is approved. On the owner's wish work continues with M2, detection, without waiting for the approval of M1.
+**Milestones:** M0 is approved. M1, recording, and M2, detection, are developed and tested in runs of minutes; both
+wait for the owner's approval. The tests over 24 and 72 hours have been postponed by the owner, so **neither
+milestone is finished by its own definition**.
+
+## Results of M2
+
+Measured on the reference machine below with 16 simulated cameras, beside a running production Frigate.
+Real cameras have not been contacted. Reports: [detection with 17 faults](reports/2026-12-22-nvr-detect.md),
+[capacity](reports/2026-12-22-nvr-capacity.md), [accuracy on COCO](reports/2026-12-22-coco.md).
+
+| Limit for 72 hours | Result of 11 minutes |
+|---|---|
+| 72 hours with faults | **Not run** |
+| unplanned crashes: 0 | 0 |
+| gaps in recordings outside planned outages: 0 | 0, also while the analysis was killed twice |
+| graphics memory of `analyze` at most 3.5 GB | 677 MB at most |
+| growth of memory after the first hour at most 100 MB | **Not measured**, it needs hours |
+| at least 80 pictures/s through the model | 138.9 |
+| 95 % of detections stored within 500 ms | 95 % within 200 ms |
+| dropped frames below 1 % | 0.16 % |
+| precision and recall on annotated recordings | **Not measured**, annotations are missing |
+
+The run before this one was broken off by the test program after 450 s: Docker had not confirmed the end of the
+killed analysis within its own limit, it took 14 s. Models were being downloaded to the disk with the recordings at that
+time and the queue of the recorder grew to 160 MB, so the slow disk is the likely reason. The run was repeated without
+other work and is the one reported.
+
+Stricter targets, half of what Frigate needs:
+
+| | Target | nvr, recording and analysis | Frigate 0.16.3 |
+|---|---|---|---|
+| graphics memory | 1 GB | 0.68 GB | 1.95 GB |
+| memory | 2.2 GB | 1.1 GB, 1.2 GB at most | 4.5 GB |
+| processor, in threads | 1.1 | 0.53 | 2.2 |
+
+A card that stops answering was imitated by replacing `cuCtxSynchronize` in the memory of the running analysis with
+an endless loop. The analysis gave up after 34 s, was started again by Docker, and detected again 37 s after the
+failure. The recorder is another process and does not use the card.
+
+The comparison has limits. Both had the same cameras, but not the same model, and they do not choose the same
+pictures: Frigate ran 51 detections/s, nvr 35.5 pictures/s. In the capacity test, at 139 pictures/s, nvr used 0.69 GB
+of graphics memory and 0.63 threads. The embeddings of the Frigate configuration were off in the test.
 
 ## Results of M1
 
@@ -27,17 +67,20 @@ tried, because the browser used for the test does not support it. How the design
 ## Not done or limited
 
 - The 24-hour and 72-hour tests. "Runs for weeks" is therefore a goal, not a finding.
+- Detection at night, in rain and with insects. The simulated cameras show daylight and indoor scenes.
+- The numbers that decide when an event begins and ends were chosen by eye on MEVA clips.
 - Audio is not recorded.
 - UDP cameras can lose single frames when the computer is overloaded. A larger receive buffer needs a system
   setting (`net.core.rmem_max`), which has not been changed. TCP is the default and does not have this problem.
 - If a camera's video is held up for more than a minute after connecting, or its own clock runs ahead by a few
   seconds, recorded times may be off until the next file.
 
-## Before M2
+## Needed from the owner
 
-- Human annotations are missing. MEVA's annotations cover only objects in selected activities, so they
+- Permission to connect real cameras.
+- Human annotations. MEVA's annotations cover only objects in selected activities, so they
   cannot measure recall. The owner has to provide or approve a set.
-- The driver upgrade interrupts the production Frigate, so it needs the owner's consent and a time.
+- The limit for precision and recall, after the first measurement on them.
 - Limits beyond the original assignment (half of what Frigate needs) have been accepted: 1 GB of VRAM,
   2.2 GB of RAM, 1.1 CPU threads.
 
