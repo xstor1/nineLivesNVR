@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { getRanges, type Camera, type Overview } from "./api.ts";
+  import { getEvents, getRanges, type Camera, type Found, type Overview } from "./api.ts";
   import Cat from "./Cat.svelte";
+  import { eventNear, LEAD, OBJECTS } from "./events.ts";
   import Header from "./Header.svelte";
   import Icon from "./Icon.svelte";
   import type { LiveState } from "./live.ts";
@@ -58,6 +59,7 @@
   let panel = $state(false);
   let ranges = $state.raw<Range[]>([]);
   let known = $state.raw<{ camera: string; range: Range }>();
+  let events = $state.raw<Found[]>([]);
   let note = $state<{ text: string; to?: number; label?: string }>();
   let small = $state<LiveState>("loading");
   let smallShown = $state(false);
@@ -109,6 +111,29 @@
       clearInterval(timer);
     };
   });
+  const detected = $derived(camera.detect !== null && Boolean(overview.analyzer?.seen_ms));
+  $effect(() => {
+    if (!detected) return void (events = []);
+    const query = `camera=${name}&from=${from}&to=${to}`;
+    let active = true;
+    const load = async () => {
+      const page = await getEvents(query, { limit: 500 }).catch(() => undefined);
+      if (active && page) events = page.events;
+    };
+    const first = setTimeout(load, 150);
+    const timer = setInterval(load, 10_000);
+    return () => {
+      active = false;
+      clearTimeout(first);
+      clearInterval(timer);
+    };
+  });
+  /** A mark on the bar is a few points wide, so what is close to it means it. */
+  function pick(ms: number) {
+    const event = eventNear(events, ms, span / 250);
+    void play(event ? event.start_ms - LEAD : ms, { quiet: event !== undefined });
+  }
+
   // What is being recorded right now is not in the last answer yet.
   const recorded = $derived.by((): Range[] => {
     if (known?.camera !== name) return [];
@@ -235,6 +260,7 @@
     else if (press === "g") panel = true;
     else if (press === "l") goLive();
     else if (press === "f") toggleFullscreen();
+    else if (press === "e" && detected) location.hash = `events?camera=${name}`;
     else if (/^\d$/.test(press)) number(press);
     else return;
     event.preventDefault();
@@ -266,6 +292,7 @@
     {:else}Live now{/if}
   {/snippet}
   {#snippet actions()}
+    {#if detected}<a class="button" href="#events?camera={name}">Events</a>{/if}
     <button class="button icon" type="button" aria-label="Full screen" title="Full screen" onclick={toggleFullscreen}>
       <Icon name="full" />
     </button>
@@ -383,7 +410,8 @@
           bind:preview
           ranges={recorded}
           known={known?.camera === name && known.range[0] <= view(shown, span)[0] && known.range[1] >= view(shown, span)[1]}
-          onpick={(ms) => play(ms)}
+          marks={events.map((e) => ({ from: e.start_ms, to: e.last_ms, title: OBJECTS[e.object][0] }))}
+          onpick={pick}
         />
       </div>
       <div class="choice" role="group" aria-label="Length of the time bar">

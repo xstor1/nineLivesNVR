@@ -1,3 +1,4 @@
+import type { ObjectName } from "./events.ts";
 import type { Range } from "./time.ts";
 
 export interface Session {
@@ -17,11 +18,30 @@ export interface Camera {
   newest_ms: number | null;
   width: number;
   height: number;
+  /** Missing if the camera is not meant to be analysed. */
+  detect: { state: "connecting" | "running" | "waiting"; error: string | null; zones: string[] } | null;
+}
+
+/** Something the analysis has found. */
+export interface Found {
+  id: number;
+  camera: string;
+  object: ObjectName;
+  start_ms: number;
+  /** When it was seen for the last time so far. */
+  last_ms: number;
+  /** Missing while it goes on. */
+  end_ms: number | null;
+  score: number;
+  best_ms: number;
+  zones: string[];
 }
 
 export interface Overview {
   now_ms: number;
   recorder: { running: boolean; seen_ms: number; free_bytes: number; error: string | null };
+  /** Missing if detection is switched off. */
+  analyzer: { running: boolean; seen_ms: number; error: string | null } | null;
   cameras: Camera[];
 }
 
@@ -67,3 +87,19 @@ export const rangesUrl = (camera: string, from: number, to: number): string =>
 
 export const playlistUrl = (camera: string, from: number, to: number): string =>
   `/api/cameras/${camera}/playlist.m3u8?${period(from, to)}`;
+
+export interface Page {
+  events: Found[];
+  /** Pass it as `before` to get older ones. */
+  next: string | null;
+}
+
+export async function getEvents(query: string, more: { before?: string; limit?: number } = {}): Promise<Page> {
+  const values = new URLSearchParams(query);
+  if (more.before) values.set("before", more.before);
+  if (more.limit) values.set("limit", String(more.limit));
+  return (await request(`/api/events?${values}`)).json();
+}
+
+/** Changes with the moment of the best picture, so that a better one is loaded. */
+export const thumbnailUrl = (e: Found): string => `/api/events/${e.id}/thumbnail.jpg?${e.best_ms}`;

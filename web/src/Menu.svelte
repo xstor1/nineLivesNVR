@@ -15,6 +15,7 @@
     [", .", "One picture back or forward"],
     ["G", "Go to a day and time"],
     ["L", "Go to live"],
+    ["E", "All events of this camera"],
     ["F", "Full screen"],
     ["1 to 99", "Show the camera with this number"],
     ["Esc", "Back to all cameras"],

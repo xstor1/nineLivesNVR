@@ -15,12 +15,14 @@ const camera = (title: string, change: Partial<Camera> = {}): Camera => ({
   newest_ms: null,
   width: 1920,
   height: 1080,
+  detect: null,
   ...change,
 });
 const dead = (title: string) => camera(title, { state: "waiting", error: "no answer" });
 const overview = (cameras: Camera[], running = true): Overview => ({
   now_ms: NOW,
   recorder: { running, seen_ms: NOW, free_bytes: 0, error: null },
+  analyzer: null,
   cameras,
 });
 

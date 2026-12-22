@@ -23,9 +23,11 @@
     known: boolean;
     /** The moment under the finger while the bar is being moved. */
     preview?: number;
+    /** Events, shown under the recordings. */
+    marks?: { from: number; to: number; title: string }[];
     onpick: (ms: number) => void;
   }
-  let { at, now, span = $bindable(), ranges, known, preview = $bindable(), onpick }: Props = $props();
+  let { at, now, span = $bindable(), ranges, known, preview = $bindable(), marks = [], onpick }: Props = $props();
 
   const SHORTEST = 10 * MINUTE;
   let width = $state(1000);
@@ -42,6 +44,14 @@
   const cut = ([a, b]: Range): Range => [Math.max(a, range[0]), Math.min(b, range[1])];
   const visible = $derived(ranges.filter(([a, b]) => b > range[0] && a < range[1]).map(cut));
   const missing = $derived(known ? gaps(ranges, [range[0], Math.min(range[1], now)]) : []);
+  const marked = $derived(marks.filter((m) => m.to > range[0] && m.from < range[1]));
+  /** What the mouse points at. */
+  const pointed = $derived.by(() => {
+    if (hover === undefined) return "";
+    const near = (range[1] - range[0]) / 250;
+    const at = hover;
+    return marked.find((m) => at > m.from - near && at < m.to + near)?.title ?? "";
+  });
   const labels = $derived(
     ticks(range, width).filter((t) => (place(t) / 100) * width > 20 && ((100 - place(t)) / 100) * width > 20),
   );
@@ -144,6 +154,9 @@
     {#each visible as part (part[0])}
       <span class="recorded" style:left="{place(part[0])}%" style:width="{place(part[1]) - place(part[0])}%"></span>
     {/each}
+    {#each marked as m, i (i)}
+      <span class="mark" style:left="{place(m.from)}%" style:width="{place(Math.min(m.to, range[1])) - place(m.from)}%"></span>
+    {/each}
     {#if shown < now - 5000 && now < range[1]}
       <span class="now" style:left="{place(now)}%">Now</span>
     {/if}
@@ -153,7 +166,7 @@
   </svg>
   {#if hover !== undefined && hover < now}
     <span class="hover" style:left="{Math.min(Math.max(place(hover), 5), 95)}%">
-      {clock(hover, span < 2 * 60 * MINUTE)}{known && !recordedAt(ranges, hover) ? ", not recorded" : ""}
+      {pointed && `${pointed}, `}{clock(hover, span < 2 * 60 * MINUTE)}{known && !recordedAt(ranges, hover) ? ", not recorded" : ""}
     </span>
   {/if}
 </div>
@@ -205,6 +218,13 @@
     background: var(--card);
     color: var(--mute);
     white-space: nowrap;
+  }
+  .mark {
+    top: 66px;
+    height: 5px;
+    min-width: 5px;
+    border-radius: 3px;
+    background: var(--ink);
   }
   .now {
     top: 28px;

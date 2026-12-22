@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Overview } from "./api.ts";
+  import { detectionTrouble } from "./events.ts";
   import Cat from "./Cat.svelte";
   import Header from "./Header.svelte";
   import Icon from "./Icon.svelte";
@@ -11,6 +12,7 @@
   let { overview, onlogout }: { overview: Overview; onlogout?: () => void } = $props();
   const now = $derived(time.now);
   const health = $derived(summary(overview));
+  const blind = $derived(detectionTrouble(overview, now));
   const back = $derived(history(overview.cameras, now));
 </script>
 
@@ -23,9 +25,11 @@
   {/snippet}
   {#snippet actions()}
     <time class="desk digits"><span class="mute">Live</span> {clock(now)}</time>
+    {#if overview.analyzer?.seen_ms}<a class="button events" href="#events">Events</a>{/if}
     <a class="button icon" href="#wall" aria-label="Pictures only" title="Pictures only"><Icon name="full" /></a>
   {/snippet}
 </Header>
+{#if blind}<p class="card blind">{blind}</p>{/if}
 
 <div class={["grid", overview.cameras.length < 5 && "few", overview.cameras.length === 1 && "one"]}>
   {#each overview.cameras as camera (camera.name)}
@@ -51,6 +55,9 @@
   }
   .one {
     grid-template-columns: minmax(0, 1fr);
+  }
+  .blind {
+    padding: 12px 16px;
   }
   a.card {
     min-width: 0;
@@ -95,7 +102,7 @@
   }
   @media (max-width: 760px) {
     .desk,
-    a.button {
+    a.button.icon {
       display: none;
     }
     .grid:not(.one) {

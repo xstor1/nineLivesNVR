@@ -2,7 +2,9 @@
   import { getOverview, getSession, HttpError, logOut, type Overview, type Session } from "./api.ts";
   import CameraView from "./CameraView.svelte";
   import Cat from "./Cat.svelte";
+  import EventList from "./EventList.svelte";
   import Home from "./Home.svelte";
+  import { parseChoice } from "./events.ts";
   import Login from "./Login.svelte";
   import { runClock, setServerTime, time } from "./now.svelte.ts";
   import { summary } from "./status.ts";
@@ -14,8 +16,10 @@
   let failures = $state(0);
   let hash = $state(location.hash);
 
-  // `#camera/NAME` is live, `#camera/NAME/TIME` a moment that can be bookmarked or sent.
-  const route = $derived(hash.slice(1).split("/"));
+  // `#camera/NAME` is live, `#camera/NAME/TIME` a moment that can be bookmarked or sent,
+  // `#events?object=dog` a list of events.
+  const address = $derived(hash.slice(1).split("?"));
+  const route = $derived((address[0] ?? "").split("/"));
   const camera = $derived(
     route[0] === "camera" ? overview?.cameras.find((c) => c.name === route[1]) : undefined,
   );
@@ -111,6 +115,8 @@
       {@render alarms()}
       {#if camera}
         <CameraView {overview} {camera} {start} {onlogout} />
+      {:else if route[0] === "events"}
+        <EventList {overview} choice={parseChoice(address[1] ?? "")} {onlogout} />
       {:else}
         <Home {overview} {onlogout} />
       {/if}

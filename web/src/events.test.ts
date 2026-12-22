@@ -1,0 +1,99 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { Camera, Found, Overview } from "./api.ts";
+import {
+  byDay,
+  choiceAddress,
+  choiceQuery,
+  detectionTrouble,
+  eventNear,
+  hasRecording,
+  isGoingOn,
+  length,
+  merge,
+  parseChoice,
+} from "./events.ts";
+
+const at = (day: number, h: number, m = 0) => new Date(2026, 11, day, h, m).getTime();
+const event = (id: number, start_ms: number, more: Partial<Found> = {}): Found => ({
+  id,
+  camera: "gate",
+  object: "person",
+  start_ms,
+  last_ms: start_ms + 5000,
+  end_ms: start_ms + 5000,
+  score: 0.9,
+  best_ms: start_ms,
+  zones: [],
+  ...more,
+});
+
+test("a choice survives the address", () => {
+  const choice = { objects: ["person" as const, "dog" as const], camera: "gate", zone: "back yard", day: at(5, 0) };
+  const address = choiceAddress(choice);
+  assert.equal(address, "?object=person,dog&camera=gate&zone=back+yard&day=2026-12-05");
+  assert.deepEqual(parseChoice(address.slice(1)), choice);
+  assert.equal(choiceAddress({ objects: [] }), "");
+});
+
+test("nonsense in the address is ignored", () => {
+  const nothing = { objects: [], camera: undefined, zone: undefined, day: undefined };
+  assert.deepEqual(parseChoice("object=ghost,toString&day=soon&camera="), nothing);
+});
+
+test("a day goes to the server as local midnights", () => {
+  const values = new URLSearchParams(choiceQuery({ objects: ["car"], day: at(5, 13) }));
+  assert.equal(values.get("from"), String(at(5, 0)));
+  assert.equal(values.get("to"), String(at(6, 0)));
+  assert.equal(values.get("object"), "car");
+  assert.equal(values.has("day"), false);
+});
+
+test("news replace what is known and stay sorted", () => {
+  const known = [event(2, 2000), event(1, 1000, { end_ms: null })];
+  const merged = merge(known, [event(3, 3000), event(1, 1000)]);
+  assert.deepEqual(merged.map((e) => [e.id, e.end_ms]), [[3, 8000], [2, 7000], [1, 6000]]);
+});
+
+test("events are grouped by local days", () => {
+  const list = [event(4, at(22, 0, 5)), event(3, at(21, 23, 55)), event(2, at(21, 1)), event(1, at(3, 1))];
+  const days = byDay(list, at(22, 9));
+  assert.deepEqual(days.map((d) => [d.title, d.events.length]), [["Today", 1], ["Yesterday", 2], ["December 3", 1]]);
+});
+
+test("an event nobody ended does not last forever", () => {
+  const e = event(1, 0, { end_ms: null, last_ms: 10_000 });
+  assert.equal(isGoingOn(e, 60_000), true);
+  assert.equal(isGoingOn(e, 200_000), false);
+  assert.equal(isGoingOn({ ...e, end_ms: 10_000 }, 11_000), false);
+});
+
+test("lengths are short to read", () => {
+  assert.deepEqual([200, 14_400, 90_000, 5_400_000].map(length), ["1 s", "14 s", "2 min", "1.5 h"]);
+});
+
+test("old events have no recording any more", () => {
+  assert.equal(hasRecording(event(1, 1000), 500), true);
+  assert.equal(hasRecording(event(1, 1000), 9000), false);
+  assert.equal(hasRecording(event(1, 1000), null), false);
+});
+
+test("trouble with the detection is told, unless it was never set up", () => {
+  const camera = { title: "Gate", state: "recording", detect: { state: "running", error: null, zones: [] } };
+  const overview = (analyzer: Overview["analyzer"], error: string | null = null) =>
+    ({ analyzer, cameras: [{ ...camera, detect: { ...camera.detect, error } } as unknown as Camera] }) as unknown as Overview;
+  const fine = { running: true, seen_ms: at(22, 8), error: null };
+  assert.equal(detectionTrouble(overview(null), at(22, 9)), "");
+  assert.equal(detectionTrouble(overview({ ...fine, running: false, seen_ms: 0 }), at(22, 9)), "");
+  assert.equal(detectionTrouble(overview(fine), at(22, 9)), "");
+  assert.match(detectionTrouble(overview({ ...fine, running: false }), at(22, 9)), /stopped at 08:00/);
+  assert.match(detectionTrouble(overview({ ...fine, error: "no graphics card" }), at(22, 9)), /no graphics card/);
+  assert.match(detectionTrouble(overview(fine, "AV1 is not supported"), at(22, 9)), /on Gate: AV1/);
+});
+
+test("a click near an event finds the closest one", () => {
+  const list = [event(1, 10_000), event(2, 17_000)];
+  assert.equal(eventNear(list, 16_500, 1000)?.id, 2);
+  assert.equal(eventNear(list, 9_500, 1000)?.id, 1);
+  assert.equal(eventNear(list, 5000, 1000), undefined);
+});
