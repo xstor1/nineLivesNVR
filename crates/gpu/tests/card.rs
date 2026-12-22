@@ -1,0 +1,265 @@
+//! Tests that need an NVIDIA card: `cargo test -p gpu -- --ignored`.
+#![allow(clippy::unwrap_used, reason = "tests")]
+
+use std::sync::Arc;
+
+use gpu::{
+    Codec, Colour, Counters, Cuda, Decoder, Image, Kernels, Motion, Normalisation, Pool, Tensor,
+};
+
+/// Repeatable noise with some structure, as NV12.
+fn picture(width: usize, height: usize, seed: u32) -> Vec<u8> {
+    let mut state = seed | 1;
+    (0..Image::bytes(width, height))
+        .map(|i| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            ((i % width) as u32 * 160 / width as u32 + (state >> 26) + 16) as u8
+        })
+        .collect()
+}
+
+fn card() -> (Arc<Cuda>, Kernels, Pool) {
+    let cuda = Cuda::open(0).unwrap();
+    let kernels = Kernels::load(&cuda).unwrap();
+    let pool = Pool::new(&cuda, 4);
+    (cuda, kernels, pool)
+}
+
+/// The checksum FFmpeg writes with `-f framecrc`.
+fn adler32(data: &[u8]) -> u32 {
+    let (a, b) = data.iter().fold((0u32, 0u32), |(a, b), &byte| {
+        let a = (a + u32::from(byte)) % 65521;
+        (a, (b + a) % 65521)
+    });
+    b << 16 | a
+}
+
+/// Splits a stream at its access unit delimiters.
+fn frames(stream: &[u8], delimiter: fn(u8) -> bool) -> Vec<&[u8]> {
+    let starts: Vec<usize> = (0..stream.len() - 4)
+        .filter(|&i| stream[i..i + 4] == [0, 0, 0, 1] && delimiter(stream[i + 4]))
+        .chain([stream.len()])
+        .collect();
+    starts.windows(2).map(|w| &stream[w[0]..w[1]]).collect()
+}
+
+fn expected(text: &str) -> Vec<u32> {
+    text.lines()
+        .filter(|l| !l.starts_with('#'))
+        .map(|l| u32::from_str_radix(l.rsplit("0x").next().unwrap().trim(), 16).unwrap())
+        .collect()
+}
+
+fn h264() -> Vec<&'static [u8]> {
+    frames(include_bytes!("data/h264.bin"), |b| b & 31 == 9)
+}
+fn h265() -> Vec<&'static [u8]> {
+    frames(include_bytes!("data/h265.bin"), |b| b >> 1 & 63 == 35)
+}
+
+#[test]
+#[ignore = "needs a graphics card"]
+fn decodes_exactly_like_ffmpeg_and_without_delay() {
+    let (cuda, _, pool) = card();
+    for (codec, frames, sums) in [
+        (Codec::H264, h264(), include_str!("data/h264.crc")),
+        (Codec::H265, h265(), include_str!("data/h265.crc")),
+    ] {
+        let sums = expected(sums);
+        assert_eq!(frames.len(), sums.len());
+        let mut decoder = Decoder::new(&cuda, codec, pool.clone(), |_| true).unwrap();
+        for (i, (frame, sum)) in frames.iter().zip(sums).enumerate() {
+            let pictures = decoder.push(frame, i as i64).unwrap();
+            assert_eq!(pictures.len(), 1, "{codec:?} frame {i}");
+            let picture = &pictures[0];
+            assert_eq!(picture.timestamp, i as i64);
+            assert_eq!((picture.image.width, picture.image.height), (320, 180));
+            let data = picture.image.download().unwrap();
+            assert_eq!(adler32(&data), sum, "{codec:?} frame {i}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs a graphics card"]
+fn copies_only_wanted_pictures_and_counts_the_rest() {
+    let cuda = Cuda::open(0).unwrap();
+    let pool = Pool::new(&cuda, 2);
+    let mut decoder = Decoder::new(&cuda, Codec::H264, pool, |t| t % 3 == 0).unwrap();
+    let mut kept = Vec::new();
+    let frames = h264();
+    for (i, frame) in frames.iter().enumerate() {
+        kept.extend(decoder.push(frame, i as i64).unwrap());
+    }
+    // Only two pictures may exist and both are still held.
+    let times: Vec<_> = kept.iter().map(|p| p.timestamp).collect();
+    assert_eq!(times, [0, 3]);
+    let wanted = frames.len().div_ceil(3) as u64;
+    let counters = decoder.counters();
+    assert_eq!(counters.decoded, frames.len() as u64);
+    assert_eq!(counters.dropped, wanted - 2);
+}
+
+#[test]
+#[ignore = "needs a graphics card"]
+fn survives_damaged_data() {
+    let (cuda, _, pool) = card();
+    let mut decoder = Decoder::new(&cuda, Codec::H264, pool, |_| true).unwrap();
+    let frames = h264();
+    for (i, frame) in frames.iter().enumerate() {
+        let mut frame = frame.to_vec();
+        if i % 4 == 2 {
+            let half = frame.len() / 2;
+            frame.truncate(half);
+        }
+        if i % 4 == 3 {
+            frame
+                .iter_mut()
+                .skip(40)
+                .step_by(7)
+                .for_each(|b| *b ^= 0x5a);
+        }
+        // An error is allowed, a crash is not.
+        let _ = decoder.push(&frame, i as i64);
+    }
+    decoder.interrupted().unwrap();
+    let last = decoder.push(frames[0], 100).unwrap();
+    assert!(last.iter().any(|p| p.timestamp == 100), "did not recover");
+    assert_ne!(decoder.counters(), Counters::default());
+}
+
+/// The same calculation as `to_tensor` in kernels.cu, written independently.
+fn to_tensor(data: &[u8], width: usize, height: usize, size: usize, colour: Colour) -> Vec<f32> {
+    let plane =
+        |offset: usize, step: usize, w: usize, h: usize, x: f64, y: f64, rx: f64, ry: f64| {
+            let axis = |centre: f64, reach: f64, length: usize| {
+                let first = (centre - reach).floor() as i64 + 1;
+                let last = (centre + reach).ceil() as i64 - 1;
+                let weights: Vec<(usize, f64)> = (first..=last)
+                    .map(|i| {
+                        let weight = (1.0 - (i as f64 - centre).abs() / reach).max(0.0);
+                        (i.clamp(0, length as i64 - 1) as usize, weight)
+                    })
+                    .collect();
+                let sum: f64 = weights.iter().map(|w| w.1).sum();
+                weights
+                    .into_iter()
+                    .map(move |(i, w)| (i, w / sum))
+                    .collect::<Vec<_>>()
+            };
+            let (xs, ys) = (axis(x, rx, w), axis(y, ry, h));
+            let mut sum = 0.0;
+            for &(j, wy) in &ys {
+                for &(i, wx) in &xs {
+                    sum += wx * wy * f64::from(data[offset + j * width + i * step]);
+                }
+            }
+            sum
+        };
+    let (sx, sy) = (width as f64 / size as f64, height as f64 / size as f64);
+    let mut out = vec![0.0; 3 * size * size];
+    for py in 0..size {
+        for px in 0..size {
+            let (x, y) = ((px as f64 + 0.5) * sx, (py as f64 + 0.5) * sy);
+            let (rx, ry) = (sx.max(1.0), sy.max(1.0));
+            let luma = plane(0, 1, width, height, x - 0.5, y - 0.5, rx, ry);
+            let chroma = |shift| {
+                let (rx, ry) = ((rx / 2.0).max(1.0), (ry / 2.0).max(1.0));
+                let start = width * height + shift;
+                plane(
+                    start,
+                    2,
+                    width / 2,
+                    height / 2,
+                    x / 2.0 - 0.5,
+                    y / 2.0 - 0.5,
+                    rx,
+                    ry,
+                ) - 128.0
+            };
+            let (l, cs) = if colour.full_range {
+                (luma / 255.0, 255.0)
+            } else {
+                ((luma - 16.0) / 219.0, 224.0)
+            };
+            let (cb, cr) = (chroma(0) / cs, chroma(1) / cs);
+            let (kr, kb) = (f64::from(colour.red), f64::from(colour.blue));
+            let r = l + 2.0 * (1.0 - kr) * cr;
+            let b = l + 2.0 * (1.0 - kb) * cb;
+            let g = (l - kr * r - kb * b) / (1.0 - kr - kb);
+            for (channel, value) in [r, g, b].into_iter().enumerate() {
+                out[(channel * size + py) * size + px] = value.clamp(0.0, 1.0) as f32;
+            }
+        }
+    }
+    out
+}
+
+#[test]
+#[ignore = "needs a graphics card"]
+fn prepares_pictures_like_the_reference() {
+    let (cuda, kernels, pool) = card();
+    let full = Colour {
+        full_range: true,
+        ..Colour::BT601
+    };
+    // Smaller, larger and the same as the tensor, with different proportions.
+    for (width, height, colour) in [
+        (640, 480, Colour::BT601),
+        (64, 48, Colour::BT709),
+        (128, 128, full),
+    ] {
+        let data = picture(width, height, 7);
+        let image = Image::upload(&pool, width, height, colour, &data).unwrap();
+        let mut tensor = Tensor::new(&cuda, 2, 128).unwrap();
+        kernels
+            .to_tensor(&image, &mut tensor, 1, Normalisation::NONE)
+            .unwrap();
+        let got = tensor.download().unwrap();
+        let (untouched, got) = got.split_at(3 * 128 * 128);
+        assert!(untouched.iter().all(|v| *v == 0.0));
+        let want = to_tensor(&data, width, height, 128, colour);
+        let worst = got
+            .iter()
+            .zip(&want)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, f32::max);
+        assert!(worst < 0.0005, "{width}x{height}: {worst}");
+
+        kernels
+            .to_tensor(&image, &mut tensor, 0, Normalisation::IMAGENET)
+            .unwrap();
+        let got = tensor.download().unwrap()[0];
+        assert!((got - (want[0] - 0.485) / 0.229).abs() < 0.003);
+    }
+}
+
+#[test]
+#[ignore = "needs a graphics card"]
+fn measures_motion_where_it_is() {
+    let (cuda, kernels, pool) = card();
+    let (width, height) = (640, 360);
+    let upload = |data: &[u8]| Image::upload(&pool, width, height, Colour::BT601, data).unwrap();
+    let still = vec![100; Image::bytes(width, height)];
+    let mut moved = still.clone();
+    // One whole cell and a quarter of the one next to it, in the last row,
+    // which has only 8 of 16 lines.
+    for y in 352..360 {
+        moved[y * width + 32..y * width + 52].fill(150);
+    }
+    let mut motion = Motion::new(&cuda, width, height).unwrap();
+    let mut update = |data: &[u8]| motion.update(&kernels, &upload(data), 0.5, 20.0).unwrap();
+    assert!(
+        update(&moved).iter().all(|c| *c == 0),
+        "the first picture is the background"
+    );
+    assert!(update(&moved).iter().all(|c| *c == 0));
+    let cells = update(&still);
+    let (columns, rows) = Motion::grid(width, height);
+    assert_eq!((columns, rows, cells.len()), (40, 23, 920));
+    let changed: Vec<_> = cells.iter().enumerate().filter(|c| *c.1 > 0).collect();
+    assert_eq!(changed, [(22 * 40 + 2, &8), (22 * 40 + 3, &2)]);
+    // The background follows: 150 → 125 → 112.5, which is within the threshold.
+    assert_eq!(update(&still)[22 * 40 + 2], 8);
+    assert_eq!(update(&still)[22 * 40 + 2], 0);
+}

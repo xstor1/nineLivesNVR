@@ -1,0 +1,23 @@
+[package]
+name = "gpu"
+description = "Safe interface to CUDA, NVDEC and ONNX Runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+# The only crate that may call foreign code. Every unsafe block says why it is sound.
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+undocumented_unsafe_blocks = "deny"
+
+[dependencies]
+anyhow = "1"
+libloading = "0.9"
+# Loads the library at run time; api-26 is the version shipped in the image.
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "cuda", "api-26"] }
