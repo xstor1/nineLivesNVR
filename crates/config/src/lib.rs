@@ -1,0 +1,536 @@
+//! Configuration file shared by all processes.
+//!
+//! Loading reports every problem at once, in words a camera owner understands,
+//! and never repeats passwords.
+
+use std::collections::BTreeSet;
+use std::fmt;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+use url::Url;
+
+/// The only place that defines the name of the product.
+pub const APP_NAME: &str = "nvr";
+
+/// A value that must not show up in logs, errors or API responses.
+#[derive(Clone, PartialEq, Eq, Deserialize)]
+#[serde(transparent)]
+pub struct Secret(String);
+
+impl Secret {
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+    pub fn reveal(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for Secret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("[hidden]")
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Transport {
+    #[default]
+    Tcp,
+    Udp,
+}
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub storage: Storage,
+    pub api: Api,
+    pub cameras: Vec<Camera>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Storage {
+    /// Directory for video. Must exist, so that an unmounted disk is noticed.
+    pub recordings: PathBuf,
+    /// Directory for databases, preferably on an SSD.
+    pub data: PathBuf,
+    #[serde(default = "default_min_free_gb")]
+    pub min_free_gb: f64,
+    pub max_gb: Option<f64>,
+    pub keep_days: Option<f64>,
+}
+
+fn default_min_free_gb() -> f64 {
+    20.0
+}
+
+impl Storage {
+    pub fn recorder_db(&self) -> PathBuf {
+        self.data.join("recorder.db")
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Api {
+    pub listen: SocketAddr,
+    /// Set when browsers reach the server over HTTPS; login cookies then
+    /// never travel unencrypted.
+    pub https: bool,
+    /// Address of go2rtc, which has to run on the same machine or network.
+    pub go2rtc: Url,
+    pub user: Vec<User>,
+}
+
+impl Default for Api {
+    fn default() -> Self {
+        Self {
+            listen: SocketAddr::from(([127, 0, 0, 1], 8080)),
+            https: false,
+            go2rtc: GO2RTC.clone(),
+            user: Vec::new(),
+        }
+    }
+}
+
+static GO2RTC: std::sync::LazyLock<Url> = std::sync::LazyLock::new(|| {
+    #[allow(clippy::expect_used, reason = "constant, covered by a test")]
+    Url::parse("http://127.0.0.1:1984").expect("constant address")
+});
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct User {
+    pub name: String,
+    pub password_hash: Secret,
+}
+
+/// A camera stream; the address never contains credentials.
+#[derive(Clone)]
+pub struct Stream {
+    pub url: Url,
+    pub credentials: Option<(String, Secret)>,
+    pub transport: Transport,
+}
+
+impl fmt::Debug for Stream {
+    /// Query strings may carry passwords too, so only the host is shown.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "stream at {}", self.url.host_str().unwrap_or("?"))
+    }
+}
+
+impl Stream {
+    /// Removes everything secret from a message made by a library.
+    pub fn redact(&self, message: &str) -> String {
+        let mut secrets = vec![self.url.query().unwrap_or_default().to_owned()];
+        if let Some((_, password)) = &self.credentials {
+            let encoded = url::form_urlencoded::byte_serialize(password.reveal().as_bytes());
+            secrets.push(encoded.collect());
+            secrets.push(password.reveal().to_owned());
+        }
+        secrets.retain(|s| !s.is_empty());
+        secrets
+            .iter()
+            .fold(message.to_owned(), |m, s| m.replace(s, "[hidden]"))
+    }
+
+    /// Address including credentials, for the configuration of go2rtc only.
+    pub fn url_with_credentials(&self) -> Secret {
+        let mut url = self.url.clone();
+        if let Some((user, password)) = &self.credentials {
+            // Both calls only fail for addresses without a host, which `load` refuses.
+            let _ = url.set_username(user);
+            let _ = url.set_password(Some(password.reveal()));
+        }
+        Secret::new(url)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Camera {
+    /// Used in file names and addresses, so it cannot change freely.
+    pub name: String,
+    pub title: String,
+    pub main: Stream,
+    pub sub: Option<Stream>,
+    pub keep_days: Option<f64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawConfig {
+    storage: Storage,
+    #[serde(default)]
+    api: Api,
+    #[serde(default)]
+    camera: Vec<RawCamera>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawCamera {
+    name: String,
+    title: Option<String>,
+    main: Secret,
+    sub: Option<Secret>,
+    username: Option<String>,
+    password: Option<Secret>,
+    password_env: Option<String>,
+    #[serde(default)]
+    transport: Transport,
+    keep_days: Option<f64>,
+    #[serde(default = "default_true")]
+    enabled: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// Everything that is wrong with a configuration file.
+#[derive(Debug)]
+pub struct Problems(pub Vec<String>);
+
+impl fmt::Display for Problems {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "the configuration is not usable:")?;
+        for p in &self.0 {
+            write!(f, "\n  - {p}")?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for Problems {}
+
+/// Names become directories and parts of addresses.
+pub fn valid_name(name: &str) -> bool {
+    (1..=64).contains(&name.len())
+        && !name.starts_with('-')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+impl Config {
+    pub fn load(path: &Path) -> Result<Self, Problems> {
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| Problems(vec![format!("cannot read {}: {e}", path.display())]))?;
+        Self::parse(&text, |name| std::env::var(name).ok())
+    }
+
+    pub fn parse(text: &str, env: impl Fn(&str) -> Option<String>) -> Result<Self, Problems> {
+        let raw: RawConfig = toml::from_str(text).map_err(|e| {
+            // The full error quotes the line, which may contain a password.
+            let line = e
+                .span()
+                .and_then(|s| text.get(..s.start))
+                .map_or(1, |before| before.matches('\n').count() + 1);
+            Problems(vec![format!("line {line}: {}", safe_message(e.message()))])
+        })?;
+        let mut problems = Vec::new();
+        check_storage(&raw.storage, &mut problems);
+        check_api(&raw.api, &mut problems);
+
+        let mut names = BTreeSet::new();
+        let mut cameras = Vec::new();
+        if raw.camera.is_empty() {
+            problems.push("no camera is configured, add a [[camera]] section".into());
+        }
+        for c in raw.camera {
+            let who = format!("camera {:?}", c.name);
+            if !valid_name(&c.name) {
+                problems.push(format!(
+                    "{who}: the name may contain letters without accents, digits, '-' and '_' \
+                     (at most 64); use `title` for the displayed name"
+                ));
+            }
+            // Some file systems do not distinguish upper and lower case.
+            if !names.insert(c.name.to_ascii_lowercase()) {
+                problems.push(format!("{who}: the name is used twice"));
+            }
+            let enabled = c.enabled;
+            if let Some(camera) = camera(c, &who, &env, &mut problems)
+                && enabled
+            {
+                cameras.push(camera);
+            }
+        }
+        if problems.is_empty() {
+            Ok(Self {
+                storage: raw.storage,
+                api: raw.api,
+                cameras,
+            })
+        } else {
+            Err(Problems(problems))
+        }
+    }
+}
+
+/// Messages of the TOML parser may quote a value of the wrong type.
+fn safe_message(message: &str) -> String {
+    let quotes_value = ["invalid type", "invalid value", "unknown variant"]
+        .iter()
+        .any(|start| message.starts_with(start));
+    match message.split_once("expected ") {
+        Some((_, expected)) if quotes_value => format!("wrong kind of value, expected {expected}"),
+        _ => message.lines().next().unwrap_or_default().to_owned(),
+    }
+}
+
+fn check_storage(s: &Storage, problems: &mut Vec<String>) {
+    for (name, value) in [
+        ("min_free_gb", Some(s.min_free_gb)),
+        ("max_gb", s.max_gb),
+        ("keep_days", s.keep_days),
+    ] {
+        if value.is_some_and(|v| !v.is_finite() || v <= 0.0) {
+            problems.push(format!("storage: {name} must be greater than zero"));
+        }
+    }
+    for (name, path) in [("recordings", &s.recordings), ("data", &s.data)] {
+        if !path.is_absolute() {
+            problems.push(format!("storage: {name} must be an absolute path"));
+        }
+    }
+}
+
+fn check_api(api: &Api, problems: &mut Vec<String>) {
+    if api.user.is_empty() && !api.listen.ip().is_loopback() {
+        problems.push(format!(
+            "api: listening on {} needs a login; add an [[api.user]] section or listen on 127.0.0.1",
+            api.listen
+        ));
+    }
+    let mut names = BTreeSet::new();
+    for u in &api.user {
+        if u.name.is_empty() || !names.insert(&u.name) {
+            problems.push(format!(
+                "api: user name {:?} is empty or used twice",
+                u.name
+            ));
+        }
+        if !u.password_hash.reveal().starts_with("$argon2id$") {
+            problems.push(format!(
+                "api: password_hash of user {:?} is not a hash; create one with `{APP_NAME} hash-password`",
+                u.name
+            ));
+        }
+    }
+    if api.go2rtc.scheme() != "http" || api.go2rtc.host_str().is_none() {
+        problems.push("api: go2rtc must be an address like http://127.0.0.1:1984".into());
+    }
+}
+
+fn camera(
+    c: RawCamera,
+    who: &str,
+    env: &impl Fn(&str) -> Option<String>,
+    problems: &mut Vec<String>,
+) -> Option<Camera> {
+    if c.keep_days.is_some_and(|v| !v.is_finite() || v <= 0.0) {
+        problems.push(format!("{who}: keep_days must be greater than zero"));
+    }
+    if (c.password.is_some() || c.password_env.is_some()) && c.username.is_none() {
+        problems.push(format!("{who}: a password needs a username"));
+    }
+    let password = match (c.password, c.password_env) {
+        (Some(_), Some(_)) => {
+            problems.push(format!("{who}: use either password or password_env"));
+            None
+        }
+        (Some(p), None) => Some(p),
+        (None, Some(name)) => {
+            let value = env(&name).map(Secret::new);
+            if value.is_none() {
+                problems.push(format!("{who}: environment variable {name} is not set"));
+            }
+            value
+        }
+        (None, None) => None,
+    };
+    let credentials = c
+        .username
+        .map(|u| (u, password.unwrap_or_else(|| Secret::new(""))));
+    let mut open = |field: &str, address: &Secret| {
+        stream(address, credentials.clone(), c.transport)
+            .map_err(|e| problems.push(format!("{who}: {field} {e}")))
+            .ok()
+    };
+    let main = open("main", &c.main);
+    let sub = c.sub.as_ref().map(|s| open("sub", s));
+    Some(Camera {
+        title: c.title.unwrap_or_else(|| c.name.clone()),
+        name: c.name,
+        main: main?,
+        sub: match sub {
+            Some(sub) => Some(sub?),
+            None => None,
+        },
+        keep_days: c.keep_days,
+    })
+}
+
+fn decode(text: &str) -> String {
+    // `form_urlencoded` turns '+' into a space, which is wrong in this place.
+    let query = format!("x={}", text.replace('+', "%2B").replace('&', "%26"));
+    url::form_urlencoded::parse(query.as_bytes())
+        .next()
+        .map(|(_, v)| v.into_owned())
+        .unwrap_or_default()
+}
+
+fn stream(
+    address: &Secret,
+    credentials: Option<(String, Secret)>,
+    transport: Transport,
+) -> Result<Stream, String> {
+    let example = "must be an address like rtsp://192.168.1.10:554/stream1";
+    let mut url = Url::parse(address.reveal()).map_err(|_| example.to_owned())?;
+    if url.scheme() != "rtsp" || url.host_str().is_none_or(str::is_empty) {
+        return Err(example.to_owned());
+    }
+    let mut credentials = credentials;
+    if !url.username().is_empty() || url.password().is_some() {
+        if credentials.is_some() {
+            return Err("contains a login, but username is set as well; use one of them".into());
+        }
+        credentials = Some((
+            decode(url.username()),
+            Secret::new(decode(url.password().unwrap_or_default())),
+        ));
+        let cleared = url.set_username("").and_then(|()| url.set_password(None));
+        cleared.map_err(|()| example.to_owned())?;
+    }
+    Ok(Stream {
+        url,
+        credentials,
+        transport,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HEAD: &str = "[storage]\nrecordings='/rec'\ndata='/data'\n";
+
+    fn parse(text: &str) -> Result<Config, Problems> {
+        Config::parse(&format!("{HEAD}{text}"), |name| {
+            (name == "CAM_PASSWORD").then(|| "from-env".to_owned())
+        })
+    }
+
+    fn problem(text: &str) -> String {
+        parse(text).unwrap_err().to_string()
+    }
+
+    #[test]
+    fn defaults_are_safe() {
+        let c = parse("[[camera]]\nname='gate'\nmain='rtsp://10.0.0.1/main'").unwrap();
+        assert!(c.api.listen.ip().is_loopback());
+        assert_eq!(c.api.go2rtc.as_str(), "http://127.0.0.1:1984/");
+        assert_eq!(c.cameras[0].title, "gate");
+        assert_eq!(c.cameras[0].main.transport, Transport::Tcp);
+    }
+
+    #[test]
+    fn credentials_leave_the_address_and_debug_output() {
+        let c = parse(
+            "[[camera]]\nname='a'\nmain='rtsp://us%40er:p%23a+ss@10.0.0.1/main?password=hunter2'\n\
+             [[camera]]\nname='b'\nmain='rtsp://10.0.0.2/'\nusername='u'\npassword_env='CAM_PASSWORD'",
+        )
+        .unwrap();
+        let (user, password) = c.cameras[0].main.credentials.clone().unwrap();
+        assert_eq!((user.as_str(), password.reveal()), ("us@er", "p#a+ss"));
+        assert!(!c.cameras[0].main.url.as_str().contains('@'));
+        assert_eq!(
+            c.cameras[1].main.credentials.as_ref().unwrap().1.reveal(),
+            "from-env"
+        );
+        let debug = format!("{c:?}");
+        for secret in ["p#a", "p%23a", "hunter2", "from-env"] {
+            assert!(!debug.contains(secret), "{secret} in {debug}");
+        }
+        let full = c.cameras[0].main.url_with_credentials();
+        let back = Url::parse(full.reveal()).unwrap();
+        assert_eq!(decode(back.password().unwrap()), "p#a+ss");
+    }
+
+    #[test]
+    fn redacts_messages_of_libraries() {
+        let c = parse("[[camera]]\nname='a'\nmain='rtsp://u:p%23w@h/x?user=u&password=q'").unwrap();
+        let message = c.cameras[0]
+            .main
+            .redact("rtsp://h/x?user=u&password=q p#w p%23w");
+        assert_eq!(message, "rtsp://h/x?[hidden] [hidden] [hidden]");
+    }
+
+    #[test]
+    fn errors_never_contain_the_password() {
+        for text in [
+            "[[camera]]\nname='a'\nmain='rtsp://10.0.0.1/'\nusername='u'\npassword='hunter2",
+            "[[camera]]\nname='a'\nmain='rtsp://10.0.0.1/'\nusername='u'\npassword=['hunter2']",
+            "[[camera]]\nname='a'\nmain='http://u:hunter2@10.0.0.1/'",
+            "[[camera]]\nname='a'\nmain='rtsp://u:hunter2@:x/'",
+            "[[camera]]\nname='a'\nmain='rtsp://u:hunter2@h/'\nusername='u'",
+            "[[camera]]\nname='a'\nmain='rtsp://h/'\ntransport='hunter2'",
+            "[[camera]]\nname='a'\nmain='rtsp://h/'\nenabled='hunter2'",
+            "[[api.user]]\nname='x'\npassword_hash='hunter2'\n[[camera]]\nname='a'\nmain='rtsp://h/'",
+        ] {
+            let message = problem(text);
+            assert!(!message.contains("hunter2"), "{message}");
+        }
+    }
+
+    #[test]
+    fn reports_all_problems_at_once() {
+        let message = problem(
+            "min_free_gb=0\n[api]\nlisten='0.0.0.0:80'\n\
+             [[camera]]\nname='brána'\nmain='rtsp://h/'\n\
+             [[camera]]\nname='a'\nmain='rtsp://h/'\npassword_env='NOPE'\n\
+             [[camera]]\nname='A'\nmain='nonsense'\n",
+        );
+        for part in [
+            "min_free_gb must be",
+            "needs a login",
+            "letters without accents",
+            "NOPE is not set",
+            "needs a username",
+            "used twice",
+            "must be an address like",
+        ] {
+            assert!(message.contains(part), "{part} missing in {message}");
+        }
+    }
+
+    #[test]
+    fn syntax_errors_name_the_line() {
+        assert!(
+            problem("[[camera]]\nname='a'\nmian='rtsp://h/'").contains("line 6: unknown field")
+        );
+        assert!(problem("").contains("no camera"));
+    }
+
+    #[test]
+    fn names_cannot_escape_the_recording_directory() {
+        for name in ["", "..", "a/b", "a b", "-x", "a.b", "č"] {
+            assert!(!valid_name(name), "{name}");
+        }
+        assert!(valid_name("backYard"));
+    }
+
+    #[test]
+    fn disabled_cameras_are_checked_but_left_out() {
+        let c = parse(
+            "[[camera]]\nname='a'\nmain='rtsp://h/'\nenabled=false\n[[camera]]\nname='b'\nmain='rtsp://h/'",
+        )
+        .unwrap();
+        assert_eq!(c.cameras.len(), 1);
+        assert!(problem("[[camera]]\nname='a'\nmain='x'\nenabled=false").contains("main must be"));
+    }
+}

@@ -1,9 +1,15 @@
 # ADR 0005: Recording segments
 
-Status: proposed, decided in M1
+Status: accepted in M1
 
-**Direction:** fragmented MP4, with fragments flushed every 1 to 2 seconds regardless of keyframes.
+**Decision:** fragmented MP4 files, `CAMERA/YYYY-MM-DD/HH/START_MS.mp4` in UTC, written by our own small muxer.
 
-Real cameras in "smart codec" modes may send keyframes minutes apart. On the reference machine two
-cameras produced Frigate segments of up to several minutes for that reason. If data only reached the
-disk at keyframes, a crash could lose minutes instead of the required 10 seconds.
+- A fragment is written every second regardless of keyframes, so a killed process loses about one second.
+  Frigate-style files that only grow at keyframes would lose minutes with "smart codec" cameras.
+- A new file starts at a keyframe, chosen so that files stay within 10 s if keyframes are frequent enough.
+  Without keyframes a file is closed after 5 minutes anyway.
+- Frames received before the first keyframe are kept. They may not be decodable, but they are what the
+  camera sent.
+- Open files are synced to disk every 5 s, which bounds the loss after a power failure.
+- Media time continues across files of one connection, so players can join them without a visible seam.
+- **The files are the truth.** Everything in the database can be rebuilt from them.
