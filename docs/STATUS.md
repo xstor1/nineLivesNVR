@@ -30,6 +30,28 @@ while there are many new events; here there were 428 in 11 minutes, far more tha
 model for questions, which is given back after five minutes without a question. The test never got there, because it
 kills the analysis twice.
 
+## The web since then
+
+Two simulated people, a householder and a guard, were asked to do their work with the page, and a third looked for what
+other recorders can do and this one cannot. These were language models, not people. What they missed most now exists:
+
+- Saving a part of a recording as an ordinary MP4 file, up to an hour, without changing the video, and saving one
+  picture in full size. Three clips of 4K video from the demo, 1, 5 and 60 minutes long, were made. `ffmpeg` decoded the
+  first two whole without a complaint, and a piece near the end of the third. The hour had 3.2 GB; preparing it took
+  20 s because the recordings lie on a slow disk. Other players have not been tried.
+- Filters by several days, hours such as last night, several cameras or a group of them, and length.
+- Previous and next event while watching, also across cameras and for results of a search.
+- Events that follow closely are one card. A page shows how many events began in which hour on which camera.
+- Tiles say what is in front of the camera right now.
+- A search looks for the words in the descriptions, too, and admits when nothing seems to fit. The limit for that
+  sentence comes from two questions on the demo, so it is a guess.
+- 32 live cameras in one tab need 14 % of a processor core instead of 67 % while nothing happens:
+  [report](reports/2026-12-23-browser.md).
+
+Considered and left for the owner to decide: messages to a phone, MQTT or Home Assistant, protecting events from being
+deleted, marking events as right or wrong, playing several cameras at the same moment, a record of past outages. Left
+for later: a page about disk space by camera, drawing zones on the picture, a line between seen and new events.
+
 ## Results of M2
 
 Measured on the reference machine below with 16 simulated cameras, beside a running production Frigate.

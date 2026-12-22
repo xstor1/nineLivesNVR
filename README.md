@@ -3,7 +3,8 @@
 A local-first network video recorder with on-device object detection, written in Rust.
 `nvr` is a working title.
 
-Status: milestone M2. It records, plays back, shows live video and finds people, vehicles, dogs and cats.
+Status: in development. It records, plays back, shows live video, finds people, vehicles, dogs and cats, and
+searches and describes what it has found.
 It has not been used with real cameras yet, and tests longer than minutes are still to be done. See [docs/STATUS.md](docs/STATUS.md).
 
 - **Recording comes first.** `nvr record` is a process of its own. Nothing the web or the detection
@@ -13,6 +14,15 @@ It has not been used with real cameras yet, and tests longer than minutes are st
 - **Detection stays on the graphics card.** Pictures are decoded, scaled and analysed there, in batches over all
   cameras. Sixteen cameras need about 0.7 GB of its memory and less than half of one CPU thread.
 - **Everything is local.** No cloud, no account, no external scripts or fonts.
+
+## The web
+
+- Live view of many cameras. Pictures move where something happens, so 32 of them do not wear out the computer.
+- A time bar over the recordings with marks for events, playback from a quarter of the speed to eight times, and steps
+  from event to event.
+- Saving a part of a recording as an MP4 file or one picture.
+- Events filtered by kind, camera, zone, days, hours and length, and an overview of which hour was busy.
+- Groups: `group = "Outside"` in `nvr.toml` lets you show some of the cameras together.
 
 ## Try it
 
