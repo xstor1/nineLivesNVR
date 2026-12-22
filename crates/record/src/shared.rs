@@ -6,8 +6,8 @@ use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use index::{CameraStatus, Segment, State};
 
@@ -16,6 +16,21 @@ pub fn now_ms() -> i64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
     i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
+}
+
+/// Time since the first call. Unlike the wall clock it is never set.
+pub fn mono_ms() -> i64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    let since = START.get_or_init(Instant::now).elapsed();
+    i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
+}
+
+/// What has to be done in the index.
+#[derive(Default)]
+pub struct Changes {
+    pub saved: Vec<Segment>,
+    /// These have got another start time and are no longer known by this one.
+    pub gone: Vec<Segment>,
 }
 
 /// A panic elsewhere must not spread: all guarded data stays usable.
@@ -83,7 +98,8 @@ pub struct Shared {
     device: u64,
     /// Changes of segments not yet in the index, by identity. Repeated changes
     /// of one segment replace each other, so this cannot grow without limit.
-    changes: Mutex<BTreeMap<(String, i64), Segment>>,
+    /// `false` marks an identity that no longer exists.
+    changes: Mutex<BTreeMap<(String, i64), (Segment, bool)>>,
     /// Files made by this process that are not yet finished in the index.
     /// The comparison of index and disk must leave them alone.
     owned: Mutex<HashSet<PathBuf>>,
@@ -154,18 +170,33 @@ impl Shared {
 
     pub fn change(&self, segment: Segment) {
         let key = (segment.camera.clone(), segment.start_ms);
-        lock(&self.changes).insert(key, segment);
+        lock(&self.changes).insert(key, (segment, true));
     }
-    pub fn take_changes(&self) -> Vec<Segment> {
-        std::mem::take(&mut *lock(&self.changes))
-            .into_values()
-            .collect()
+    /// The same segment under another start time.
+    pub fn replace(&self, old: Segment, new: Segment) {
+        let mut changes = lock(&self.changes);
+        changes.insert((old.camera.clone(), old.start_ms), (old, false));
+        changes.insert((new.camera.clone(), new.start_ms), (new, true));
+    }
+    pub fn take_changes(&self) -> Changes {
+        let mut result = Changes::default();
+        for (segment, exists) in std::mem::take(&mut *lock(&self.changes)).into_values() {
+            if exists {
+                result.saved.push(segment);
+            } else {
+                result.gone.push(segment);
+            }
+        }
+        result
     }
     /// Puts changes back that could not be saved, unless newer ones exist.
-    pub fn return_changes(&self, segments: Vec<Segment>) {
+    pub fn return_changes(&self, returned: Changes) {
         let mut changes = lock(&self.changes);
-        for s in segments {
-            changes.entry((s.camera.clone(), s.start_ms)).or_insert(s);
+        let saved = returned.saved.into_iter().map(|s| (s, true));
+        for (s, exists) in saved.chain(returned.gone.into_iter().map(|s| (s, false))) {
+            changes
+                .entry((s.camera.clone(), s.start_ms))
+                .or_insert((s, exists));
         }
     }
 }

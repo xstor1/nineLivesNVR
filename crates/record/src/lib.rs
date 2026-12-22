@@ -195,7 +195,9 @@ fn commit_loop(shared: &Shared, index: &mut Index, path: &std::path::Path) {
         // Read before the last commit, so that nothing can be missed.
         let last = shared.index_may_finish();
         let changes = shared.take_changes();
-        let result = index.save(&changes).and_then(|()| {
+        let result = index.remove(&changes.gone);
+        let result = result.and_then(|()| index.save(&changes.saved));
+        let result = result.and_then(|()| {
             let recorder = RecorderStatus {
                 started_ms,
                 heartbeat_ms: now_ms(),
@@ -213,7 +215,8 @@ fn commit_loop(shared: &Shared, index: &mut Index, path: &std::path::Path) {
         });
         match result {
             Ok(()) => {
-                for s in changes.iter().filter(|s| s.done) {
+                let done = changes.saved.iter().filter(|s| s.done);
+                for s in done.chain(&changes.gone) {
                     shared.disown(&s.path(&shared.root));
                 }
                 *lock(&shared.index_error) = None;

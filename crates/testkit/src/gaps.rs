@@ -36,6 +36,9 @@ pub struct Window {
     pub start: f64,
     pub end: f64,
     pub label: String,
+    /// Whether recorded time may go back. Video that only arrives late must
+    /// still get the time it was taken.
+    pub reverses_time: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -90,6 +93,7 @@ pub fn analyze(
         }
         let fault = windows
             .iter()
+            .filter(|w| kind != Kind::TimeReversed || w.reverses_time)
             .find(|w| from <= w.end && to >= w.start)
             .map(|w| w.label.clone());
         result.anomalies.push(Anomaly {
@@ -219,6 +223,7 @@ mod tests {
             start,
             end,
             label: "outage".into(),
+            reverses_time: false,
         }
     }
 
@@ -306,7 +311,8 @@ mod tests {
         let mut f = frames([0, 1, 2, 5, 6, 7]);
         f[2..5].iter_mut().for_each(|x| x.time += 3600.0);
         // The clock is moved at 101.5 and set back before the frame at 105.
-        let step = [window(101.0, 105.0)];
+        let mut step = [window(101.0, 105.0)];
+        step[0].reverses_time = true;
         let a = analyze(&[clip(0)], &f, (100.0, 105.0), 3600.0, &step);
         let lost: Vec<_> = a.unplanned().collect();
         assert_eq!(
@@ -365,5 +371,14 @@ mod tests {
         f[3].time = 51.0;
         let a = analyze(&[clip(0)], &f, (40.0, 101.0), 0.0, &[]);
         assert!(a.anomalies.iter().any(|x| x.kind == Kind::TimeReversed));
+    }
+
+    #[test]
+    fn a_fault_of_the_camera_does_not_excuse_time_going_back() {
+        let mut f = frames([0, 1, 2, 3]);
+        f[1].time = 121.0;
+        let a = analyze(&[clip(0)], &f, (100.0, 103.0), 30.0, &[window(90.0, 130.0)]);
+        let left: Vec<_> = a.unplanned().map(|a| a.kind).collect();
+        assert_eq!(left, [Kind::TimeReversed]);
     }
 }

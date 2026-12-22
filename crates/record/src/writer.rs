@@ -15,7 +15,7 @@ use tracing::{error, warn};
 
 use crate::mp4::{self, Sample, StreamInfo};
 use crate::shared::{CameraState, Shared, lock};
-use crate::timeline::{Arrival, Timeline, to_ms};
+use crate::timeline::{Arrival, JUMP_MS, Timeline, to_ms};
 
 /// Files stay within this time as long as the camera sends enough keyframes.
 const SEGMENT_MS: i64 = 10_000;
@@ -63,6 +63,10 @@ pub struct Writer {
     info: Option<Arc<StreamInfo>>,
     timeline: Option<Timeline>,
     open: Option<Open>,
+    /// Finished files of a run so new that their times may still change.
+    recent: Vec<Segment>,
+    /// End of the previous run.
+    last_end_ms: Option<i64>,
     /// Complete samples of the current fragment.
     samples: Vec<Sample>,
     samples_start: i64,
@@ -84,6 +88,8 @@ impl Writer {
             info: None,
             timeline: None,
             open: None,
+            recent: Vec::new(),
+            last_end_ms: None,
             samples: Vec::new(),
             samples_start: 0,
             samples_bytes: 0,
@@ -200,7 +206,10 @@ impl Writer {
             self.complete_pending(next);
         }
         self.close_segment();
-        self.timeline = None;
+        if let Some(timeline) = self.timeline.take() {
+            self.last_end_ms = Some(timeline.wall_ms(self.samples_start));
+        }
+        self.recent.clear();
         self.last_key = None;
         self.key_distance = 0;
     }
@@ -215,13 +224,50 @@ impl Writer {
             if let Err(e) = open.file.set_len(bytes) {
                 warn!(camera = %self.camera.name, "cannot trim a segment: {e}");
             }
-            self.shared.change(open.segment);
+            self.finish(open.segment);
         }
         self.fragments = 0;
     }
 
+    fn finish(&mut self, segment: Segment) {
+        self.shared.change(segment.clone());
+        if self.timeline.as_ref().is_some_and(Timeline::is_new) {
+            self.recent.push(segment);
+        }
+    }
+
+    /// Video that was held up arrives faster than it was taken. Once that shows,
+    /// everything since the start of the run gets its true time.
+    fn correct_start(&mut self) {
+        let Some(timeline) = &mut self.timeline else {
+            return;
+        };
+        if !timeline.is_new() {
+            self.recent.clear();
+            return;
+        }
+        let Some(late) = timeline.late_start() else {
+            return;
+        };
+        let start = timeline.wall_ms(0) - late;
+        if self.last_end_ms.is_some_and(|end| start < end - JUMP_MS) {
+            // Older video covers that time, so it is the camera's clock that is
+            // ahead. The next file begins a new timeline.
+            timeline.settle();
+            return;
+        }
+        timeline.move_back(late);
+        let open = self.open.iter_mut().map(|o| &mut o.segment);
+        for segment in self.recent.iter_mut().chain(open) {
+            if let Err(e) = move_back(&self.shared, segment, late) {
+                warn!(camera = %self.camera.name, "cannot correct the time of a segment: {e}");
+            }
+        }
+    }
+
     /// Writes the collected samples, trying again until it works.
     fn flush(&mut self) {
+        self.correct_start();
         if self.samples.is_empty() {
             return;
         }
@@ -248,7 +294,7 @@ impl Writer {
                 && let Some(mut open) = self.open.take()
             {
                 open.segment.done = true;
-                self.shared.change(open.segment);
+                self.finish(open.segment);
             }
             self.shared.need_space.raise();
             std::thread::sleep(RETRY);
@@ -332,6 +378,31 @@ impl Writer {
     }
 }
 
+/// Gives a segment an earlier start. The time is a part of the file name, so that
+/// the index can be rebuilt.
+fn move_back(shared: &Shared, segment: &mut Segment, ms: i64) -> io::Result<()> {
+    let old = segment.clone();
+    let mut new = segment.clone();
+    new.start_ms -= ms;
+    // Only this thread makes files for the camera, so nothing can get in between.
+    while new.path(&shared.root).try_exists()? {
+        new.start_ms += 1;
+    }
+    let path = new.path(&shared.root);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    shared.own(old.path(&shared.root));
+    shared.own(path.clone());
+    if let Err(e) = std::fs::rename(old.path(&shared.root), &path) {
+        shared.disown(&path);
+        return Err(e);
+    }
+    shared.replace(old, new.clone());
+    *segment = new;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -342,6 +413,7 @@ mod tests {
         shared: Arc<Shared>,
         writer: Writer,
         wall_ms: i64,
+        mono_ms: i64,
         pts_ms: i64,
         first: bool,
     }
@@ -359,6 +431,7 @@ mod tests {
                 dir,
                 shared,
                 wall_ms: T0,
+                mono_ms: 0,
                 pts_ms: 0,
                 first: true,
             }
@@ -368,6 +441,7 @@ mod tests {
                 arrival: Arrival {
                     pts: self.pts_ms * 90,
                     wall_ms: self.wall_ms,
+                    mono_ms: self.mono_ms,
                 },
                 key,
                 lost_packets: 0,
@@ -382,11 +456,23 @@ mod tests {
                 let f = self.message(i % gop == 0);
                 self.writer.frame(f);
                 self.pts_ms += 100;
-                self.wall_ms += 100;
+                self.wait(100);
             }
         }
+        /// Frames that were waiting somewhere and arrive all at once.
+        fn burst(&mut self, frames: usize, gop: usize) {
+            for i in 0..frames {
+                let f = self.message(i % gop == 0);
+                self.writer.frame(f);
+                self.pts_ms += 100;
+            }
+        }
+        fn wait(&mut self, ms: i64) {
+            self.wall_ms += ms;
+            self.mono_ms += ms;
+        }
         fn segments(&self) -> Vec<Segment> {
-            self.shared.take_changes()
+            self.shared.take_changes().saved
         }
         /// Every indexed segment must describe exactly what is in its file.
         fn check(&self, segments: &[Segment]) {
@@ -451,7 +537,7 @@ mod tests {
         let mut f = Fixture::new();
         f.play(30, 10);
         f.writer.end_run();
-        f.wall_ms += 7000;
+        f.wait(7000);
         f.pts_ms = 123_456;
         f.play(30, 10);
         f.writer.end_run();
@@ -505,6 +591,76 @@ mod tests {
         let list = f.segments();
         let last = list.last().unwrap();
         assert_eq!(last.end_ms(), f.wall_ms, "{:?}", times(&list));
+        f.check(&list);
+    }
+
+    /// A camera that froze sends what it has missed as soon as it can.
+    #[test]
+    fn video_that_waited_gets_the_time_it_was_taken() {
+        let mut f = Fixture::new();
+        f.play(100, 10);
+        f.writer.end_run();
+        f.wait(25_000);
+        f.burst(250, 10);
+        f.play(100, 10);
+        f.writer.end_run();
+        let list = f.segments();
+        let expected = [0, 10_000, 20_000, 30_000, 40_000];
+        assert_eq!(list.len(), expected.len(), "{:?}", times(&list));
+        for ((start, _), expected) in times(&list).into_iter().zip(expected) {
+            assert!((start - expected).abs() <= 300, "{:?}", times(&list));
+        }
+        f.check(&list);
+        let files = std::fs::read_dir(f.dir.path().join("cam")).unwrap();
+        let files = files.flat_map(|day| std::fs::read_dir(day.unwrap().path()).unwrap());
+        let files = files.flat_map(|hour| std::fs::read_dir(hour.unwrap().path()).unwrap());
+        assert_eq!(files.count(), list.len(), "no file is left behind");
+    }
+
+    #[test]
+    fn a_short_run_that_waited_gets_the_right_time_too() {
+        let mut f = Fixture::new();
+        f.wait(5000);
+        f.burst(50, 10);
+        f.writer.end_run();
+        let list = f.segments();
+        assert_eq!(times(&list), [(100, 5000)]);
+        f.check(&list);
+    }
+
+    /// Lost packets sent again hold up everything behind them.
+    #[test]
+    fn a_congested_network_does_not_move_recorded_time() {
+        let mut f = Fixture::new();
+        f.play(100, 10);
+        f.wait(3000);
+        f.play(200, 10);
+        f.burst(30, 10);
+        f.play(100, 10);
+        f.writer.end_run();
+        let list = f.segments();
+        assert!(
+            list.windows(2)
+                .all(|w| w[0].end_ms() == w[1].start_ms && w[0].continues_in(&w[1])),
+            "{:?}",
+            times(&list)
+        );
+        assert_eq!(times(&list)[0].0, 0);
+        assert_eq!(list.last().unwrap().end_ms(), f.wall_ms);
+        f.check(&list);
+    }
+
+    #[test]
+    fn a_camera_clock_ahead_does_not_push_video_into_older_video() {
+        let mut f = Fixture::new();
+        f.play(100, 10);
+        f.writer.end_run();
+        f.play(20, 10);
+        f.pts_ms += 5000;
+        f.play(200, 10);
+        f.writer.end_run();
+        let list = f.segments();
+        assert_eq!(times(&list)[1].0, 10_000, "{:?}", times(&list));
         f.check(&list);
     }
 

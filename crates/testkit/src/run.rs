@@ -515,6 +515,9 @@ fn compare(
                 // Recording can only resume at a keyframe.
                 end: f.end + RECOVERY_S + main.gop_s(),
                 label: f.kind.label().into(),
+                // The others name files by the time of arrival.
+                reverses_time: options.scenario.sut != Sut::Nvr
+                    || matches!(f.kind, FaultKind::ClockStep { .. }),
             })
             .collect();
         let analysis = gaps::analyze(&clips, frames, period, slack, &windows);

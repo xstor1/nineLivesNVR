@@ -16,7 +16,7 @@ use tokio::time::{sleep, timeout};
 use tracing::{info, warn};
 
 use crate::mp4::StreamInfo;
-use crate::shared::{CameraState, now_ms};
+use crate::shared::{CameraState, mono_ms, now_ms};
 use crate::timeline::Arrival;
 use crate::writer::{Frame, Message};
 
@@ -264,6 +264,7 @@ impl Receiver {
         let arrival = Arrival {
             pts: frame.timestamp().timestamp(),
             wall_ms: now_ms(),
+            mono_ms: mono_ms(),
         };
         let lost_packets = frame.loss();
         let key = frame.is_random_access_point();
