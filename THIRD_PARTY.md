@@ -17,6 +17,7 @@ Intelligence Advanced Research Projects Activity (IARPA), CC BY 4.0. Clips are c
 | Component | Licence | Use |
 |---|---|---|
 | [go2rtc](https://github.com/AlexxIT/go2rtc) 1.11 | MIT | live view; a separate process in its own container, unchanged |
+| [llama.cpp](https://github.com/ggml-org/llama.cpp) | MIT | server for the language model; its ready image for Vulkan (Ubuntu), only in the image `nvr-describe` |
 | Debian 13 base image | various | container image |
 
 ## Web pages
@@ -38,6 +39,7 @@ in `/usr/share/doc/nvr` of the image.
 | tokio, tokio-tungstenite, futures | MIT (or Apache-2.0) | networking |
 | axum, tower, tower-http | MIT | web server |
 | [ort](https://github.com/pykeio/ort) 2.0.0-rc.15 | MIT or Apache-2.0 | interface to ONNX Runtime |
+| [ureq](https://github.com/algesten/ureq) | MIT or Apache-2.0 | asking the language model |
 | [rustix](https://github.com/bytecodealliance/rustix) | Apache-2.0 or MIT | waiting for a question |
 | [zune-jpeg](https://github.com/etemesi254/zune-image) | MIT, Apache-2.0 or Zlib | reading thumbnails for searching |
 | libloading | ISC | loading the libraries of the graphics card |
@@ -67,6 +69,7 @@ others has to follow the terms of NVIDIA for redistribution.
 |---|---|---|
 | [D-FINE-S](https://huggingface.co/ustc-community/dfine-small-coco), COCO only ([D-FINE](https://github.com/Peterande/D-FINE)) | Apache-2.0 | COCO 2017 |
 | [SigLIP 2](https://huggingface.co/collections/google/siglip2-67b5dcef38c175486e240107) base, with its tokenizer | Apache-2.0 | WebLI, a collection of Google that is not public |
+| [Qwen3.5-2B](https://huggingface.co/Qwen/Qwen3.5-2B), [quantised](https://huggingface.co/unsloth/Qwen3.5-2B-GGUF) to 4 bits by Unsloth | Apache-2.0 | not published in detail |
 
 The weights are downloaded and converted when the image is built (`models/export.py`, `models/export_search.py`); the
 repository contains none.

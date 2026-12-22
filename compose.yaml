@@ -52,6 +52,24 @@ services:
             - { driver: nvidia, count: 1, capabilities: [gpu] }
     volumes: *volumes
 
+  # A language model that describes events. Starts only with "describe" among
+  # COMPOSE_PROFILES in .env and is asked only if nvr.toml has [describe].
+  describe:
+    <<: *common
+    image: nvr-describe:local
+    build: { context: ., target: describe }
+    profiles: [describe]
+    restart: unless-stopped
+    environment:
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility,graphics
+      HOME: /tmp
+    tmpfs: ["/tmp"]
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - { driver: nvidia, count: 1, capabilities: [gpu] }
+
   # Hands camera addresses over to go2rtc. They contain passwords, so they are
   # not passed as environment variables or arguments; only the owner may read
   # the file.

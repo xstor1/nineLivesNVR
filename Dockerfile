@@ -78,5 +78,23 @@ COPY --from=search /search /usr/share/nvr/models/search
 ENV CUDA_CACHE_DISABLE=1
 USER 1000:1000
 
+# A small language model that understands pictures, and a server for it. Vulkan
+# instead of CUDA, because it works with older drivers and with other cards.
+FROM scratch AS language-model
+ADD --checksum=sha256:aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223 \
+    https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/f6d5376be1edb4d416d56da11e5397a961aca8ae/Qwen3.5-2B-Q4_K_M.gguf /model.gguf
+ADD --checksum=sha256:7035e9cb8d7c6a9681d07eef9a364783e86ea4cd73faab2eabb4f43a101830c7 \
+    https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/f6d5376be1edb4d416d56da11e5397a961aca8ae/mmproj-F16.gguf /eyes.gguf
+
+FROM ghcr.io/ggml-org/llama.cpp:server-vulkan@sha256:e8f0879397e12dc1e8d8c7d96cdff76fcbbe2b6ceb440572ed6d7450cfadba1d AS describe
+# The container toolkit of NVIDIA brings the driver, but not always this file. The
+# usual library for windows does not work without a screen.
+RUN echo '{"file_format_version":"1.0.0","ICD":{"library_path":"libEGL_nvidia.so.0","api_version":"1.3.0"}}' \
+    > /usr/share/vulkan/icd.d/nvidia_egl.json
+COPY --from=language-model --chmod=644 / /models/
+ENTRYPOINT ["/app/llama-server"]
+CMD ["--host", "127.0.0.1", "--port", "8081", "--model", "/models/model.gguf", "--mmproj", "/models/eyes.gguf", \
+     "--ctx-size", "4096", "--parallel", "1", "--cache-ram", "0", "--gpu-layers", "99", "--fit", "off", "--no-ui"]
+
 # Built when no other target is chosen.
 FROM nvr

@@ -50,6 +50,27 @@ The page of events finds pictures by a description in English, such as "man with
 the detection image, needs no settings, runs on the processor and can be switched off in `[search]`. New events can
 be searched after a few seconds. The best matches come first; there are always some, even if nothing really fits.
 
+### Descriptions
+
+A small language model can describe every event in a sentence or two and give a second opinion on what the detector
+reported. It is off by default and needs about 2.3 GB of memory on the card:
+
+```bash
+echo COMPOSE_PROFILES=analyze,describe >> .env         # instead of the line above
+docker compose build                                   # downloads about 2.5 GB more
+docker compose up -d
+```
+
+and in `nvr.toml`
+
+```toml
+[describe]
+server = "http://127.0.0.1:8081"
+```
+
+Everything runs on your computer. Any other server that speaks the protocol of OpenAI and understands pictures should
+work as well. Events where the model does not see the object are marked with a question mark, never deleted.
+
 ### Metrics
 
 `http://localhost:8080/metrics` has measurements for Prometheus. If a user is set, it asks for the name and
