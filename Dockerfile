@@ -14,7 +14,43 @@ COPY . .
 RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,target=/src/target \
     cargo build --release --locked -p nvr && cp target/release/nvr /
 
-FROM debian:trixie-slim
+# Turns published weights into the model. Python is used only here.
+#
+#   docker build --target export -t nvr-export .
+#   docker run --rm -v "$PWD/cache:/cache" -v "$PWD/out:/out" nvr-export dfine-n
+FROM python:3.13-slim-trixie AS export
+RUN pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu torch==2.16.0 \
+ && pip install --no-cache-dir transformers==5.27.1 onnx==1.24.0 onnxruntime==1.32.0 numpy
+COPY models/export.py /export.py
+ENV HF_HUB_OFFLINE=1 HOME=/tmp
+ENTRYPOINT ["python", "/export.py"]
+
+FROM export AS model
+RUN mkdir /out && python /export.py dfine-s
+
+# ONNX Runtime with the libraries of NVIDIA, checked against known checksums.
+FROM python:3.13-slim-trixie AS runtime
+ADD --checksum=sha256:cb7df7ee2ca0f962c7ce7c839aeae36223d146a91fb4646d62fb0046f297479f \
+    https://github.com/microsoft/onnxruntime/releases/download/v1.26.0/onnxruntime-linux-x64-gpu-1.26.0.tgz /ort.tgz
+COPY models/runtime.txt /runtime.txt
+RUN pip install --no-cache-dir --no-deps --no-compile --require-hashes --target /nvidia -r /runtime.txt \
+ && mkdir -p /runtime /licences/onnxruntime && tar -xzf /ort.tgz && rm /ort.tgz \
+ && cd onnxruntime-linux-x64-gpu-1.26.0 && mv LICENSE ThirdPartyNotices.txt /licences/onnxruntime/ \
+ && cp lib/libonnxruntime.so.1.26.0 /runtime/libonnxruntime.so \
+ && cp lib/libonnxruntime_providers_shared.so lib/libonnxruntime_providers_cuda.so /runtime/ \
+ && mv /nvidia/nvidia/*/lib/*.so* /runtime/ \
+ && for d in /nvidia/*.dist-info; do mv "$d/licenses" "/licences/$(basename "$d" .dist-info)"; done \
+ && rm -f /runtime/libcufftw.so* /runtime/libnvblas.so*
+
+# Measures models with the same runtime, see models/evaluate.py.
+FROM python:3.13-slim-trixie AS evaluate
+RUN pip install --no-cache-dir onnxruntime-gpu==1.26.0 pycocotools==2.0.11 pillow numpy
+COPY --from=runtime /runtime /usr/lib/onnxruntime
+COPY models/evaluate.py /evaluate.py
+ENV LD_LIBRARY_PATH=/usr/lib/onnxruntime HOME=/tmp
+ENTRYPOINT ["python", "/evaluate.py"]
+
+FROM debian:trixie-slim AS nvr
 COPY --from=build /nvr /usr/local/bin/nvr
 COPY --from=web /web/dist /usr/share/nvr/web
 COPY LICENSE THIRD_PARTY.md /usr/share/doc/nvr/
@@ -23,3 +59,17 @@ COPY --from=web /licences /usr/share/doc/nvr/licences
 RUN mkdir -m 1777 /go2rtc
 USER 1000:1000
 ENTRYPOINT ["nvr"]
+
+# The same program with everything the analysis needs on top, about 3 GB.
+FROM nvr AS analyze
+USER root
+COPY --from=runtime /licences /usr/share/doc/nvr/licences
+COPY --from=runtime /runtime /usr/lib/onnxruntime
+RUN echo /usr/lib/onnxruntime > /etc/ld.so.conf.d/onnxruntime.conf && ldconfig
+COPY --from=model /out/dfine-s-fp16.onnx /usr/share/nvr/models/detector.onnx
+# The root directory is read-only, so there is no place for a cache.
+ENV CUDA_CACHE_DISABLE=1
+USER 1000:1000
+
+# Built when no other target is chosen.
+FROM nvr

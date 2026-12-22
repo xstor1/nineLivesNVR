@@ -598,4 +598,19 @@ mod tests {
         let example = include_str!("../../../nvr.example.toml");
         assert_eq!(Config::parse(example, |_| None).unwrap().cameras.len(), 1);
     }
+
+    #[test]
+    fn example_of_detection_is_valid() {
+        let example = include_str!("../../../nvr.example.toml");
+        let (head, camera) = example.split_once("# [camera.detect]\n").unwrap();
+        let camera = camera.replace("# ", "");
+        let config = format!("{head}[camera.detect]\n{camera}").replace("\n# ", "\n#");
+        let config = ["fps", "objects", "min_score", "min_scores", "keep_days"]
+            .iter()
+            .fold(config, |c, key| c.replacen(&format!("\n#{key} ="), &format!("\n{key} ="), 1));
+        let config = Config::parse(&config, |_| None).unwrap();
+        let detect = config.cameras[0].detect.as_ref().unwrap();
+        assert_eq!(detect.objects[&Object::Dog], 0.7);
+        assert_eq!((detect.masks.len(), detect.zones.len()), (1, 1));
+    }
 }

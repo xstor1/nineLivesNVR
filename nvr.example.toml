@@ -19,12 +19,35 @@ listen = "127.0.0.1:8080"
 # name = "me"
 # password_hash = "..."     # printed by `nvr hash-password`
 
+# Detection on an NVIDIA card. Every camera with a second stream is analysed.
+[detect]
+# enabled = false
+# fps = 5                   # pictures per second and camera
+# objects = ["person", "car", "bicycle", "motorcycle", "dog", "cat"]
+# min_score = 0.6           # how sure the model has to be, from 0 to 1
+# min_scores = { dog = 0.7, cat = 0.7 }
+# keep_days = 60            # events outlive recordings, they are small
+
 [[camera]]
 name = "gate"               # letters, digits, - and _; also the directory name
 title = "Front gate"
 main = "rtsp://192.168.1.20/stream1"   # recorded as it is
-sub = "rtsp://192.168.1.20/stream2"    # live view, later also detection
+sub = "rtsp://192.168.1.20/stream2"    # live view and detection
 username = "viewer"
 password = "change me"      # or password_env = "GATE_PASSWORD"
 # transport = "udp"
 # keep_days = 30
+
+# Detection on this camera only. Areas are lists of points [x, y], measured from
+# the left top corner of the picture, from 0 to 1.
+#
+# [camera.detect]
+# objects = ["person", "dog"]
+# min_scores = { person = 0.7 }
+# only_zones = true         # ignore objects that were in no zone
+# masks = [                 # never look here, such as at a road or a flag
+#   [[0.0, 0.0], [1.0, 0.0], [1.0, 0.2], [0.0, 0.25]],
+# ]
+# zones = [
+#   { name = "driveway", area = [[0.2, 0.5], [0.8, 0.5], [1.0, 1.0], [0.0, 1.0]] },
+# ]

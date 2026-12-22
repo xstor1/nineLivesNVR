@@ -1,7 +1,7 @@
-# Recording, web interface and live view. See README.md.
+# Recording, web interface, live view and detection. See README.md.
 #
-# Each process is a container of its own: whatever happens to the web or to the
-# live view, recording goes on.
+# Each process is a container of its own: whatever happens to the web, to the
+# live view or to the graphics card, recording goes on.
 
 x-common: &common
   image: nvr:local
@@ -17,7 +17,7 @@ x-common: &common
 services:
   record:
     <<: *common
-    build: .
+    build: { context: ., target: nvr }
     command: record
     restart: unless-stopped
     # Enough to finish open files and sync a slow disk.
@@ -31,6 +31,24 @@ services:
     <<: *common
     command: api
     restart: unless-stopped
+    volumes: *volumes
+
+  # Needs an NVIDIA card and the NVIDIA Container Toolkit, therefore it starts
+  # only with COMPOSE_PROFILES=analyze in .env.
+  analyze:
+    <<: *common
+    image: nvr-analyze:local
+    build: { context: ., target: analyze }
+    command: analyze
+    profiles: [analyze]
+    restart: unless-stopped
+    environment:
+      NVIDIA_DRIVER_CAPABILITIES: compute,video,utility
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - { driver: nvidia, count: 1, capabilities: [gpu] }
     volumes: *volumes
 
   # Hands camera addresses over to go2rtc. They contain passwords, so they are
