@@ -21,12 +21,19 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,targe
 FROM python:3.13-slim-trixie AS export
 RUN pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu torch==2.16.0 \
  && pip install --no-cache-dir transformers==5.27.1 onnx==1.24.0 onnxruntime==1.32.0 numpy
-COPY models/export.py /export.py
+COPY models/export.py models/export_search.py /
 ENV HF_HUB_OFFLINE=1 HOME=/tmp
 ENTRYPOINT ["python", "/export.py"]
 
 FROM export AS model
 RUN mkdir /out && python /export.py dfine-s
+
+FROM export AS search
+RUN --mount=type=cache,target=/cache \
+    mkdir /out && python /export_search.py siglip2-b32-256 && mkdir /search && cd /out \
+ && mv siglip2-b32-256-image-fp32.onnx /search/image.onnx && mv siglip2-b32-256-text-fp32.onnx /search/text.onnx \
+ && mv siglip2-b32-256-tokens.bin /search/tokens.bin && mv siglip2-b32-256-tokenizer.json /search/tokenizer.json \
+ && rm -r /out
 
 # ONNX Runtime with the libraries of NVIDIA, checked against known checksums.
 FROM python:3.13-slim-trixie AS runtime
@@ -46,9 +53,9 @@ RUN mkdir -p /runtime /licences/onnxruntime && tar -xzf /ort.tgz && rm /ort.tgz 
 
 # Measures models with the same runtime, see models/evaluate.py.
 FROM python:3.13-slim-trixie AS evaluate
-RUN pip install --no-cache-dir onnxruntime-gpu==1.26.0 pycocotools==2.0.11 pillow numpy
+RUN pip install --no-cache-dir onnxruntime-gpu==1.26.0 pycocotools==2.0.11 tokenizers==0.22.2 pillow numpy
 COPY --from=runtime /runtime /usr/lib/onnxruntime
-COPY models/evaluate.py /evaluate.py
+COPY models/evaluate.py models/evaluate_search.py /
 ENV LD_LIBRARY_PATH=/usr/lib/onnxruntime HOME=/tmp
 ENTRYPOINT ["python", "/evaluate.py"]
 
@@ -62,13 +69,14 @@ RUN mkdir -m 1777 /go2rtc
 USER 1000:1000
 ENTRYPOINT ["nvr"]
 
-# The same program with everything the analysis needs on top, about 3 GB.
+# The same program with everything the analysis needs on top, about 4 GB.
 FROM nvr AS analyze
 USER root
 COPY --from=runtime /licences /usr/share/doc/nvr/licences
 COPY --from=runtime /runtime /usr/lib/onnxruntime
 RUN echo /usr/lib/onnxruntime > /etc/ld.so.conf.d/onnxruntime.conf && ldconfig
 COPY --from=model /out/dfine-s-fp16.onnx /usr/share/nvr/models/detector.onnx
+COPY --from=search /search /usr/share/nvr/models/search
 # The root directory is read-only, so there is no place for a cache.
 ENV CUDA_CACHE_DISABLE=1
 USER 1000:1000

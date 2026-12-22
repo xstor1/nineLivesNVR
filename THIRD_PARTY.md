@@ -38,6 +38,8 @@ in `/usr/share/doc/nvr` of the image.
 | tokio, tokio-tungstenite, futures | MIT (or Apache-2.0) | networking |
 | axum, tower, tower-http | MIT | web server |
 | [ort](https://github.com/pykeio/ort) 2.0.0-rc.15 | MIT or Apache-2.0 | interface to ONNX Runtime |
+| [tokenizers](https://github.com/huggingface/tokenizers) | Apache-2.0 | splitting questions into tokens |
+| [zune-jpeg](https://github.com/etemesi254/zune-image) | MIT, Apache-2.0 or Zlib | reading thumbnails for searching |
 | libloading | ISC | loading the libraries of the graphics card |
 | [jpeg-encoder](https://github.com/vstroebel/jpeg-encoder) | (MIT or Apache-2.0) and IJG | thumbnails |
 | rusqlite with bundled SQLite | MIT; SQLite is in the public domain | index |
@@ -64,9 +66,13 @@ others has to follow the terms of NVIDIA for redistribution.
 | Model | Licence | Data it was trained on |
 |---|---|---|
 | [D-FINE-S](https://huggingface.co/ustc-community/dfine-small-coco), COCO only ([D-FINE](https://github.com/Peterande/D-FINE)) | Apache-2.0 | COCO 2017 |
+| [SigLIP 2](https://huggingface.co/collections/google/siglip2-67b5dcef38c175486e240107) base, with its tokenizer | Apache-2.0 | WebLI, a collection of Google that is not public |
 
-The weights are downloaded and converted when the image is built (`models/export.py`); the repository contains none.
+The weights are downloaded and converted when the image is built (`models/export.py`, `models/export_search.py`); the
+repository contains none.
 Python, PyTorch, Transformers and ONNX are used only for that. See [ADR 0003](docs/adr/0003-detection-model.md).
 
 [COCO](https://cocodataset.org) val2017 is used to measure the accuracy (annotations CC BY 4.0; the pictures belong
 to their authors on Flickr). It is downloaded separately and not part of the repository.
+[Crossmodal-3600](https://google.github.io/crossmodal-3600/) (CC BY 4.0, pictures from Open Images under CC BY 2.0) is
+used in the same way to choose the model for searching.

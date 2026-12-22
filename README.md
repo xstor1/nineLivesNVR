@@ -37,12 +37,18 @@ So far it has been run on an RTX 2060 Super only.
 
 ```bash
 echo COMPOSE_PROFILES=analyze >> .env
-docker compose build                                   # downloads about 2 GB
+docker compose build                                   # downloads about 4 GB
 docker compose up -d
 ```
 
 Cameras with a second stream (`sub`) are analysed. Objects, scores, zones and masks are set in `nvr.toml`,
 [nvr.example.toml](nvr.example.toml) shows them all. Events are at <http://localhost:8080/#events>.
+
+### Searching
+
+The page of events finds pictures by a description in English, such as "man with a red backpack". It is a part of
+the detection image, needs no settings, runs on the processor and can be switched off in `[search]`. New events can
+be searched after a few seconds. The best matches come first; there are always some, even if nothing really fits.
 
 ### Metrics
 
@@ -62,9 +68,10 @@ single frames; `nvr` then marks the segment and continues.
 | `crates/receive`, `crates/record` | receiving; writing, retention, recovery |
 | `crates/gpu` | decoding, scaling and the model on the graphics card; the only place with `unsafe` |
 | `crates/analyze`, `crates/events` | motion, detection, following objects; database of events |
+| `crates/search` | pictures and questions as vectors that can be compared |
 | `crates/api`, `web` | HTTP interface, pages |
 | `crates/testkit`, `testbed` | [simulated cameras, faults and measurements](testbed/README.md) |
-| `models` | export of the detection model and measuring of its accuracy |
+| `models` | export of the models and measuring of their accuracy |
 | `docs/adr` | decisions and their reasons |
 
 ```bash
