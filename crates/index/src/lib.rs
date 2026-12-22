@@ -1,0 +1,543 @@
+//! Database of recorded segments and camera status.
+//!
+//! Only `record` writes to it. It holds nothing that cannot be rebuilt from the
+//! files on disk.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
+use serde::{Deserialize, Serialize};
+
+pub use rusqlite::Error;
+pub type Result<T> = rusqlite::Result<T>;
+
+/// Media time runs at the clock rate of RTP video.
+pub const TICKS_PER_S: i64 = 90_000;
+/// A segment is closed after this time even without a keyframe.
+pub const MAX_SEGMENT_MS: i64 = 300_000;
+
+/// Each entry upgrades the database by one version. Never change an old one.
+const MIGRATIONS: &[&str] = &["
+    CREATE TABLE segment (
+        camera         TEXT    NOT NULL,
+        start_ms       INTEGER NOT NULL,
+        duration_ms    INTEGER NOT NULL,
+        media_start    INTEGER NOT NULL,
+        media_duration INTEGER NOT NULL,
+        bytes          INTEGER NOT NULL,
+        init_len       INTEGER NOT NULL,
+        key            INTEGER NOT NULL,
+        done           INTEGER NOT NULL,
+        lost_packets   INTEGER NOT NULL,
+        codec          TEXT    NOT NULL,
+        width          INTEGER NOT NULL,
+        height         INTEGER NOT NULL,
+        PRIMARY KEY (camera, start_ms)
+    ) WITHOUT ROWID;
+    CREATE INDEX segment_by_time ON segment (start_ms, bytes);
+    CREATE INDEX segment_open ON segment (camera) WHERE done = 0;
+    CREATE TABLE status (
+        name TEXT PRIMARY KEY,
+        json TEXT NOT NULL
+    ) WITHOUT ROWID;
+"];
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Segment {
+    pub camera: String,
+    /// Wall clock, milliseconds since 1970. Together with `camera` it is the
+    /// identity of the segment and determines the file name.
+    pub start_ms: i64,
+    pub duration_ms: i64,
+    /// Media time of the first frame, in ticks. Continues over segments of one
+    /// connection.
+    pub media_start: i64,
+    pub media_duration: i64,
+    /// Length of the usable part of the file.
+    pub bytes: i64,
+    /// Length of the file header, needed by players before any video.
+    pub init_len: i64,
+    /// Starts with a keyframe, so playback can begin here.
+    pub key: bool,
+    /// Will not grow any more.
+    pub done: bool,
+    pub lost_packets: i64,
+    pub codec: String,
+    pub width: i64,
+    pub height: i64,
+}
+
+impl Segment {
+    pub fn end_ms(&self) -> i64 {
+        self.start_ms + self.duration_ms
+    }
+
+    pub fn path(&self, root: &Path) -> PathBuf {
+        path(root, &self.camera, self.start_ms)
+    }
+
+    /// Whether playback runs from this segment into `next` without a break.
+    pub fn continues_in(&self, next: &Segment) -> bool {
+        next.media_start == self.media_start + self.media_duration
+            && next.media_start != 0
+            && (&next.codec, next.width, next.height) == (&self.codec, self.width, self.height)
+    }
+}
+
+/// `CAMERA/YYYY-MM-DD/HH/START_MS.mp4`, in UTC.
+pub fn path(root: &Path, camera: &str, start_ms: i64) -> PathBuf {
+    let hour = jiff::Timestamp::from_millisecond(start_ms)
+        .unwrap_or(jiff::Timestamp::UNIX_EPOCH)
+        .strftime("%Y-%m-%d/%H")
+        .to_string();
+    root.join(camera).join(hour).join(format!("{start_ms}.mp4"))
+}
+
+/// Start time from a file name made by [`path`].
+pub fn start_from_path(path: &Path) -> Option<i64> {
+    path.file_name()?
+        .to_str()?
+        .strip_suffix(".mp4")?
+        .parse()
+        .ok()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum State {
+    #[default]
+    Connecting,
+    Recording,
+    /// Not connected, waiting before the next attempt.
+    Waiting,
+}
+
+/// Counters start at zero when `record` starts.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CameraStatus {
+    pub state: State,
+    pub since_ms: i64,
+    /// Why the camera does not work. Never contains its address or password.
+    pub error: Option<String>,
+    pub last_frame_ms: Option<i64>,
+    pub codec: String,
+    pub width: i64,
+    pub height: i64,
+    pub frames: u64,
+    pub bytes: u64,
+    pub lost_packets: u64,
+    pub connections: u64,
+    /// Received but not yet written.
+    pub queued_bytes: u64,
+    pub write_errors: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RecorderStatus {
+    pub started_ms: i64,
+    pub heartbeat_ms: i64,
+    pub free_bytes: u64,
+    /// Problem that concerns all cameras, such as a full disk.
+    pub error: Option<String>,
+}
+
+/// Row name of [`RecorderStatus`]; cannot be the name of a camera.
+const RECORDER: &str = "*";
+
+pub struct Index {
+    conn: Connection,
+}
+
+fn segment(row: &Row<'_>) -> Result<Segment> {
+    Ok(Segment {
+        camera: row.get(0)?,
+        start_ms: row.get(1)?,
+        duration_ms: row.get(2)?,
+        media_start: row.get(3)?,
+        media_duration: row.get(4)?,
+        bytes: row.get(5)?,
+        init_len: row.get(6)?,
+        key: row.get(7)?,
+        done: row.get(8)?,
+        lost_packets: row.get(9)?,
+        codec: row.get(10)?,
+        width: row.get(11)?,
+        height: row.get(12)?,
+    })
+}
+
+const COLUMNS: &str = "camera, start_ms, duration_ms, media_start, media_duration, bytes, \
+    init_len, key, done, lost_packets, codec, width, height";
+
+impl Index {
+    /// Opens the database for writing and upgrades it if needed.
+    pub fn open(path: &Path) -> Result<Self> {
+        let mut conn = Connection::open(path)?;
+        conn.busy_timeout(Duration::from_secs(5))?;
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        // Losing the last seconds of the index is harmless, files are the truth.
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
+        let version: u32 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        if version as usize > MIGRATIONS.len() {
+            return Err(Error::InvalidParameterName(format!(
+                "database version {version} was made by a newer program"
+            )));
+        }
+        for (number, sql) in (1u32..).zip(MIGRATIONS).skip(version as usize) {
+            let tx = conn.transaction()?;
+            tx.execute_batch(sql)?;
+            tx.pragma_update(None, "user_version", number)?;
+            tx.commit()?;
+        }
+        Ok(Self { conn })
+    }
+
+    pub fn open_read_only(path: &Path) -> Result<Self> {
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let conn = Connection::open_with_flags(path, flags)?;
+        conn.busy_timeout(Duration::from_secs(2))?;
+        Ok(Self { conn })
+    }
+
+    /// Whether `error` means that the file is damaged, not just unavailable.
+    pub fn is_corrupt(error: &Error) -> bool {
+        matches!(
+            error.sqlite_error_code(),
+            Some(rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase)
+        )
+    }
+
+    pub fn save<'a>(&mut self, segments: impl IntoIterator<Item = &'a Segment>) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        {
+            let mut insert = tx.prepare_cached(&format!(
+                "INSERT OR REPLACE INTO segment ({COLUMNS}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)"
+            ))?;
+            for s in segments {
+                insert.execute(params![
+                    s.camera,
+                    s.start_ms,
+                    s.duration_ms,
+                    s.media_start,
+                    s.media_duration,
+                    s.bytes,
+                    s.init_len,
+                    s.key,
+                    s.done,
+                    s.lost_packets,
+                    s.codec,
+                    s.width,
+                    s.height,
+                ])?;
+            }
+        }
+        tx.commit()
+    }
+
+    pub fn remove(&mut self, segments: &[Segment]) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        {
+            let mut delete =
+                tx.prepare_cached("DELETE FROM segment WHERE camera = ? AND start_ms = ?")?;
+            for s in segments {
+                delete.execute(params![s.camera, s.start_ms])?;
+            }
+        }
+        tx.commit()
+    }
+
+    fn select(&self, rest: &str, params: impl rusqlite::Params) -> Result<Vec<Segment>> {
+        self.conn
+            .prepare_cached(&format!("SELECT {COLUMNS} FROM segment {rest}"))?
+            .query_map(params, segment)?
+            .collect()
+    }
+
+    pub fn get(&self, camera: &str, start_ms: i64) -> Result<Option<Segment>> {
+        Ok(self
+            .select(
+                "WHERE camera = ? AND start_ms = ?",
+                params![camera, start_ms],
+            )?
+            .pop())
+    }
+
+    /// Segments that overlap the given time, oldest first.
+    pub fn between(&self, camera: &str, from_ms: i64, to_ms: i64) -> Result<Vec<Segment>> {
+        self.select(
+            "WHERE camera = ?1 AND start_ms > ?2 - ?4 AND start_ms < ?3 \
+             AND start_ms + duration_ms > ?2 ORDER BY start_ms",
+            // Twice the limit, because a segment may exceed it a little.
+            params![camera, from_ms, to_ms, 2 * MAX_SEGMENT_MS],
+        )
+    }
+
+    /// Segments whose name lies in the given range, for comparison with files.
+    pub fn starting_between(
+        &self,
+        camera: &str,
+        from: i64,
+        to: i64,
+        limit: u32,
+    ) -> Result<Vec<Segment>> {
+        self.select(
+            "WHERE camera = ? AND start_ms >= ? AND start_ms < ? ORDER BY start_ms LIMIT ?",
+            params![camera, from, to, limit],
+        )
+    }
+
+    /// Like [`Self::between`], but starting where a decoder can start: earlier
+    /// segments are added as long as they are connected.
+    pub fn playable(&self, camera: &str, from_ms: i64, to_ms: i64) -> Result<Vec<Segment>> {
+        let mut list = self.between(camera, from_ms, to_ms)?;
+        let mut earlier = Vec::new();
+        while let Some(first) = earlier.last().or(list.first()) {
+            if first.key {
+                break;
+            }
+            let previous = self
+                .select(
+                    "WHERE camera = ? AND start_ms < ? ORDER BY start_ms DESC LIMIT 1",
+                    params![camera, first.start_ms],
+                )?
+                .pop();
+            match previous {
+                Some(p) if p.continues_in(first) => earlier.push(p),
+                _ => break,
+            }
+        }
+        earlier.reverse();
+        earlier.append(&mut list);
+        Ok(earlier)
+    }
+
+    /// Oldest finished segments, optionally of one camera or before some time.
+    pub fn oldest(
+        &self,
+        camera: Option<&str>,
+        before_ms: Option<i64>,
+        limit: u32,
+    ) -> Result<Vec<Segment>> {
+        let before = before_ms.unwrap_or(i64::MAX);
+        match camera {
+            Some(c) => self.select(
+                "WHERE camera = ? AND start_ms < ? AND done ORDER BY start_ms LIMIT ?",
+                params![c, before, limit],
+            ),
+            None => self.select(
+                "WHERE start_ms < ? AND done ORDER BY start_ms LIMIT ?",
+                params![before, limit],
+            ),
+        }
+    }
+
+    /// Segments that were being written when the process ended.
+    pub fn unfinished(&self) -> Result<Vec<Segment>> {
+        self.select("WHERE done = 0", [])
+    }
+
+    pub fn latest(&self, camera: &str, limit: u32) -> Result<Vec<Segment>> {
+        self.select(
+            "WHERE camera = ? ORDER BY start_ms DESC LIMIT ?",
+            params![camera, limit],
+        )
+    }
+
+    pub fn total_bytes(&self) -> Result<i64> {
+        let sql = "SELECT COALESCE(SUM(bytes), 0) FROM segment";
+        self.conn.query_row(sql, [], |r| r.get(0))
+    }
+
+    fn save_status_row(&self, name: &str, status: &impl Serialize) -> Result<()> {
+        let json = serde_json::to_string(status)
+            .map_err(|e| Error::ToSqlConversionFailure(Box::new(e)))?;
+        self.conn
+            .prepare_cached("INSERT OR REPLACE INTO status (name, json) VALUES (?, ?)")?
+            .execute(params![name, json])?;
+        Ok(())
+    }
+
+    /// Replaces the status of everything, so removed cameras disappear.
+    pub fn save_status(
+        &mut self,
+        recorder: &RecorderStatus,
+        cameras: &[(String, CameraStatus)],
+    ) -> Result<()> {
+        self.conn.execute_batch("BEGIN IMMEDIATE")?;
+        let result = (|| {
+            self.conn.execute("DELETE FROM status", [])?;
+            self.save_status_row(RECORDER, recorder)?;
+            for (name, status) in cameras {
+                self.save_status_row(name, status)?;
+            }
+            self.conn.execute_batch("COMMIT")
+        })();
+        if result.is_err() {
+            let _ = self.conn.execute_batch("ROLLBACK");
+        }
+        result
+    }
+
+    fn status<T: for<'a> Deserialize<'a> + Default>(&self, name: &str) -> Result<Option<T>> {
+        let json: Option<String> = self
+            .conn
+            .prepare_cached("SELECT json FROM status WHERE name = ?")?
+            .query_row([name], |r| r.get(0))
+            .optional()?;
+        // Written by another version of the program: better nothing than an error.
+        Ok(json.map(|j| serde_json::from_str(&j).unwrap_or_default()))
+    }
+
+    pub fn camera_status(&self, camera: &str) -> Result<Option<CameraStatus>> {
+        self.status(camera)
+    }
+
+    pub fn recorder_status(&self) -> Result<Option<RecorderStatus>> {
+        self.status(RECORDER)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn seg(camera: &str, start_s: i64, media_s: i64, key: bool) -> Segment {
+        Segment {
+            camera: camera.into(),
+            start_ms: start_s * 1000,
+            duration_ms: 10_000,
+            media_start: media_s * TICKS_PER_S,
+            media_duration: 10 * TICKS_PER_S,
+            bytes: 100,
+            init_len: 10,
+            key,
+            done: true,
+            codec: "avc1".into(),
+            ..Segment::default()
+        }
+    }
+
+    fn index(segments: &[Segment]) -> (tempfile::TempDir, Index) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut index = Index::open(&dir.path().join("i.db")).unwrap();
+        index.save(segments).unwrap();
+        (dir, index)
+    }
+
+    fn starts(list: &[Segment]) -> Vec<i64> {
+        list.iter().map(|s| s.start_ms / 1000).collect()
+    }
+
+    #[test]
+    fn path_and_name_belong_together() {
+        let p = path(Path::new("/rec"), "gate", 1_709_164_800_123);
+        assert_eq!(p, Path::new("/rec/gate/2024-02-29/00/1709164800123.mp4"));
+        assert_eq!(start_from_path(&p), Some(1_709_164_800_123));
+        assert_eq!(start_from_path(Path::new("x.mp4")), None);
+    }
+
+    #[test]
+    fn finds_segments_by_time() {
+        let (_dir, i) = index(&[
+            seg("a", 100, 0, true),
+            seg("a", 110, 10, true),
+            seg("b", 110, 0, true),
+            seg("a", 130, 0, true),
+        ]);
+        assert_eq!(
+            starts(&i.between("a", 109_000, 130_000).unwrap()),
+            [100, 110]
+        );
+        assert_eq!(
+            starts(&i.between("a", 110_000, 131_000).unwrap()),
+            [110, 130]
+        );
+        assert_eq!(starts(&i.oldest(None, None, 3).unwrap()), [100, 110, 110]);
+        assert_eq!(
+            starts(&i.oldest(Some("a"), Some(120_000), 9).unwrap()),
+            [100, 110]
+        );
+        assert_eq!(i.total_bytes().unwrap(), 400);
+    }
+
+    #[test]
+    fn playback_starts_at_the_keyframe_before_the_requested_time() {
+        let (_dir, i) = index(&[
+            seg("a", 90, 0, false),
+            seg("a", 100, 10, true),
+            seg("a", 110, 20, false),
+            seg("a", 120, 30, false),
+            seg("a", 200, 0, false),
+        ]);
+        assert_eq!(
+            starts(&i.playable("a", 125_000, 126_000).unwrap()),
+            [100, 110, 120]
+        );
+        // Another connection: what came before does not help the decoder.
+        assert_eq!(starts(&i.playable("a", 200_000, 201_000).unwrap()), [200]);
+        assert_eq!(
+            starts(&i.playable("a", 300_000, 301_000).unwrap()),
+            [0i64; 0]
+        );
+    }
+
+    #[test]
+    fn saving_again_updates_the_segment() {
+        let mut s = seg("a", 100, 0, true);
+        s.done = false;
+        let (_dir, mut i) = index(std::slice::from_ref(&s));
+        assert_eq!(i.unfinished().unwrap(), [s.clone()]);
+        s.bytes = 200;
+        s.done = true;
+        i.save([&s]).unwrap();
+        assert_eq!(i.unfinished().unwrap(), []);
+        assert_eq!(i.get("a", 100_000).unwrap(), Some(s.clone()));
+        i.remove(&[s]).unwrap();
+        assert_eq!(i.total_bytes().unwrap(), 0);
+    }
+
+    #[test]
+    fn readers_see_status_while_the_writer_is_open() {
+        let (dir, mut i) = index(&[]);
+        let reader = Index::open_read_only(&dir.path().join("i.db")).unwrap();
+        let recorder = RecorderStatus {
+            heartbeat_ms: 5,
+            ..Default::default()
+        };
+        let camera = CameraStatus {
+            frames: 7,
+            ..Default::default()
+        };
+        i.save_status(&recorder, &[("a".into(), camera.clone())])
+            .unwrap();
+        assert_eq!(reader.recorder_status().unwrap(), Some(recorder.clone()));
+        assert_eq!(reader.camera_status("a").unwrap(), Some(camera));
+        i.save_status(&recorder, &[]).unwrap();
+        assert_eq!(reader.camera_status("a").unwrap(), None);
+        assert!(reader.conn.execute("DELETE FROM status", []).is_err());
+    }
+
+    #[test]
+    fn detects_a_damaged_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("i.db");
+        std::fs::write(&file, vec![0x55; 8192]).unwrap();
+        let error = Index::open(&file).err().unwrap();
+        assert!(Index::is_corrupt(&error), "{error}");
+        let missing = Index::open_read_only(&dir.path().join("none.db"))
+            .err()
+            .unwrap();
+        assert!(!Index::is_corrupt(&missing));
+    }
+
+    #[test]
+    fn refuses_a_database_from_the_future() {
+        let (dir, i) = index(&[]);
+        i.conn.pragma_update(None, "user_version", 99).unwrap();
+        drop(i);
+        assert!(Index::open(&dir.path().join("i.db")).is_err());
+    }
+}
