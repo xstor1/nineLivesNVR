@@ -25,9 +25,11 @@
     preview?: number;
     /** Events, shown under the recordings. */
     marks?: { from: number; to: number; title: string }[];
+    /** A part that is being chosen. */
+    chosen?: Range;
     onpick: (ms: number) => void;
   }
-  let { at, now, span = $bindable(), ranges, known, preview = $bindable(), marks = [], onpick }: Props = $props();
+  let { at, now, span = $bindable(), ranges, known, preview = $bindable(), marks = [], chosen, onpick }: Props = $props();
 
   const SHORTEST = 10 * MINUTE;
   let width = $state(1000);
@@ -154,6 +156,9 @@
     {#each visible as part (part[0])}
       <span class="recorded" style:left="{place(part[0])}%" style:width="{place(part[1]) - place(part[0])}%"></span>
     {/each}
+    {#if chosen && chosen[1] > range[0] && chosen[0] < range[1]}
+      <span class="chosen" style:left="{place(chosen[0])}%" style:width="{place(chosen[1]) - place(chosen[0])}%"></span>
+    {/if}
     {#each marked as m, i (i)}
       <span class="mark" style:left="{place(m.from)}%" style:width="{place(Math.min(m.to, range[1])) - place(m.from)}%"></span>
     {/each}
@@ -225,6 +230,13 @@
     min-width: 5px;
     border-radius: 3px;
     background: var(--ink);
+  }
+  .chosen {
+    top: 25px;
+    height: 42px;
+    min-width: 4px;
+    border: 2px solid var(--ink);
+    border-radius: 6px;
   }
   .now {
     top: 28px;

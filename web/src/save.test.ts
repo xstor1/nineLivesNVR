@@ -1,0 +1,37 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { around, fileName, lasts, LONGEST, moveEnd, moveStart } from "./save.ts";
+
+const now = 10_000_000;
+
+test("a minute around the moment, nothing from the future", () => {
+  assert.deepEqual(around(5_000_000, now), [4_970_000, 5_030_000]);
+  assert.deepEqual(around(now, now), [now - 60_000, now]);
+});
+
+test("an end that passes the other one takes it along", () => {
+  assert.deepEqual(moveStart([1000, 61_000], 31_000, now), [31_000, 61_000]);
+  assert.deepEqual(moveStart([1000, 61_000], 100_000, now), [100_000, 160_000]);
+  assert.deepEqual(moveStart([1000, 61_000], now - 5000, now), [now - 5000, now]);
+  assert.deepEqual(moveEnd([100_000, 160_000], 130_000), [100_000, 130_000]);
+  assert.deepEqual(moveEnd([100_000, 160_000], 50_000), [-10_000, 50_000]);
+  const [from, to] = moveStart([0, 9 * LONGEST], 9 * LONGEST, 99 * LONGEST);
+  assert.equal(to - from, LONGEST, "never longer than what can be saved");
+});
+
+test("lengths are written as people say them", () => {
+  assert.equal(lasts(300), "1 s");
+  assert.equal(lasts(59_000), "59 s");
+  assert.equal(lasts(60_000), "1 min");
+  assert.equal(lasts(80_400), "1 min 20 s");
+  assert.equal(lasts(3_600_000), "1 h");
+  assert.equal(lasts(5_400_000), "1 h 30 min");
+});
+
+test("names of files work on every system", () => {
+  const ms = new Date(2026, 11, 24, 14, 30, 5).getTime();
+  assert.equal(fileName("Gate", ms, "mp4"), "Gate 2026-12-24 14.30.05.mp4");
+  assert.equal(fileName("Yard: A/B\n?", ms, "jpg"), "Yard A B 2026-12-24 14.30.05.jpg");
+  assert.equal(fileName("///", ms, "jpg"), "Camera 2026-12-24 14.30.05.jpg");
+  assert.equal(fileName("Příjezd", ms, "jpg"), "Příjezd 2026-12-24 14.30.05.jpg");
+});

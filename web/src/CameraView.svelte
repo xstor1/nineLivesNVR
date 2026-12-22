@@ -9,6 +9,8 @@
   import { time } from "./now.svelte.ts";
   import Picture from "./Picture.svelte";
   import Player from "./Player.svelte";
+  import SaveBar from "./SaveBar.svelte";
+  import { around } from "./save.ts";
   import { isOffline, lastSeen, offlineSince, summary, trouble } from "./status.ts";
   import TimeBar from "./TimeBar.svelte";
   import {
@@ -57,6 +59,8 @@
   let speed = $state(1);
   let span = $state<number>(HOUR);
   let panel = $state(false);
+  /** The part of the recording to be saved. */
+  let chosen = $state.raw<Range>();
   let ranges = $state.raw<Range[]>([]);
   let known = $state.raw<{ camera: string; range: Range }>();
   /** The small picture is often squeezed. */
@@ -221,6 +225,26 @@
     address(`${to}${followed}`);
   }
 
+  /** Only false if that is certain. */
+  function hasVideo([from, to]: Range): boolean {
+    if (known?.camera !== name || from < known.range[0] || to > known.range[1]) return true;
+    return recorded.some(([a, b]) => b > from && a < to);
+  }
+  function openSave() {
+    chosen = chosen ? undefined : around(at, now);
+  }
+  /** As large as the camera sends it, and never squeezed. */
+  async function picture(): Promise<Blob | undefined> {
+    const videos = [...(box?.querySelectorAll<HTMLVideoElement>(".screen video") ?? [])];
+    const video = videos.findLast((v) => v.videoWidth > 0 && v.readyState >= 2);
+    if (!video) return undefined;
+    const canvas = document.createElement("canvas");
+    canvas.width = shape ? Math.round(video.videoHeight * shape) : video.videoWidth;
+    canvas.height = video.videoHeight;
+    canvas.getContext("2d")?.drawImage(video, 0, 0, canvas.width, canvas.height);
+    return new Promise((done) => canvas.toBlob((blob) => done(blob ?? undefined), "image/jpeg", 0.95));
+  }
+
   function toggleFullscreen() {
     if (document.fullscreenElement) return void document.exitFullscreen();
     if (box?.requestFullscreen) return void box.requestFullscreen().catch(() => {});
@@ -249,6 +273,7 @@
     const element = event.target instanceof HTMLElement ? event.target : undefined;
     if (event.key === "Escape") {
       if (panel) panel = false;
+      else if (chosen) chosen = undefined;
       else if (!document.fullscreenElement) location.hash = "";
       return;
     }
@@ -262,6 +287,7 @@
     else if (press === "g") panel = true;
     else if (press === "l") goLive();
     else if (press === "f") toggleFullscreen();
+    else if (press === "s" && camera.newest_ms !== null) openSave();
     else if (press === "e" && detected) location.hash = `events?camera=${name}`;
     else if (/^\d$/.test(press)) number(press);
     else return;
@@ -295,6 +321,15 @@
   {/snippet}
   {#snippet actions()}
     {#if detected}<a class="button" href="#events?camera={name}">Events</a>{/if}
+    <button
+      class="button icon"
+      type="button"
+      aria-label="Save video or picture"
+      title="Save video or picture"
+      aria-pressed={chosen !== undefined}
+      disabled={camera.newest_ms === null}
+      onclick={openSave}><Icon name="save" /></button
+    >
     <button class="button icon" type="button" aria-label="Full screen" title="Full screen" onclick={toggleFullscreen}>
       <Icon name="full" />
     </button>
@@ -412,9 +447,24 @@
           bind:preview
           ranges={recorded}
           known={known?.camera === name && known.range[0] <= view(shown, span)[0] && known.range[1] >= view(shown, span)[1]}
+          {chosen}
           marks={events.map((e) => ({ from: e.start_ms, to: e.last_ms, title: nameOf(e) }))}
           onpick={pick}
         />
+        {#if chosen}
+          <div class="saving">
+            <SaveBar
+              camera={name}
+              title={camera.title}
+              {at}
+              {now}
+              bind:chosen
+              recorded={hasVideo(chosen)}
+              {picture}
+              onclose={() => (chosen = undefined)}
+            />
+          </div>
+        {/if}
       </div>
       <div class="choice" role="group" aria-label="Length of the time bar">
         {#each SPANS as [title, length] (title)}
@@ -588,6 +638,9 @@
   .bar {
     grid-area: bar;
     min-width: 0;
+  }
+  .saving {
+    margin-top: 14px;
   }
   .choice {
     grid-area: spans;

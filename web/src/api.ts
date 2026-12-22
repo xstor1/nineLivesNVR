@@ -98,6 +98,9 @@ export const rangesUrl = (camera: string, from: number, to: number): string =>
 export const playlistUrl = (camera: string, from: number, to: number): string =>
   `/api/cameras/${camera}/playlist.m3u8?${period(from, to)}`;
 
+export const clipUrl = (camera: string, from: number, to: number): string =>
+  `/api/cameras/${camera}/clip.mp4?${period(from, to)}`;
+
 export interface Page {
   events: Found[];
   /** Pass it as `before` to get older ones. */
