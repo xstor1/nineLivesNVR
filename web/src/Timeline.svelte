@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { t } from "./text.ts";
   import type { Range } from "./time.ts";
 
   interface Props {
@@ -7,9 +6,13 @@
     to: number;
     ranges: Range[];
     current?: number;
+    label: string;
+    /** Distance of the lines, and how many of them share one time label. */
+    tick: number;
+    labelEvery: number;
     onpick: (ms: number) => void;
   }
-  let { from, to, ranges, current, onpick }: Props = $props();
+  let { from, to, ranges, current, label, tick, labelEvery, onpick }: Props = $props();
 
   let hover = $state<number>();
   const percent = (ms: number) => ((Math.min(Math.max(ms, from), to) - from) / (to - from)) * 100;
@@ -19,10 +22,9 @@
       minute: "2-digit",
       second: seconds ? "2-digit" : undefined,
     });
-  // Real hours, so that labels are right on days with a clock change.
-  const hours = $derived(
-    Array.from({ length: Math.round((to - from) / 3_600_000) }, (_, i) => from + i * 3_600_000),
-  );
+  // In real time, so that labels are right on days with a clock change.
+  const ticks = $derived(Array.from({ length: Math.round((to - from) / tick) }, (_, i) => from + i * tick));
+  const visible = $derived(ranges.filter(([a, b]) => b > from && a < to));
   const shown = $derived(current !== undefined && current >= from && current <= to);
 
   function timeAt(event: MouseEvent & { currentTarget: HTMLElement }) {
@@ -30,11 +32,11 @@
     return from + ((event.clientX - box.left) / box.width) * (to - from);
   }
   function key(event: KeyboardEvent) {
-    const steps: Record<string, number> = { ArrowLeft: -60, ArrowRight: 60, PageUp: 3600, PageDown: -3600 };
+    const steps: Record<string, number> = { ArrowLeft: -1, ArrowRight: 1, PageUp: 5, PageDown: -5 };
     const step = steps[event.key];
     if (step === undefined) return;
     event.preventDefault();
-    onpick(Math.min(Math.max((shown && current ? current : from) + step * 1000, from), to - 1));
+    onpick(Math.min(Math.max((shown && current ? current : from) + (step * tick) / 5, from), to - 1));
   }
 </script>
 
@@ -42,7 +44,7 @@
   class="timeline"
   role="slider"
   tabindex="0"
-  aria-label={t.timeline}
+  aria-label={label}
   aria-valuemin={from}
   aria-valuemax={to}
   aria-valuenow={shown ? current : from}
@@ -53,10 +55,10 @@
   onmouseleave={() => (hover = undefined)}
 >
   <svg viewBox="0 0 100 10" preserveAspectRatio="none" aria-hidden="true">
-    {#each ranges as [a, b] (a)}
+    {#each visible as [a, b] (a)}
       <rect x={percent(a)} width={Math.max(percent(b) - percent(a), 0.05)} y="0" height="10" />
     {/each}
-    {#each hours as h (h)}
+    {#each ticks as h (h)}
       <line x1={percent(h)} x2={percent(h)} y1="0" y2="10" vector-effect="non-scaling-stroke" />
     {/each}
     {#if shown && current}
@@ -72,13 +74,13 @@
   </svg>
 </div>
 <div class="scale" aria-hidden="true">
-  {#each hours.filter((_, i) => i % 3 === 0) as h (h)}<span>{clock(h, false)}</span>{/each}
+  {#each ticks.filter((_, i) => i % labelEvery === 0) as h (h)}<span>{clock(h, false)}</span>{/each}
 </div>
 <p>{hover === undefined ? "" : clock(hover)}</p>
 
 <style>
   .timeline {
-    height: 3rem;
+    height: 2.5rem;
     background: var(--panel);
     border: 1px solid var(--line);
     border-radius: 6px;

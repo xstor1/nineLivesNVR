@@ -7,6 +7,19 @@ use index::Segment;
 /// Neighbouring segments closer than this are shown as one recording.
 const JOIN_MS: i64 = 1500;
 
+/// Leaves out what no decoder can show: video before the first keyframe of
+/// each connected run. The recorder starts a new file at that keyframe.
+pub fn decodable(segments: Vec<Segment>) -> Vec<Segment> {
+    let mut list: Vec<Segment> = Vec::with_capacity(segments.len());
+    for s in segments {
+        let connected = list.last().is_some_and(|p| p.continues_in(&s));
+        if s.duration_ms > 0 && (s.key || connected) {
+            list.push(s);
+        }
+    }
+    list
+}
+
 /// The files are used as they are: the header is announced as a part of the
 /// first file of each connected run, the video as the rest of every file.
 pub fn hls(segments: &[Segment]) -> String {
@@ -19,7 +32,7 @@ pub fn hls(segments: &[Segment]) -> String {
         ((longest + 999) / 1000).max(1)
     );
     let mut previous: Option<&Segment> = None;
-    for s in segments.iter().filter(|s| s.duration_ms > 0) {
+    for s in segments {
         let connected = previous.is_some_and(|p| p.continues_in(s));
         if !connected {
             if previous.is_some() {
@@ -70,6 +83,7 @@ mod tests {
             media_duration: 900_000,
             bytes: 5000,
             init_len: 700,
+            key: true,
             ..Segment::default()
         }
     }
@@ -89,6 +103,24 @@ mod tests {
             ),
             "{text}"
         );
+    }
+
+    #[test]
+    fn video_without_a_keyframe_to_start_from_is_left_out() {
+        let no_key = |start_ms, media_s| Segment {
+            key: false,
+            ..seg(start_ms, media_s)
+        };
+        let list = vec![
+            no_key(0, 0),
+            no_key(10_000, 10),
+            seg(20_000, 20),
+            no_key(30_000, 30),
+            no_key(50_000, 0),
+            seg(60_000, 10),
+        ];
+        let starts: Vec<_> = decodable(list).iter().map(|s| s.start_ms).collect();
+        assert_eq!(starts, [20_000, 30_000, 60_000]);
     }
 
     #[test]

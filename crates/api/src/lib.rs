@@ -260,7 +260,7 @@ async fn hls(
     check_camera(&camera)?;
     period.check(MAX_PLAYLIST_MS)?;
     let run = move |index: &Index| index.playable(&camera, period.from, period.to);
-    let segments = query(app, run).await?;
+    let segments = playlist::decodable(query(app, run).await?);
     if segments.is_empty() {
         return Err(NOT_FOUND);
     }

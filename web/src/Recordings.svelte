@@ -7,6 +7,8 @@
 
   let { cameras, camera, time }: { cameras: Camera[]; camera?: string; time?: number } = $props();
 
+  const HOUR = 3_600_000;
+
   const selected = $derived(cameras.find((c) => c.name === camera) ?? cameras[0]);
   const name = $derived(selected?.name ?? "");
   // svelte-ignore state_referenced_locally
@@ -18,6 +20,12 @@
   /** What is on the screen now. */
   let current = $state<number>();
   let gap = $state(false);
+  /** The hour on the screen, for choosing a moment exactly. */
+  const hour = $derived(
+    current !== undefined && current >= day && current < end
+      ? current - ((current - day) % HOUR)
+      : undefined,
+  );
 
   $effect(() => {
     if (time) {
@@ -43,8 +51,16 @@
     };
   });
 
-  function play(ms: number) {
-    const start = nearestRecorded(ranges, ms);
+  async function play(ms: number) {
+    let start = nearestRecorded(ranges, ms);
+    if (start === undefined && end > Date.now()) {
+      // Something newer may have been recorded since the last look.
+      const camera = name;
+      const fresh = await getRanges(camera, day, end).catch(() => undefined);
+      if (!fresh || camera !== name) return;
+      ranges = fresh;
+      start = nearestRecorded(fresh, ms);
+    }
     gap = start === undefined;
     if (start === undefined) return;
     current = start;
@@ -84,7 +100,28 @@
   <button onclick={() => go(startOfDay(day, 1))} disabled={end > Date.now()} aria-label={t.nextDay}>›</button>
 </div>
 
-<Timeline from={day} to={end} {ranges} {current} onpick={play} />
+<Timeline
+  from={day}
+  to={end}
+  {ranges}
+  {current}
+  label={t.timeline}
+  tick={HOUR}
+  labelEvery={3}
+  onpick={play}
+/>
+{#if hour !== undefined}
+  <Timeline
+    from={hour}
+    to={hour + HOUR}
+    {ranges}
+    {current}
+    label={t.timelineHour}
+    tick={HOUR / 12}
+    labelEvery={2}
+    onpick={play}
+  />
+{/if}
 {#if gap}<p role="status">{t.noVideo}</p>{/if}
 
 {#if wanted !== undefined && name}
