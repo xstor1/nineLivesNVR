@@ -1,8 +1,34 @@
 # Status
 
-**Milestones:** M0 is approved. M1, recording, and M2, detection, are developed and tested in runs of minutes; both
-wait for the owner's approval. The tests over 24 and 72 hours have been postponed by the owner, so **neither
-milestone is finished by its own definition**.
+**Milestones:** M0 is approved. M1, recording, M2, detection, M3, searching, and M4, descriptions, are developed and
+tested in runs of minutes; all wait for the owner's approval. The tests over 24 and 72 hours have been postponed by the
+owner, so **neither M1 nor M2 is finished by its own definition**. M5, the same person or car on several cameras, has
+not been started: it has to be preceded by an assessment of the GDPR.
+
+## Results of M3 and M4
+
+Searching finds events by a description in English ([decision](adr/0010-search.md),
+[report](reports/2026-12-22-search.md)).
+A small language model describes events and doubts wrong detections ([decision](adr/0011-descriptions.md),
+[report](reports/2026-12-23-descriptions.md)). Both were chosen by measurements on photographs, because there are no
+annotated pictures from security cameras yet.
+
+The test of M2 was repeated with searching on, while a language model described the events of four other cameras on the
+same card, next to the production Frigate: [report](reports/2026-12-23-nvr-detect.md), 11 minutes, 17 faults.
+
+| | only detection | with everything |
+|---|---|---|
+| gaps outside planned outages, crashes | 0 | 0 |
+| 95 % of detections stored within | 0.2 s | 0.4 s |
+| dropped frames | 0.16 % | 0.29 % |
+| graphics memory of the analysis | 677 MB | 683 MB |
+| memory of recording and analysis | 1.1 GB | 1.8 GB |
+| processor of recording and analysis, in threads | 0.53 | 1.05 |
+
+The language model needs 2.3 GB of graphics memory more, in a process of its own. Searching costs about half a thread
+while there are many new events; here there were 428 in 11 minutes, far more than a home has. The memory includes the
+model for questions, which is given back after five minutes without a question. The test never got there, because it
+kills the analysis twice.
 
 ## Results of M2
 
@@ -70,6 +96,8 @@ tried, because the browser used for the test does not support it. How the design
 - Detection at night, in rain and with insects. The simulated cameras show daylight and indoor scenes.
 - The numbers that decide when an event begins and ends were chosen by eye on MEVA clips.
 - Audio is not recorded.
+- Searching and descriptions have been looked at by eye on four cameras. How often they are right on pictures from
+  security cameras is not known.
 - UDP cameras can lose single frames when the computer is overloaded. A larger receive buffer needs a system
   setting (`net.core.rmem_max`), which has not been changed. TCP is the default and does not have this problem.
 - If a camera's video is held up for more than a minute after connecting, or its own clock runs ahead by a few
@@ -78,6 +106,9 @@ tried, because the browser used for the test does not support it. How the design
 ## Needed from the owner
 
 - Permission to connect real cameras.
+- Consent with two differences from the assignment: vectors are kept in SQLite instead of LanceDB
+  ([why](adr/0010-search.md)), and the language model runs through Vulkan instead of CUDA, because the driver of the
+  reference machine is too old for the current CUDA version of llama.cpp ([why](adr/0011-descriptions.md)).
 - Human annotations. MEVA's annotations cover only objects in selected activities, so they
   cannot measure recall. The owner has to provide or approve a set.
 - The limit for precision and recall, after the first measurement on them.

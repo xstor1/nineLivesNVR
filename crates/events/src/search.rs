@@ -4,9 +4,10 @@
 //! question get similar ones. Pictures wait in the database until there is time
 //! for that, so nothing is lost by a restart.
 
+use rusqlite::TransactionBehavior::Immediate;
 use rusqlite::{params, params_from_iter};
 
-use crate::{Event, Events, Filter, READ, Result, event, terms};
+use crate::{Event, Events, Filter, Result, event, terms};
 
 /// Pictures waiting to be understood. With about 15 kB each this is 300 MB.
 pub const MOST_PICTURES: u32 = 20_000;
@@ -59,7 +60,7 @@ impl Events {
     /// Vectors of different models cannot be compared. After a change all are
     /// made again from the thumbnails, the only pictures that are kept.
     pub fn use_model(&mut self, model: &str) -> Result<bool> {
-        let tx = self.conn.transaction()?;
+        let tx = self.conn.transaction_with_behavior(Immediate)?;
         let same = "SELECT EXISTS (SELECT 1 FROM search_model WHERE name = ?)";
         if tx.query_row(same, [model], |r| r.get(0))? {
             return Ok(false);
@@ -70,7 +71,7 @@ impl Events {
         tx.execute(
             "INSERT INTO picture (event, scene, jpeg) \
              SELECT event, 0, x'' FROM thumbnail WHERE event NOT IN (SELECT event FROM picture) \
-             ORDER BY event DESC LIMIT ?",
+             ORDER BY event DESC LIMIT max(0, ? - (SELECT count(*) FROM picture))",
             [MOST_PICTURES],
         )?;
         tx.commit()?;
@@ -82,7 +83,7 @@ impl Events {
         // An empty one stands for the thumbnail.
         let sql = "SELECT id, event, scene, CASE length(jpeg) WHEN 0 THEN \
                    coalesce((SELECT t.jpeg FROM thumbnail t WHERE t.event = picture.event), x'') \
-                   ELSE jpeg END FROM picture ORDER BY id DESC LIMIT ?";
+                   ELSE jpeg END FROM picture ORDER BY event DESC, id DESC LIMIT ?";
         let read = |row: &rusqlite::Row<'_>| {
             Ok(Picture {
                 id: row.get(0)?,
@@ -102,10 +103,10 @@ impl Events {
             .query_row("SELECT count(*) FROM picture", [], |r| r.get(0))
     }
 
-    /// Drops the oldest pictures if there are too many. Returns how many.
+    /// Drops pictures of the oldest events if there are too many. Returns how many.
     pub fn limit_pictures(&self, most: u32) -> Result<usize> {
-        let sql = "DELETE FROM picture WHERE id <= \
-                   (SELECT id FROM picture ORDER BY id DESC LIMIT 1 OFFSET ?)";
+        let sql = "DELETE FROM picture WHERE id IN \
+                   (SELECT id FROM picture ORDER BY event DESC, id DESC LIMIT -1 OFFSET ?)";
         self.conn.execute(sql, [most])
     }
 
@@ -160,7 +161,7 @@ impl Events {
         }
         best.sort_unstable_by(|a, b| b.1.total_cmp(&a.1).then(b.0.cmp(&a.0)));
         best.truncate(filter.limit as usize);
-        let sql = format!("SELECT {READ} FROM event WHERE id = ?");
+        let sql = format!("SELECT {} FROM event WHERE id = ?", self.read()?);
         let mut statement = self.conn.prepare_cached(&sql)?;
         best.into_iter()
             .map(|(id, score)| Ok((statement.query_row([id], event)?, score)))
@@ -318,6 +319,26 @@ mod tests {
     }
 
     #[test]
+    fn after_a_change_of_the_model_the_newest_events_come_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut events = open(&dir);
+        for id in 1..=5 {
+            let changes = [seen(id, "a"), Change::Thumbnail(id, vec![9])];
+            events.apply(&changes).unwrap();
+        }
+        // This one has been waiting already.
+        events.apply(&[picture(4, false)]).unwrap();
+        events.use_model("one").unwrap();
+        let order = |events: &Events| -> Vec<i64> {
+            let pictures = events.pictures(100).unwrap();
+            pictures.iter().map(|p| p.event).collect()
+        };
+        assert_eq!(order(&events), [5, 4, 3, 2, 1]);
+        assert_eq!(events.limit_pictures(2).unwrap(), 3);
+        assert_eq!(order(&events), [5, 4]);
+    }
+
+    #[test]
     fn unreadable_deleted_and_too_many_pictures_go_away() {
         let dir = tempfile::tempdir().unwrap();
         let mut events = open(&dir);
@@ -328,7 +349,8 @@ mod tests {
         assert_eq!(events.limit_pictures(4).unwrap(), 0);
         let taken = events.pictures(1).unwrap();
         assert_eq!(events.forget_before(1_500, 10).unwrap(), 1);
-        assert_eq!(events.pictures_waiting().unwrap(), 2, "its event is gone");
+        // The three of the newer event were kept, and one of the event that is gone now.
+        assert_eq!(events.pictures_waiting().unwrap(), 3);
         // The event disappears while the model works.
         let gone = Picture {
             event: 1,

@@ -4,6 +4,8 @@
 //! others understand. None of it may disturb the detection: without the server
 //! events only have no descriptions, and they get them when it is back.
 
+use std::collections::HashMap;
+use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -28,6 +30,8 @@ const MOST_OBJECT: usize = 3;
 const IDLE: Duration = Duration::from_secs(1);
 /// The first answer after a start takes half a minute.
 const TIMEOUT: Duration = Duration::from_secs(120);
+/// A server that is switched off does not even refuse.
+const CONNECT: Duration = Duration::from_secs(10);
 const LONGEST_REST: Duration = Duration::from_secs(5);
 /// The first wait for a server that does not answer. Each further is twice as
 /// long, up to a minute.
@@ -35,6 +39,10 @@ const PATIENCE: Duration = Duration::from_secs(2);
 const LONGEST_PATIENCE: Duration = Duration::from_secs(60);
 /// So often an event may bring the server down before it is given up.
 const MOST_TRIES: u32 = 3;
+/// Events of which tries are counted.
+const MOST_COUNTED: usize = 1000;
+/// After so many refused in a row something is wrong with the server.
+const MOST_REFUSED: u32 = 5;
 const LONGEST_ANSWER: u64 = 1 << 20;
 const LONGEST_TEXT: usize = 400;
 
@@ -124,12 +132,35 @@ fn names(text: &str, object: Object) -> bool {
         Object::Car => &["car", "suv", "sedan", "van", "hatchback"],
         _ => &[object.name()],
     };
-    let mut start = text.split(|c: char| !c.is_alphanumeric()).take(5);
-    // "No dog can be seen" names it as well.
-    start
-        .next()
-        .is_some_and(|w| ["A", "An", "The", "Two"].contains(&w))
-        && start.any(|w| words.contains(&w.to_lowercase().as_str()))
+    // "No dog can be seen" and "a statue of a man" name it as well.
+    const OTHER: [&str; 10] = [
+        "no",
+        "not",
+        "none",
+        "nobody",
+        "without",
+        "shadow",
+        "reflection",
+        "statue",
+        "poster",
+        "mannequin",
+    ];
+    const BETWEEN: [&str; 14] = [
+        "of", "with", "near", "next", "on", "in", "at", "behind", "beside", "by", "like", "under",
+        "above", "and",
+    ];
+    let text = text.to_lowercase();
+    let said: Vec<_> = text
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let subject = said.iter().skip(1).take(4);
+    said.first()
+        .is_some_and(|w| ["a", "an", "the", "two"].contains(w))
+        && !said.iter().any(|w| OTHER.contains(w))
+        && subject
+            .take_while(|w| !BETWEEN.contains(w))
+            .any(|w| words.contains(w))
 }
 
 fn understand(answer: &str, object: Object) -> Result<Description> {
@@ -178,6 +209,7 @@ impl Describer {
         lock(&self.state.analyzer).describe.wanted = true;
         let agent = ureq::Agent::config_builder()
             .timeout_global(Some(TIMEOUT))
+            .timeout_connect(Some(CONNECT))
             .http_status_as_error(false)
             // Pictures go to the configured address and nowhere else.
             .proxy(None)
@@ -200,9 +232,26 @@ impl Describer {
             .post(&url)
             .header("Content-Type", "application/json")
             .send(question.to_string());
-        let mut answer = sent.map_err(|e| match e {
-            ureq::Error::Timeout(_) => Trouble::Broke(e.into()),
-            _ => Trouble::Away(e.into()),
+        let mut answer = sent.map_err(|e| {
+            use ureq::{Error, Timeout};
+            let away = match &e {
+                Error::HostNotFound | Error::ConnectionFailed => true,
+                Error::Timeout(Timeout::Connect | Timeout::Resolve) => true,
+                Error::Io(e) => matches!(
+                    e.kind(),
+                    ErrorKind::ConnectionRefused
+                        | ErrorKind::HostUnreachable
+                        | ErrorKind::NetworkUnreachable
+                        | ErrorKind::NetworkDown
+                ),
+                _ => false,
+            };
+            // A server that dies over a question closes the connection.
+            if away {
+                Trouble::Away(e.into())
+            } else {
+                Trouble::Broke(e.into())
+            }
         })?;
         let status = answer.status();
         let body = answer.body_mut().with_config().limit(LONGEST_ANSWER);
@@ -213,6 +262,10 @@ impl Describer {
             200 => Ok(body),
             // The model is being loaded or too many ask.
             429 | 503 => Err(Trouble::Away(anyhow!("the server is busy ({status})"))),
+            // A wrong address, key or name of the model. No fault of the event.
+            401 | 403 | 404 | 405 => Err(Trouble::Away(anyhow!(
+                "the server does not accept questions ({status}), check [describe]"
+            ))),
             500.. => Err(Trouble::Broke(anyhow!("the server failed ({status})"))),
             _ => Err(Trouble::Useless(anyhow!(
                 "the server refused it ({status})"
@@ -225,7 +278,8 @@ impl Describer {
         let same = same_file(&self.path)?;
         let mut events = Events::open(&self.path)?;
         let mut patience = PATIENCE;
-        let mut tries = (0, 0);
+        let mut tries: HashMap<i64, u32> = HashMap::new();
+        let mut refused = 0;
         while !self.stopping() && same()? {
             let next = events.undescribed()?;
             lock(&self.state.analyzer).describe.waiting = events.undescribed_count()?;
@@ -241,12 +295,18 @@ impl Describer {
             if self.stopping() {
                 break;
             }
-            if tries.0 != event.id {
-                tries = (event.id, 0);
+            if tries.len() > MOST_COUNTED {
+                tries.clear();
             }
+            let tried = tries.get(&event.id).copied().unwrap_or(0) + 1;
+            refused = match &answer {
+                Err(Trouble::Useless(_)) => refused + 1,
+                _ => 0,
+            };
             let away = match answer {
                 Ok(description) => {
                     events.described(event.id, Some(&description))?;
+                    tries.remove(&event.id);
                     let mut analyzer = lock(&self.state.analyzer);
                     let status = &mut analyzer.describe;
                     status.described += 1;
@@ -258,13 +318,19 @@ impl Describer {
                     None
                 }
                 Err(Trouble::Away(e)) => Some(e),
-                Err(Trouble::Broke(e)) if tries.1 + 1 < MOST_TRIES => {
-                    tries.1 += 1;
+                Err(Trouble::Broke(e)) if tried < MOST_TRIES => {
+                    tries.insert(event.id, tried);
                     Some(e)
                 }
                 Err(Trouble::Broke(e) | Trouble::Useless(e)) => {
                     events.described(event.id, None)?;
-                    lock(&self.state.analyzer).describe.failed += 1;
+                    tries.remove(&event.id);
+                    let mut analyzer = lock(&self.state.analyzer);
+                    analyzer.describe.failed += 1;
+                    if refused >= MOST_REFUSED {
+                        analyzer.describe.error = Some(format!("{e:#}"));
+                    }
+                    drop(analyzer);
                     warn!("event {} stays without a description: {e:#}", event.id);
                     None
                 }
@@ -350,6 +416,16 @@ mod tests {
         assert!(!confirmed("No person is visible.", Object::Person));
         assert!(!confirmed("A person sits on a bench.", Object::Dog));
         assert!(!confirmed("A carpet on the floor.", Object::Car));
+        for wrong in [
+            "A shadow of a person.",
+            "A person's shadow on a wall.",
+            "A statue of a man.",
+            "A person is not visible.",
+            "A coat on a person.",
+        ] {
+            assert!(!confirmed(wrong, Object::Person), "{wrong}");
+        }
+        assert!(!confirmed("A sign with a car.", Object::Car));
     }
 
     #[test]
@@ -421,6 +497,62 @@ mod tests {
     }
 
     #[test]
+    fn tries_are_counted_for_every_event() {
+        let dir = tempfile::tempdir().unwrap();
+        let describer = describer(&dir, "");
+        let mut events = Events::open(&describer.path).unwrap();
+        events.apply(&event(1)).unwrap();
+        // Before each further try a newer event comes and is described.
+        let asked = Cell::new(0);
+        let more = RefCell::new(Events::open(&describer.path).unwrap());
+        describer
+            .work(|_| {
+                asked.set(asked.get() + 1);
+                match asked.get() {
+                    1 | 3 => {
+                        let newer = event(10 + asked.get());
+                        more.borrow_mut().apply(&newer).unwrap();
+                        Err(Trouble::Broke(anyhow!("crash")))
+                    }
+                    2 | 4 => Ok(said("A dog.", true)),
+                    5 => {
+                        more.borrow_mut().apply(&event(20)).unwrap();
+                        Err(Trouble::Broke(anyhow!("crash")))
+                    }
+                    _ => {
+                        describer.stop.store(true, Ordering::Relaxed);
+                        Err(Trouble::Away(anyhow!("away")))
+                    }
+                }
+            })
+            .unwrap();
+        assert_eq!(events.undescribed_count().unwrap(), 1, "the last one");
+        assert_eq!(lock(&describer.state.analyzer).describe.failed, 1);
+    }
+
+    #[test]
+    fn a_server_that_refuses_everything_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let describer = describer(&dir, "");
+        let mut events = Events::open(&describer.path).unwrap();
+        for id in 1..=6 {
+            events.apply(&event(id)).unwrap();
+        }
+        let errors = RefCell::new(Vec::new());
+        describer
+            .work(|_| {
+                let error = lock(&describer.state.analyzer).describe.error.is_some();
+                errors.borrow_mut().push(error);
+                if errors.borrow().len() == 6 {
+                    describer.stop.store(true, Ordering::Relaxed);
+                }
+                Err(Trouble::Useless(anyhow!("no")))
+            })
+            .unwrap();
+        assert_eq!(errors.take(), [false, false, false, false, false, true]);
+    }
+
+    #[test]
     fn a_real_server_is_asked() {
         use std::io::{Read, Write};
         let dir = tempfile::tempdir().unwrap();
@@ -430,7 +562,14 @@ mod tests {
             .http_status_as_error(false)
             .build()
             .new_agent();
-        let answers = ["200 OK", "503 Loading", "500 Broken", "400 Bad"];
+        let answers = [
+            "200 OK",
+            "503 Loading",
+            "500 Broken",
+            "400 Bad",
+            "404 Model",
+            "",
+        ];
         let thread = std::thread::spawn(move || {
             answers.map(|status| {
                 let (mut stream, _) = listener.accept().unwrap();
@@ -439,6 +578,10 @@ mod tests {
                     let mut some = [0; 1000];
                     let n = stream.read(&mut some).unwrap();
                     request.extend(&some[..n]);
+                }
+                if status.is_empty() {
+                    // It died while it worked.
+                    return String::new();
                 }
                 write!(
                     stream,
@@ -453,6 +596,8 @@ mod tests {
         assert!(matches!(ask(), Err(Trouble::Away(_))));
         assert!(matches!(ask(), Err(Trouble::Broke(_))));
         assert!(matches!(ask(), Err(Trouble::Useless(_))));
+        assert!(matches!(ask(), Err(Trouble::Away(_))), "wrong settings");
+        assert!(matches!(ask(), Err(Trouble::Broke(_))), "it crashed");
         let requests = thread.join().unwrap();
         assert!(requests[0].starts_with("POST /v1/chat/completions HTTP/1.1\r\n"));
         assert!(matches!(ask(), Err(Trouble::Away(_))), "nobody is there");

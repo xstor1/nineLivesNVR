@@ -239,7 +239,7 @@
 
 {#if loaded !== query && !failed}
   <p class="mute empty">{searching ? "Searching…" : "Loading…"}</p>
-{:else if failed && !events.length}
+{:else if failed && (loaded !== query || !events.length)}
   <p class="mute empty">
     {searching
       ? "Searching does not work right now. Trying again."

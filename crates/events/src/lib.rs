@@ -11,6 +11,7 @@ mod status;
 use std::path::Path;
 
 use config::Object;
+use rusqlite::TransactionBehavior::Immediate;
 use rusqlite::{Connection, OptionalExtension, Row, params, types::Value};
 use serde::Serialize;
 
@@ -162,6 +163,10 @@ const READ: &str = "id, camera, object, start_ms, last_ms, end_ms, score, best_m
      (SELECT text FROM description WHERE description.event = event.id), \
      (SELECT confirmed FROM description WHERE description.event = event.id)";
 
+/// The same from a database that was made before there were descriptions.
+const READ_OLD: &str =
+    "id, camera, object, start_ms, last_ms, end_ms, score, best_ms, x, y, w, h, zones, NULL, NULL";
+
 fn area(row: &Row<'_>, first: usize) -> Result<Area> {
     Ok(Area {
         x: row.get(first)?,
@@ -246,6 +251,22 @@ impl Events {
         index::open_read_only(path).map(|conn| Self { conn })
     }
 
+    /// Only the analysis brings the database up to date. Until it does, the list
+    /// of events works as before.
+    fn has_descriptions(&self) -> Result<bool> {
+        let sql = "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'description')";
+        self.conn
+            .prepare_cached(sql)?
+            .query_row([], |row| row.get(0))
+    }
+    fn read(&self) -> Result<&'static str> {
+        Ok(if self.has_descriptions()? {
+            READ
+        } else {
+            READ_OLD
+        })
+    }
+
     pub fn next_id(&self) -> Result<i64> {
         let sql = "SELECT coalesce(max(id), 0) + 1 FROM event";
         self.conn.query_row(sql, [], |r| r.get(0))
@@ -310,10 +331,15 @@ impl Events {
 
     /// The newest events first.
     pub fn list(&self, filter: &Filter) -> Result<Vec<Event>> {
+        let filter = &Filter {
+            hide_doubtful: filter.hide_doubtful && self.has_descriptions()?,
+            ..filter.clone()
+        };
         let (terms, mut values) = terms(filter);
         values.push(i64::from(filter.limit).into());
         let sql = format!(
-            "SELECT {READ} FROM event WHERE {terms} ORDER BY start_ms DESC, id DESC LIMIT ?"
+            "SELECT {} FROM event WHERE {terms} ORDER BY start_ms DESC, id DESC LIMIT ?",
+            self.read()?
         );
         self.conn
             .prepare_cached(&sql)?
@@ -322,7 +348,7 @@ impl Events {
     }
 
     pub fn get(&self, id: i64) -> Result<Option<Event>> {
-        let sql = format!("SELECT {READ} FROM event WHERE id = ?");
+        let sql = format!("SELECT {} FROM event WHERE id = ?", self.read()?);
         self.conn.query_row(&sql, [id], event).optional()
     }
 
@@ -348,7 +374,8 @@ impl Events {
 
     /// Deletes at most `limit` finished events older than the given time.
     pub fn forget_before(&mut self, time_ms: i64, limit: u32) -> Result<usize> {
-        let tx = self.conn.transaction()?;
+        // It reads first. Without this another writer in between would make it fail.
+        let tx = self.conn.transaction_with_behavior(Immediate)?;
         let ids: Vec<i64> = tx
             .prepare_cached(
                 "SELECT id FROM event WHERE start_ms < ? AND end_ms IS NOT NULL \
@@ -404,6 +431,24 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let events = Events::open(&dir.path().join("events.db")).unwrap();
         (dir, events)
+    }
+
+    #[test]
+    fn a_database_without_descriptions_can_be_read() {
+        let (dir, mut events) = open();
+        events
+            .apply(&[Change::Event(sample(1, "gate", Object::Dog, 1000))])
+            .unwrap();
+        let drop = "DROP TABLE description; DROP TABLE sight;";
+        events.conn.execute_batch(drop).unwrap();
+        let old = Events::open_read_only(&dir.path().join("events.db")).unwrap();
+        let all = Filter {
+            limit: 10,
+            hide_doubtful: true,
+            ..Filter::default()
+        };
+        assert_eq!(old.list(&all).unwrap().len(), 1);
+        assert_eq!(old.get(1).unwrap().unwrap().description, None);
     }
 
     #[test]
