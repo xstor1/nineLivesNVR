@@ -98,7 +98,7 @@ Frigate is switched off. The numbers below come from the first half hour, so the
   camera was not affected. That points to a part of the network that only these two share. Which one is **not known**.
 - Short gaps of 0.2 to 0.8 s without lost packets, most in one camera, come when a camera changes between 12 and 12.5
   pictures/s and sends new parameters. go2rtc saw pauses of up to 0.32 s in the same stream, so at least most of the
-  gap is made by the camera.
+  gap is made by the camera. Since 23 December such a change no longer divides the recording, see [below](#gaps-in-recordings).
 - Recording takes 6 to 8 % and analysis 6 to 15 % of one processor core, the analysis 0.7 GB of graphics memory,
   0.96 GB since it uses RF-DETR Medium, just below the limit of 1 GB.
   Whether memory grows over days has to be watched.
@@ -180,6 +180,23 @@ On 23 December 2026 the page got a closer look at pictures, recordings that play
 first page, one field that finds everything, and a menu at the bottom of phones. Tried with seven simulated cameras in
 Chromium and, except for the mouse, in Safari of an iPhone simulator. On a real phone it was not tried.
 [What was found](ux-review.md#the-second-look-23-december-2026).
+
+### Gaps in recordings
+
+In six hours on 23 December 2026, 258 gaps longer than 0.3 s with 316 s in all were in the index for one of the 16 real
+cameras, and 215 and 142 for two others. There were two causes:
+
+- **A single broken packet ended the connection.** Connecting again took one to two seconds. The camera, which also
+  loses many packets, sent such nonsense 75 times. Now the packet is left out and counted as lost, and only if no picture
+  follows for two seconds is the camera connected to again. Tried with a camera made for the test.
+- **Another announced frame rate began a new recording.** Some cameras change it many times an hour. The time of the new
+  recording was that of its first, large and therefore late picture, which made a gap in the index and a break in playback.
+  Now the recording goes on if nothing else has changed. Tried with a simulated camera, old and new version at the same
+  time: seven new recordings in 30 s against none. Chromium and Safari in an iPhone simulator play across the change.
+
+In the first minutes on the real cameras a broken packet came and was left out, and none of the 16 recordings was divided.
+The cameras themselves pause for 0.32 s at such a change. That stays, and so does what the first camera loses on its own. After the change the scenario `nvr-smoke` with 16
+cameras passed.
 
 ### A review of everything
 

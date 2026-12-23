@@ -18,7 +18,8 @@ settings for those who prefer a file. What the page saves replaces the same part
 - **Since you looked last** on the first page shows what is new. Rest the mouse on an event, there or in the list, and its
   recording plays in place. That needs a format your browser can play, as the recording itself does.
 - **Copy link**, among the buttons for saving, leads to the moment on the screen, for somebody who can open the page.
-- `?` shows all keys.
+- `?` shows all keys. The version is at the bottom of the menu, on a phone under *More*. After an update, load a page that
+  was open once more.
 
 ## Cameras
 
@@ -152,7 +153,7 @@ The page *System* shows processor, memory, disks, graphics card and every camera
 | | |
 |---|---|
 | The page says a camera is not recorded | *Camera setup*, the camera, *Try*. The message says whether the address, the login or the video is wrong |
-| Recordings have gaps | *System* counts lost packets for each camera. If there are many, the network is at fault, or the camera sends more than it can |
+| Recordings have gaps | *System* counts lost packets for each camera. If there are many, the network is at fault, or the camera sends more than it can. Try a lower bit rate, another cable or another port. `left out a broken packet` in the log means that the camera itself sent nonsense |
 | Nothing is detected | Does the camera have a small stream? Is detection on? *System* tells whether the analysis runs |
 | No picture in the live view | Some browsers cannot show H.265. Let the small stream be H.264 |
 | Anything else | `docker compose logs --tail 50 record` (or `api`, `analyze`). Passwords do not appear there |
