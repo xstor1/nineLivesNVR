@@ -125,7 +125,12 @@ other recorders can do and this one cannot. These were language models, not peop
 - Moving along the time bar shows the picture of that moment, small above the pointer and large while the bar is dragged.
   It is the key frame at the beginning of the recorded file, so it can be up to some 8 s older than the time beside it.
   Nothing is made or stored for it. With a real 4K camera a picture came after about 25 ms, and a sweep of 3 s over the
-  bar showed 46 of them. Phones and Safari have not been tried.
+  bar showed 46 of them.
+- Safari: tried on 2026-12-23 in WebKit of macOS 27.2, the engine of Safari, with seven simulated cameras, in the size of a
+  Mac and of a phone. Live view, recordings, jumps, eight times the speed, the next event and the way back to live work.
+  For the size of a phone, `MediaSource` was taken away as on iPhones, so video went through `ManagedMediaSource`. The
+  picture that follows the drag of the time bar, sound, full screen and saving were not tried there. Neither was a real
+  phone nor the Safari program itself.
 - All pages are in a menu on the left; on a phone it opens from the side. The pages call the product Ninelives now, the
   program is still `nvr`.
 - A page shows how busy the processor, memory, disks and graphics card are, what each process takes and what each camera
