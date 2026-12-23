@@ -27,4 +27,13 @@ export const KEYS: [title: string, keys: [key: string, what: string][]][] = [
       ["I O", "Start and end of what is saved"],
     ],
   ],
+  [
+    "Side by side",
+    [
+      ["Space ← →", "Pause or play, 10 seconds back or forward"],
+      ["E", "Play only events"],
+      ["T", "The camera on which something happens is large"],
+      ["S", "Save the same part from all of them"],
+    ],
+  ],
 ];

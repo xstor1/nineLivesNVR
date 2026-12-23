@@ -70,7 +70,9 @@ repository, so anybody can repeat it.
 ## What Ninelives has and we did not find in Frigate's documentation
 
 - Installing with one command that finds the card and the disk and adds what is missing.
-- Several cameras playing the same moment with one time bar, and pictures of the others beside a single one.
+- Playing the same moment on several cameras in full size with a row of events for each, where the times without events are
+  left out and the camera that sees something becomes large by itself. Frigate has
+  [a grid of all cameras](https://docs.frigate.video/usage/review) with one time and marks those with motion.
 - Webhooks for single rules, and messages when a camera has not been recorded for two minutes.
 - Detection of a recording disk that is not mounted, before the system disk fills up.
 - Recording that carries on with the last good settings if there is a mistake in the file.
