@@ -19,6 +19,7 @@ const SECTOR: u64 = 512;
 pub struct Process {
     /// Processor time since the start, of all threads together.
     pub cpu_ms: u64,
+    /// Its own, without programs and libraries that are only mapped from disk.
     pub memory_bytes: u64,
 }
 
@@ -28,7 +29,7 @@ impl Process {
         let read = |file| fs::read_to_string(file).unwrap_or_default();
         Self {
             cpu_ms: own_cpu(&read("/proc/self/stat")).unwrap_or(0),
-            memory_bytes: kilobytes(&read("/proc/self/status"), "VmRSS:").unwrap_or(0),
+            memory_bytes: kilobytes(&read("/proc/self/status"), "RssAnon:").unwrap_or(0),
         }
     }
 }
