@@ -509,6 +509,9 @@ build_and_start() {
     mv .env.new .env
   fi
 
+  # The page shows it beside the version.
+  if [ -d .git ]; then set_env NVR_BUILD "$(git log -1 --format=%h)"; fi
+
   step "Starting"
   "${compose[@]}" run --rm --no-deps -T record check >>"$log" 2>&1 || { tail -n 5 "$log" >&2; fail "There is a mistake in nvr.toml."; }
   "${compose[@]}" up -d --remove-orphans >>"$log" 2>&1 || { tail -n 20 "$log" >&2; fail "The containers could not be started." "All messages are in $log"; }

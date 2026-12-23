@@ -63,6 +63,9 @@ export interface Found {
 
 export interface Overview {
   now_ms: number;
+  version: string;
+  /** The commit it was made from, if that is known. */
+  build: string | null;
   recorder: { running: boolean; seen_ms: number; free_bytes: number; error: string | null };
   /** Missing if detection is switched off. */
   analyzer: {

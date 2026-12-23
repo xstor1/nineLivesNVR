@@ -95,6 +95,7 @@
     {#if onlogout}
       <button class="item" type="button" onclick={onlogout}><Icon name="logout" size={20} /><span>Log out</span></button>
     {/if}
+    <p class="version digits"><span>Version&nbsp;</span>{overview.version}{#if overview.build}<span>, {overview.build}</span>{/if}</p>
   </div>
 {/snippet}
 
@@ -273,6 +274,12 @@
     margin-top: auto;
     padding-top: 16px;
   }
+  .version {
+    margin: 8px 14px 0;
+    color: var(--mute);
+    font-size: 12px;
+    line-height: 16px;
+  }
   dialog {
     color: inherit;
     box-shadow: var(--shadow);
@@ -321,8 +328,13 @@
       font-size: 11px;
       line-height: 18px;
     }
-    .side kbd {
+    .side kbd,
+    .side .version span {
       display: none;
+    }
+    .side .version {
+      margin: 8px 0 0;
+      text-align: center;
     }
     .side .item {
       position: relative;

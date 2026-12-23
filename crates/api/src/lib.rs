@@ -361,6 +361,9 @@ async fn cameras(
         .collect();
     Ok(Json(json!({
         "now_ms": now_ms(),
+        "version": env!("CARGO_PKG_VERSION"),
+        // The commit, if the installer told it. There may be many between two versions.
+        "build": std::env::var("NVR_BUILD").ok().filter(|b| !b.is_empty()),
         "recorder": {
             "running": now_ms() - recorder.heartbeat_ms < HEARTBEAT_MS,
             "started_ms": recorder.started_ms,
@@ -1102,6 +1105,7 @@ mod tests {
         assert_eq!(camera["newest_ms"], T0 + 10_000);
         assert_eq!(camera["state"], "connecting");
         assert_eq!(value["recorder"]["seen_ms"], 0);
+        assert_eq!(value["version"], env!("CARGO_PKG_VERSION"));
     }
 
     #[tokio::test]

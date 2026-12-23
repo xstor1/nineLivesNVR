@@ -35,6 +35,8 @@ services:
     environment:
       # Cameras changed on the web get to go2rtc through this file.
       NVR_GO2RTC: /go2rtc/go2rtc.json
+      # Shown beside the version. install.sh writes it to .env.
+      NVR_BUILD: "${NVR_BUILD:-}"
     volumes:
       - "${NVR_CONFIG:-./nvr.toml}:/etc/nvr/nvr.toml:ro"
       - "${NVR_DATA:-./data}:/data"
