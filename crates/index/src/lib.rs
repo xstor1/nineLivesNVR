@@ -404,6 +404,15 @@ impl Index {
             .collect()
     }
 
+    /// Packets of a camera that never came, in files begun since then.
+    pub fn lost(&self, camera: &str, since_ms: i64) -> Result<i64> {
+        let sql = "SELECT IFNULL(SUM(lost_packets), 0) FROM segment \
+                   WHERE camera = ? AND start_ms >= ?";
+        self.conn
+            .prepare_cached(sql)?
+            .query_row(params![camera, since_ms], |r| r.get(0))
+    }
+
     fn save_status_row(&self, name: &str, status: &impl Serialize) -> Result<()> {
         let json = serde_json::to_string(status)
             .map_err(|e| Error::ToSqlConversionFailure(Box::new(e)))?;
@@ -540,6 +549,17 @@ mod tests {
                 usage("b", 100, 100, 10_000, 110_000)
             ]
         );
+    }
+
+    #[test]
+    fn counts_what_was_lost_lately() {
+        let lost = |start_s, lost_packets| Segment {
+            lost_packets,
+            ..seg("a", start_s, 0, true)
+        };
+        let (_dir, i) = index(&[lost(100, 7), lost(110, 20), lost(120, 3)]);
+        assert_eq!(i.lost("a", 110_000).unwrap(), 23);
+        assert_eq!(i.lost("b", 0).unwrap(), 0);
     }
 
     #[test]

@@ -86,6 +86,9 @@ struct Known {
     disks: Vec<(Vec<&'static str>, Volume)>,
 }
 
+/// Most losses are short, so a rate of the last minute would frighten or say nothing.
+const LOST_MS: i64 = 3_600_000;
+
 #[derive(Default)]
 pub struct System(Mutex<Known>);
 
@@ -377,6 +380,11 @@ pub async fn system(
     State(app): State<Shared>,
     Query(window): Query<Window>,
 ) -> Result<Json<Value>, Failure> {
+    let names: Vec<_> = app.config.cameras.iter().map(|c| c.name.clone()).collect();
+    let since = now_ms() - LOST_MS;
+    let lost = move |index: &index::Index| names.iter().map(|n| index.lost(n, since)).collect();
+    // The rest of the page does not need the database.
+    let lost: Vec<i64> = app.index.query(lost).await.unwrap_or_default();
     let known = app.system.lock();
     let window_ms = window.minutes.clamp(5, DAY_MIN) * 60_000;
     let step_ms = (window_ms / MOST_POINTS).max(EVERY_MS);
@@ -424,7 +432,7 @@ pub async fn system(
         "series": pack(&NAMES, 0, &|c| json!(series(c))),
         "disks": disks,
         "processes": processes(&known, app.config.detect.enabled),
-        "cameras": cameras(&known, &app),
+        "cameras": cameras(&known, &app, &lost),
     })))
 }
 
@@ -462,14 +470,15 @@ fn processes(known: &Known, analysed: bool) -> Vec<Value> {
         .collect()
 }
 
-fn cameras(known: &Known, app: &Shared) -> Vec<Value> {
+fn cameras(known: &Known, app: &Shared, lost: &[i64]) -> Vec<Value> {
     let recorder = known.span(|a, b| a.recorder.started_ms == b.recorder.started_ms);
     let analyzer = known.span(|a, b| a.analyzer.started_ms == b.analyzer.started_ms);
     let recorder = recorder.filter(|[now, _]| now.at_ms - now.recorder.heartbeat_ms < HEARTBEAT_MS);
     let analyzer = analyzer.filter(|[now, _]| now.at_ms - now.analyzer.heartbeat_ms < HEARTBEAT_MS);
     let cameras = app.config.cameras.iter();
     cameras
-        .map(|camera| {
+        .enumerate()
+        .map(|(number, camera)| {
             let recorded = |value: fn(&CameraStatus) -> u64| {
                 let [now, before] = recorder?;
                 let of = |s: &Statuses| s.cameras.get(&camera.name).map(value);
@@ -488,7 +497,7 @@ fn cameras(known: &Known, app: &Shared) -> Vec<Value> {
                 "title": camera.title,
                 "fps": short(recorded(|c| c.frames)),
                 "bits_per_s": short(recorded(|c| c.bytes).map(|b| b * 8.0)),
-                "lost_per_min": short(recorded(|c| c.lost_packets).map(|l| l * 60.0)),
+                "lost": lost.get(number),
                 "watched_fps": short(analysed(|d| d.selected)),
                 "model_fps": short(analysed(|d| d.detected)),
                 "dropped_fps": short(analysed(|d| {

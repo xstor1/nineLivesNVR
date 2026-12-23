@@ -12,7 +12,7 @@ test("numbers are short and what is not known is a dash", () => {
 });
 
 test("skipped pictures are a share of the chosen ones", () => {
-  const camera = { name: "a", title: "A", fps: 12, bits_per_s: 1, lost_per_min: 0, watched_fps: 5, model_fps: 1, dropped_fps: 0.5 };
+  const camera = { name: "a", title: "A", fps: 12, bits_per_s: 1, lost: 0, watched_fps: 5, model_fps: 1, dropped_fps: 0.5 };
   assert.equal(skipped(camera), 0.1);
   assert.equal(skipped({ ...camera, watched_fps: 0 }), null);
   assert.equal(skipped({ ...camera, watched_fps: null, dropped_fps: null }), null);

@@ -204,7 +204,8 @@ export interface System {
     title: string;
     fps: number | null;
     bits_per_s: number | null;
-    lost_per_min: number | null;
+    /** Packets in the last hour. */
+    lost: number | null;
     /** Pictures chosen for the analysis, and how many of them the model has seen or nobody has. */
     watched_fps: number | null;
     model_fps: number | null;

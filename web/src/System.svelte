@@ -153,7 +153,7 @@
   </section>
 
   <section class="card">
-    <h2>Cameras in the last minute</h2>
+    <h2>Cameras now</h2>
     <div class="wide">
       <table>
         <thead>
@@ -161,7 +161,7 @@
             <th scope="col">Camera</th>
             <th scope="col">Pictures per second</th>
             <th scope="col" class="more">Speed</th>
-            <th scope="col">Packets lost per minute</th>
+            <th scope="col">Packets lost in the last hour</th>
             <th scope="col" class="more">Checked for motion per second</th>
             <th scope="col" class="more">Seen by the model per second</th>
             <th scope="col">Skipped</th>
@@ -173,7 +173,7 @@
               <th scope="row"><a href="#camera/{c.name}">{c.title}</a></th>
               <td class="digits">{rate(c.fps)}</td>
               <td class="digits more">{megabits(c.bits_per_s)}</td>
-              <td class={["digits", c.lost_per_min && "red"]}>{count(c.lost_per_min)}</td>
+              <td class={["digits", c.lost && "red"]}>{count(c.lost)}</td>
               <td class="digits more">{rate(c.watched_fps)}</td>
               <td class="digits more">{rate(c.model_fps)}</td>
               <td class="digits">{percent(skipped(c))}</td>
