@@ -90,6 +90,12 @@
   const marks = $derived(marked?.camera === name ? marked.marks : []);
   let note = $state<{ text: string; to?: number; label?: string }>();
   let small = $state<LiveState>("loading");
+  /** The end of the recording when the camera was opened, shown until live video comes. */
+  const before = $derived.by(() => {
+    void [name, live];
+    const newest = untrack(() => camera.newest_ms);
+    return newest === null ? undefined : newest - 1;
+  });
   let smallShown = $state(false);
   let full = $state<LiveState>("loading");
   let fullShown = $state(false);
@@ -489,12 +495,14 @@
           {/if}
         {/key}
         {#if !smallShown && !fullShown}
+          <!-- Live video starts with a key frame, which some cameras send only every eight seconds. -->
+          {#if before !== undefined && small !== "unsupported"}<Glimpse camera={name} at={before} />{/if}
           <p class="message">
-            {small === "unsupported"
+            <span>{small === "unsupported"
               ? "This browser cannot show the picture of this camera. Try another one, such as Safari or Edge."
               : small === "unavailable"
                 ? "No live picture. Trying again."
-                : "Connecting…"}
+                : "Connecting…"}{#if before !== undefined && small !== "unsupported"}{" "}Last picture from {moment(before, now)}.{/if}</span>
           </p>
         {/if}
       {/if}
@@ -689,6 +697,11 @@
     padding: 24px;
     color: #f2f2f3;
     text-align: center;
+  }
+  .message span {
+    padding: 6px 12px;
+    border-radius: 8px;
+    background: rgb(24 24 26 / 0.8);
   }
   .help {
     display: grid;
