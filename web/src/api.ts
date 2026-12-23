@@ -108,6 +108,17 @@ export const rangesUrl = (camera: string, from: number, to: number): string =>
 export const playlistUrl = (camera: string, from: number, to: number): string =>
   `/api/cameras/${camera}/playlist.m3u8?${period(from, to)}`;
 
+/** What the camera saw around a moment, and for which time that picture stands. Nothing if it was not recorded. */
+export async function getGlimpse(camera: string, ms: number): Promise<{ covers: Range; video: Blob } | undefined> {
+  const response = await request(`/api/cameras/${camera}/glimpse.mp4?at=${Math.floor(ms)}`).catch((e: unknown) => {
+    if (e instanceof HttpError && e.status === 404) return undefined;
+    throw e;
+  });
+  if (!response) return undefined;
+  const [from = 0, to = 0] = (response.headers.get("x-covers") ?? "").split("-").map(Number);
+  return { covers: [from, to], video: await response.blob() };
+}
+
 export const clipUrl = (camera: string, from: number, to: number): string =>
   `/api/cameras/${camera}/clip.mp4?${period(from, to)}`;
 

@@ -296,6 +296,18 @@ pub struct Order {
 }
 
 impl Order {
+    /// The same for a whole file with a single picture.
+    pub fn picture(file: Vec<u8>) -> Vec<u8> {
+        let media = boxes(&file)
+            .take_while(|(name, _)| name != b"moof")
+            .map(|(_, content)| content.len() + 8)
+            .sum::<usize>();
+        let mut frame = Bytes::from(file);
+        let header = frame.split_to(media);
+        let mut order = Self::default();
+        [order.pass(header), order.pass(frame)].concat()
+    }
+
     /// Whatever is not understood passes as it is.
     pub fn pass(&mut self, piece: Bytes) -> Bytes {
         if boxes(&piece).any(|(name, _)| name == b"moov") {
@@ -477,6 +489,10 @@ mod tests {
         assert_eq!(passed[at + old.len() - 1], 0x80);
         assert_eq!(passed[..at], whole[..at]);
         assert_eq!(passed[at + old.len()..], whole[at + old.len()..]);
+        assert_eq!(
+            Order::picture([header(&old), frame(&old)].concat()),
+            [header(&new), passed.to_vec()].concat()
+        );
         // Another one means that the camera was changed.
         let other = frame(&camera(false));
         assert_eq!(order.pass(other.clone().into()), other);

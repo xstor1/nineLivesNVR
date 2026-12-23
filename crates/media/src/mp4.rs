@@ -159,6 +159,53 @@ pub fn fragment(number: u32, start: i64, samples: &[Sample]) -> Vec<u8> {
     out
 }
 
+/// The first picture of a recording as a video of its own, one second long.
+/// `None` if a decoder cannot begin with it.
+pub fn first_picture(file: &File) -> io::Result<Option<Vec<u8>>> {
+    let len = file.metadata()?.len();
+    let mut at = 0;
+    let mut header = None;
+    while let Some(b) = box_at(file, at, len)? {
+        match &b.kind {
+            b"moov" => header = Some(b.end),
+            b"moof" => {
+                let (Some(moof), Some(header)) = (read(file, &b)?, header) else {
+                    break;
+                };
+                let trun = find(&moof, &[b"traf", b"trun"]);
+                let size =
+                    trun.and_then(|t| (number(t, 20)? == KEY_FLAGS).then(|| number(t, 16))?);
+                let (Some(size), Some(data)) = (size, box_at(file, b.end, len)?) else {
+                    break;
+                };
+                let picture = BoxAt {
+                    end: data.body + u64::from(size),
+                    ..data
+                };
+                if &data.kind != b"mdat" || picture.end > data.end || header > MAX_HEADER {
+                    break;
+                }
+                let mut out = vec![0; usize::try_from(header).unwrap_or(0)];
+                file.read_exact_at(&mut out, 0)?;
+                let Some(data) = read(file, &picture)? else {
+                    break;
+                };
+                let sample = Sample {
+                    duration: length(usize::try_from(TICKS_PER_S).unwrap_or(0)),
+                    offset: 0,
+                    key: true,
+                    data,
+                };
+                out.extend(fragment(1, 0, &[sample]));
+                return Ok(Some(out));
+            }
+            _ => {}
+        }
+        at = b.end;
+    }
+    Ok(None)
+}
+
 /// Content of a file, as far as it is complete.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Content {
@@ -173,6 +220,7 @@ pub struct Content {
     pub height: u16,
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct BoxAt {
     pub kind: [u8; 4],
     pub body: u64,
@@ -324,6 +372,30 @@ mod tests {
             f.write_all(p).unwrap();
         }
         f
+    }
+
+    #[test]
+    fn the_first_picture_is_a_video_of_its_own() {
+        let first = Sample {
+            data: vec![9; 50],
+            ..sample(true)
+        };
+        let head = header(&info());
+        let part = fragment(5, 7000, &[first.clone(), sample(false)]);
+        let picture = first_picture(&file(&[&head, &part])).unwrap().unwrap();
+        let alone = Sample {
+            duration: 90_000,
+            ..first
+        };
+        assert_eq!(picture, [head.clone(), fragment(1, 0, &[alone])].concat());
+
+        let no_key = fragment(5, 7000, &[sample(false)]);
+        assert_eq!(first_picture(&file(&[&head, &no_key])).unwrap(), None);
+        assert_eq!(first_picture(&file(&[&head])).unwrap(), None);
+        assert_eq!(first_picture(&file(&[&part])).unwrap(), None);
+        for cut in 0..part.len() - 1 {
+            let _ = first_picture(&file(&[&head, &part[..cut]])).unwrap();
+        }
     }
 
     #[test]

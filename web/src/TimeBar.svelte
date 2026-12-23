@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Glimpse from "./Glimpse.svelte";
   import {
     clock,
     DAY,
@@ -13,6 +14,9 @@
   } from "./time.ts";
 
   interface Props {
+    camera: string;
+    /** Width of the picture for its height. */
+    ratio?: number;
     /** The moment on the screen. */
     at: number;
     now: number;
@@ -31,9 +35,11 @@
     chosen?: Range;
     onpick: (ms: number) => void;
   }
-  let { at, now, span = $bindable(), live = false, ranges, known, preview = $bindable(), marks = [], chosen, onpick }: Props = $props();
+  let { camera, ratio = 16 / 9, at, now, span = $bindable(), live = false, ranges, known, preview = $bindable(), marks = [], chosen, onpick }: Props = $props();
 
   const SHORTEST = 10 * MINUTE;
+  /** Width of the small picture above the bar. */
+  const BOX = 256;
   let width = $state(1000);
   let hover = $state<number>();
   const pointers = new Map<number, number>();
@@ -172,9 +178,11 @@
     <path d="M7 2 C13 18 13 38 7 54 C1 38 1 18 7 2 Z" />
   </svg>
   {#if hover !== undefined && hover < now}
-    <span class="hover" style:left="{Math.min(Math.max(place(hover), 5), 95)}%">
-      {pointed && `${pointed}, `}{clock(hover, span < 2 * 60 * MINUTE)}{known && !recordedAt(ranges, hover) ? ", not recorded" : ""}
-    </span>
+    {const nothing = $derived(known && !recordedAt(ranges, hover))}
+    <div class="hover" style:left="clamp({BOX / 2}px, {place(hover)}%, 100% - {BOX / 2}px)" style:width="{BOX}px">
+      {#if !nothing}<div class="glimpse" style:aspect-ratio={ratio}><Glimpse {camera} at={hover} /></div>{/if}
+      <span>{pointed && `${pointed}, `}{clock(hover, span < 2 * 60 * MINUTE)}{nothing ? ", not recorded" : ""}</span>
+    </div>
   {/if}
 </div>
 
@@ -258,14 +266,29 @@
   }
   .hover {
     position: absolute;
-    top: -30px;
-    z-index: 2;
+    bottom: calc(100% + 4px);
+    z-index: 5;
+    display: grid;
+    justify-items: center;
+    gap: 6px;
+    transform: translateX(-50%);
+    pointer-events: none;
+  }
+  .hover span {
+    max-width: 100%;
     padding: 4px 8px;
     border-radius: 6px;
     background: var(--ink);
     color: var(--on);
-    white-space: nowrap;
-    transform: translateX(-50%);
-    pointer-events: none;
+    text-align: center;
+  }
+  .glimpse {
+    position: relative;
+    width: 100%;
+    overflow: hidden;
+    border: 2px solid var(--card);
+    border-radius: 12px;
+    background: #18181a;
+    box-shadow: 0 6px 24px rgb(0 0 0 / 0.35);
   }
 </style>

@@ -14,6 +14,7 @@
     OBJECTS,
     parseChoice,
   } from "./events.ts";
+  import Glimpse from "./Glimpse.svelte";
   import Header from "./Header.svelte";
   import Icon from "./Icon.svelte";
   import { keptList } from "./listed.svelte.ts";
@@ -74,6 +75,8 @@
   let target = $state.raw(start === undefined ? undefined : { ms: start });
   let current = $state<number>();
   let preview = $state<number>();
+  /** Moment of the picture that is shown while the bar moves, and until the video is there. */
+  let glimpsed = $state<number>();
   let playing = $state(true);
   let speed = $state(1);
   let span = $state<number>(HOUR);
@@ -110,6 +113,17 @@
   let player = $state<Player>();
   let box = $state<HTMLElement>();
   let fullscreen = $state(false);
+
+  $effect(() => {
+    if (preview !== undefined) return void (glimpsed = preview);
+    // The video may begin elsewhere or not at all.
+    const timer = setTimeout(() => (glimpsed = undefined), 3000);
+    return () => clearTimeout(timer);
+  });
+  function played(ms: number) {
+    current = ms;
+    if (preview === undefined && glimpsed !== undefined && Math.abs(ms - glimpsed) < 10 * SECOND) glimpsed = undefined;
+  }
 
   const warned = $derived(health.bad && overview.recorder.running && health.camera !== camera);
   const live = $derived(target === undefined);
@@ -268,6 +282,7 @@
   function goLive() {
     if (offline) return;
     playing = true;
+    glimpsed = undefined;
     current = undefined;
     target = undefined;
     note = undefined;
@@ -446,7 +461,7 @@
           camera={name}
           {target}
           {speed}
-          ontime={(ms) => (current = ms)}
+          ontime={played}
           onend={(ms) => play(ms + SECOND, { quiet: true })}
           onmissing={missing}
         />
@@ -484,6 +499,7 @@
           </p>
         {/if}
       {/if}
+      {#if glimpsed !== undefined}<Glimpse camera={name} at={glimpsed} />{/if}
       {#if note}
         <div class="note" role="status">
           {#if note.text}<span>{note.text}</span>{/if}
@@ -565,6 +581,8 @@
       {/if}
       <div class="bar">
         <TimeBar
+          camera={name}
+          ratio={shape}
           {at}
           {now}
           bind:span

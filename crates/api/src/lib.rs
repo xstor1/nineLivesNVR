@@ -17,6 +17,7 @@ mod still;
 mod storage;
 mod system;
 
+use std::io;
 use std::path::{Path as FilePath, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -24,7 +25,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result};
 use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Path, Query, Request, State, WebSocketUpgrade};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -45,6 +46,7 @@ pub use live::go2rtc_config;
 pub use login::hash_password;
 
 use login::Logins;
+use order::Order;
 
 /// Without a sign of life for this long, the recorder counts as stopped.
 const HEARTBEAT_MS: i64 = 10_000;
@@ -384,6 +386,47 @@ async fn segment(
 }
 
 #[derive(Deserialize)]
+struct Moment {
+    at: i64,
+}
+
+/// What a camera saw around some time, to look through a recording quickly: the
+/// picture its file begins with. It is cut out of the file as it is, a video with
+/// a single picture, so nothing is made or stored in advance.
+async fn glimpse(
+    State(app): State<Shared>,
+    Path(camera): Path<String>,
+    Query(Moment { at }): Query<Moment>,
+) -> Result<Response, Failure> {
+    check_camera(&camera)?;
+    let period = Period {
+        from: at,
+        to: at.saturating_add(1),
+    };
+    period.check(1)?;
+    let run = move |index: &Index| index.playable(&camera, period.from, period.to);
+    let segments = playlist::decodable(app.index.query(run).await?);
+    let first = segments.iter().rfind(|s| s.key).ok_or(NOT_FOUND)?;
+    let end = segments.last().map_or(at, Segment::end_ms);
+    // The page need not ask again for any time in between.
+    let covers = format!("{}-{end}", first.start_ms);
+    let path = first.path(&app.config.storage.recordings);
+    let cut = move || {
+        let file = std::fs::File::open(path)?;
+        io::Result::Ok(media::mp4::first_picture(&file)?.map(Order::picture))
+    };
+    // The oldest recording may be deleted at any moment.
+    let picture = tokio::task::spawn_blocking(cut).await.ok();
+    let picture = picture.and_then(Result::ok).flatten().ok_or(NOT_FOUND)?;
+    let headers = [
+        (header::CONTENT_TYPE, "video/mp4"),
+        (header::CACHE_CONTROL, "no-store"),
+        (HeaderName::from_static("x-covers"), covers.as_str()),
+    ];
+    Ok((headers, picture).into_response())
+}
+
+#[derive(Deserialize)]
 struct Picture {
     #[serde(default)]
     full: bool,
@@ -438,6 +481,7 @@ fn router(config: Config, web: &FilePath) -> Result<(Router, Shared)> {
         .route("/api/cameras/{camera}/recordings", get(recordings))
         .route("/api/cameras/{camera}/playlist.m3u8", get(hls))
         .route("/api/cameras/{camera}/clip.mp4", get(clip::clip))
+        .route("/api/cameras/{camera}/glimpse.mp4", get(glimpse))
         .route("/api/cameras/{camera}/segments/{file}", get(segment))
         .route("/api/cameras/{camera}/live", get(live_view))
         .route("/api/events", get(found::list))
@@ -710,6 +754,24 @@ mod tests {
         assert_eq!(long.status, StatusCode::BAD_REQUEST);
     }
 
+    #[tokio::test]
+    async fn a_moment_of_a_recording_is_one_picture() {
+        let f = Fixture::new("");
+        record_ten_seconds(&f);
+        let base = "/api/cameras/cam/glimpse.mp4";
+        let answer = f.get(&format!("{base}?at={}", T0 + 7000)).await;
+        assert_eq!(answer.status, StatusCode::OK);
+        assert_eq!(answer.headers["content-type"], "video/mp4");
+        let covers = format!("{T0}-{}", T0 + 10_000);
+        assert_eq!(answer.headers["x-covers"], covers.as_str());
+        assert!(answer.body.ends_with("aaa"));
+        assert!(!answer.body.contains("bbb"));
+        for (at, status) in [(5, 404), (T0 + 10_000, 404), (-1, 400), (i64::MAX, 400)] {
+            let answer = f.get(&format!("{base}?at={at}")).await;
+            assert_eq!(answer.status, status, "{at}");
+        }
+    }
+
     async fn exports(f: &Fixture) -> Vec<serde_json::Value> {
         let a = f.get("/api/exports").await;
         assert_eq!(a.status, StatusCode::OK, "{}", a.body);
@@ -904,6 +966,7 @@ mod tests {
         for path in [
             "/api/cameras".to_owned(),
             "/api/cameras/cam/live".to_owned(),
+            format!("/api/cameras/cam/glimpse.mp4?at={T0}"),
             format!("/api/cameras/cam/segments/{T0}.mp4"),
             "/api/cameras/cam/playlist.m3u8?from=0&to=1".to_owned(),
             "/api/cameras/cam/clip.mp4?from=0&to=1".to_owned(),
