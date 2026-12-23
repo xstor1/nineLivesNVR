@@ -15,6 +15,7 @@
     search: "M11 4a7 7 0 1 0 0 14a7 7 0 0 0 0-14zM16 16l4.5 4.5",
     similar: "M9 4h9a2 2 0 0 1 2 2v9M6 8h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2z",
     area: "M4 8V6a2 2 0 0 1 2-2h2M12 4h2M18 4a2 2 0 0 1 2 2M4 12v2M4 18a2 2 0 0 0 2 2h2M15 11a4 4 0 1 0 0 8a4 4 0 0 0 0-8zM18 18l3 3",
+    together: "M4 5h7v6H4zM13 5h7v6h-7zM4 13h7v6H4zM13 13h7v6h-7z",
     close: "M6 6l12 12M18 6L6 18",
     save: "M12 4v11M7 11l5 5 5-5M5 20h14",
     menu: "M4 7h16M4 12h16M4 17h16",

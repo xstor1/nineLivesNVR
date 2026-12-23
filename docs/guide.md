@@ -17,6 +17,9 @@ settings for those who prefer a file. What the page saves replaces the same part
   live and in recordings; a saved picture is always the whole one.
 - **Since you looked last** on the first page shows what is new. Rest the mouse on an event, there or in the list, and its
   recording plays in place. That needs a format your browser can play, as the recording itself does.
+- **Side by side:** the button with four squares, beside the name of a camera, plays the same moment on up to four cameras
+  with one time bar. It begins with cameras of the same group; choose others below. All of them wait while one loads, for
+  six seconds at most. On a phone it is below the time bar.
 - **Copy link**, among the buttons for saving, leads to the moment on the screen, for somebody who can open the page.
 - `?` shows all keys. The version is at the bottom of the menu, on a phone under *More*. After an update, load a page that
   was open once more.

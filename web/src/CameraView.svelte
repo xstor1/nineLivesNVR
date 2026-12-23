@@ -47,6 +47,7 @@
     when,
   } from "./time.ts";
   import TimePanel from "./TimePanel.svelte";
+  import { beside, togetherLink } from "./together.ts";
   import Turning from "./Turning.svelte";
   import { isWhole, toggleAt, WHOLE, zoomAt, zoomText } from "./zoom.ts";
   import Zoomed from "./Zoomed.svelte";
@@ -442,6 +443,8 @@
     }
   }
 
+  /** The same moment on other cameras, too. Live video has a page of its own. */
+  const others = $derived(togetherLink(beside(overview.cameras, camera), live ? now - 60 * SECOND : at));
   const followed = $derived(live ? "" : `/${Math.floor(at)}`);
   function choose(event: MouseEvent, to: string) {
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) return;
@@ -584,6 +587,9 @@
   {/snippet}
   {#snippet actions()}
     {#if detected}<a class="button desk" href="#events?camera={name}">Events</a>{/if}
+    {#if overview.cameras.length > 1 && camera.newest_ms !== null}
+      <a class="button icon desk" href={others} aria-label="Play with other cameras" title="Play with other cameras"><Icon name="together" /></a>
+    {/if}
     {#if camera.sound}
       <button
         class="button icon"
@@ -864,14 +870,15 @@
           >
         {/each}
       </div>
-      {#if detected}
-        <div class="more">
+      <div class="more">
+        {#if overview.cameras.length > 1 && camera.newest_ms !== null}<a class="button" href={others}>Side by side</a>{/if}
+        {#if detected}
           <a class="button" href="#events?camera={name}">All events</a>
           <button class="button" type="button" aria-pressed={picking || part !== undefined} disabled={live && offline} onclick={toggleSearch}
             >Search motion</button
           >
-        </div>
-      {/if}
+        {/if}
+      </div>
     </div>
   </section>
 

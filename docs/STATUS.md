@@ -161,8 +161,8 @@ other recorders can do and this one cannot. These were language models, not peop
 - 32 live cameras in one tab need 14 % of a processor core instead of 67 % while nothing happens:
   [report](reports/2026-12-23-browser.md).
 
-Considered and not decided: protecting events from being deleted, marking events as right or wrong,
-playing several cameras at the same moment, a record of past outages.
+Considered and not decided: protecting events from being deleted, marking events as right or wrong, a record of past
+outages.
 
 An independent look at the code, by a language model, found ten mistakes in the new parts, all corrected. The ones that
 mattered: all downloads together now read at most 40 MB/s, because the recorder writes to the same disk (two clips of
@@ -180,6 +180,31 @@ On 23 December 2026 the page got a closer look at pictures, recordings that play
 first page, one field that finds everything, and a menu at the bottom of phones. Tried with seven simulated cameras in
 Chromium and, except for the mouse, in Safari of an iPhone simulator. On a real phone it was not tried.
 [What was found](ux-review.md#the-second-look-23-december-2026).
+
+### What other recorders can do
+
+On 23 December 2026 the documents of Frigate, UniFi Protect, Scrypted, Synology, Agent DVR and ZoneMinder were read for
+functions that are missing here. Four were added:
+
+- **Events that look like another one**, on all cameras.
+- **Other messages at home than away**, and a pause for messages about events.
+- **Motion in a part of the picture** ([decision](adr/0018-motion-search.md)).
+- **Up to four cameras playing the same moment** with one time bar.
+
+Tried with an installation of its own, four simulated cameras in 4K and the card, in Chromium in the size of a Mac and of a
+phone, light and dark, and in Safari of an iPhone simulator:
+
+- Four cameras stayed within 0.08 s of each other during 20 s, and within 0.05 s at four times the speed. While one camera had
+  no recording for 26 s, the others played on and it came back by itself. In Safari they played and followed the time bar,
+  but how far they were apart was not measured there. Real cameras may be further apart, because each recording follows the
+  clock of its camera.
+- Motion in a drawn part was shown on the time bar within seconds, on the phone as well.
+- The first results for a person were the same person, on two cameras. The clips repeat, so this was easy. It says nothing
+  about how well it works in a home.
+- With a rule for *When away*, a webhook got nothing in a minute at home, four messages in 50 s away and nothing in 50 s of a
+  pause. People walked in front of the cameras all the time.
+
+Not tried: a real phone, more than four minutes of motion, and all of it on real cameras.
 
 ### Gaps in recordings
 

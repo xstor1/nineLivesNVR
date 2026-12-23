@@ -51,7 +51,7 @@ them. Cameras are added on the page: enter the address and the login, and *Find 
 - **Tells you** on your phone through [ntfy](https://ntfy.sh), by a webhook, or through MQTT, where Home Assistant finds the
   cameras by itself. Other things at home than away, if you like. It also tells you when a camera has stopped working.
 - **Plays back with a time bar** that shows pictures while you move over it, up to eight times faster, and shows what the
-  other cameras saw at that moment. Any part can be saved as MP4, faster as well.
+  other cameras saw at that moment. Up to four of them play together. Any part can be saved as MP4, faster as well.
 - **Shows many cameras at once** without wearing out the browser: a picture moves where something happens.
 - **Is set up in the browser**: cameras, groups, detection, storage, messages and people who may only watch.
 - **Turns cameras** that can turn, over ONVIF, with their saved positions.
