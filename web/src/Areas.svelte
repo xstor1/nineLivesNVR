@@ -127,7 +127,7 @@
   {#snippet lead()}
     <a class="button icon" href="#home" aria-label="Back to all cameras" title="Back to all cameras"><Icon name="back" /></a>
   {/snippet}
-  {#snippet detail()}Where to look and where not to{/snippet}
+  {#snippet detail()}Where to look for events{/snippet}
   {#snippet actions()}
     {#if cameras.length > 1}
       <select
@@ -240,8 +240,9 @@
         {:else}
           <p class="mute">
             This page does not change the settings. Put these lines into <code>nvr.toml</code>, under
-            <code>[camera.detect]</code> of the camera <code>{camera.name}</code>, in place of those with the same names. Then
-            restart the analysis and this web server. Recording goes on meanwhile.
+            <code>[camera.detect]</code> of the camera <code>{camera.name}</code>, in place of those with the same names. If there
+            is no such section yet, write that line above them. Then restart
+            the analysis and this web server. Recording goes on meanwhile.
           </p>
           <pre bind:this={text}>{lines}</pre>
           <div class="row">

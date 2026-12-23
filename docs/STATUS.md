@@ -28,7 +28,8 @@ same card, next to the production Frigate: [report](reports/2026-12-23-nvr-detec
 The language model needs 2.3 GB of graphics memory more, in a process of its own. Searching costs about half a thread
 while there are many new events; here there were 428 in 11 minutes, far more than a home has. The memory includes the
 model for questions, which is given back after five minutes without a question. The test never got there, because it
-kills the analysis twice.
+kills the analysis twice. In the demo it took five minutes, too, but only after the C library was told to return large
+pieces: private memory fell from 1.68 to 1.34 GB.
 
 ## The web since then
 
@@ -45,12 +46,21 @@ other recorders can do and this one cannot. These were language models, not peop
 - Tiles say what is in front of the camera right now.
 - A search looks for the words in the descriptions, too, and admits when nothing seems to fit. The limit for that
   sentence comes from two questions on the demo, so it is a guess.
+- A page tells what the recordings take, by camera, and for how many days the disk is enough.
+- Zones and ignored areas are drawn on the live picture. The page writes the lines for `nvr.toml`; it changes nothing
+  by itself. Lines made by it were put into the demo, and new events carried the name of the zone.
 - 32 live cameras in one tab need 14 % of a processor core instead of 67 % while nothing happens:
   [report](reports/2026-12-23-browser.md).
 
 Considered and left for the owner to decide: messages to a phone, MQTT or Home Assistant, protecting events from being
 deleted, marking events as right or wrong, playing several cameras at the same moment, a record of past outages. Left
-for later: a page about disk space by camera, drawing zones on the picture, a line between seen and new events.
+for later: a line between seen and new events.
+
+An independent look at the code, by a language model, found ten mistakes in the new parts, all corrected. The ones that
+mattered: all downloads together now read at most 40 MB/s, because the recorder writes to the same disk (two clips of
+500 MB at once took 29 s), and a search in the descriptions no longer holds up everything else. While drawing zones
+another one came up: a person so close that the feet are below the picture was in no zone, so with `only_zones` there
+was no event at all.
 
 ## Results of M2
 

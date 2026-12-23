@@ -22,6 +22,8 @@ It has not been used with real cameras yet, and tests longer than minutes are st
   from event to event.
 - Saving a part of a recording as an MP4 file or one picture.
 - Events filtered by kind, camera, zone, days, hours and length, and an overview of which hour was busy.
+- What the recordings take and for how many days the disk is enough.
+- Zones and ignored areas drawn on the live picture; the page gives you the lines for `nvr.toml`.
 - Groups: `group = "Outside"` in `nvr.toml` lets you show some of the cameras together.
 
 ## Try it

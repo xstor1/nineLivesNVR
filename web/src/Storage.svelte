@@ -65,7 +65,7 @@
   <section class="card sums">
     <dl>
       <div><dt class="mute">Recordings</dt><dd>{size(used)}</dd></div>
-      <div><dt class="mute">Free on the disk</dt><dd>{size(free)}</dd></div>
+      <div><dt class="mute">Free space</dt><dd>{size(free)}</dd></div>
       <div>
         <dt class="mute">Enough for</dt>
         <dd>{enough === undefined ? "–" : enough === Infinity ? "Everything" : many(enough)}</dd>
@@ -128,6 +128,9 @@
     font-weight: 600;
     line-height: 34px;
     letter-spacing: -0.02em;
+  }
+  dd::first-letter {
+    text-transform: uppercase;
   }
   .bar {
     height: 10px;

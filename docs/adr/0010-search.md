@@ -26,7 +26,7 @@ it matters.
 
 **Where it runs.** On the processor, one thread, at most half of its time, inside `analyze`. A picture takes 0.13 s.
 The model for pictures takes 380 MB of memory. The one for questions takes 350 MB more, but only for five minutes
-after a search. The graphics card stays free for detection and for a language model later. Pictures wait in the
+after a search. The C library has to be told to return it (`MALLOC_…` in the `Dockerfile`). The graphics card stays free for detection and for a language model later. Pictures wait in the
 database, so a restart loses none; the newest are first. If more than 20,000 wait, the oldest are dropped and counted.
 
 **What is remembered.** The object at the beginning of an event and after 2, 4, 8 and 16 seconds, and the whole scene
