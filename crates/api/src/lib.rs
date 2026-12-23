@@ -58,9 +58,8 @@ const MAX_RANGES_MS: i64 = 32 * DAY_MS;
 const MAX_LIVE: usize = 128;
 
 struct App {
-    /// Without cameras: those can change at any time, see `cameras`.
-    config: Config,
-    cameras: RwLock<Arc<[Camera]>>,
+    /// Everything in it can change at any time.
+    config: RwLock<Arc<Config>>,
     place: Place,
     /// Held while somebody changes the cameras.
     changing: tokio::sync::Mutex<()>,
@@ -88,13 +87,16 @@ struct App {
 type Shared = Arc<App>;
 
 impl App {
-    fn cameras(&self) -> Arc<[Camera]> {
-        let known = self.cameras.read();
+    fn config(&self) -> Arc<Config> {
+        let known = self.config.read();
         known.unwrap_or_else(PoisonError::into_inner).clone()
     }
-    fn set_cameras(&self, cameras: Vec<Camera>) {
-        let known = self.cameras.write();
-        *known.unwrap_or_else(PoisonError::into_inner) = cameras.into();
+    fn cameras(&self) -> Arc<[Camera]> {
+        self.config().cameras.clone()
+    }
+    fn set_config(&self, config: Config) {
+        let known = self.config.write();
+        *known.unwrap_or_else(PoisonError::into_inner) = Arc::new(config);
     }
 }
 
@@ -274,7 +276,7 @@ async fn cameras(State(app): State<Shared>) -> Result<impl IntoResponse, Failure
     });
     // Without an index the recorder has never run. The page works nevertheless.
     let (recorder, seen) = result.await.unwrap_or_default();
-    let analysed = app.config.detect.enabled;
+    let analysed = app.config().detect.enabled;
     let status = async || {
         // The same holds for the analysis, which is also optional.
         let known = app.events.query(|db| Ok((db.status()?, db.present()?)));
@@ -295,7 +297,7 @@ async fn cameras(State(app): State<Shared>) -> Result<impl IntoResponse, Failure
             "error": analyzer.error,
             "search": analyzer.search.ready && analyzer.search.error.is_none(),
             "search_waiting": analyzer.search.waiting,
-            "describe": app.config.describe.as_ref().map(|_| analyzer.describe.error.is_none()),
+            "describe": app.config().describe.as_ref().map(|_| analyzer.describe.error.is_none()),
         })
     });
     let cameras: Vec<_> = known
@@ -397,7 +399,7 @@ async fn segment(
 ) -> Result<Response, Failure> {
     check_camera(&camera)?;
     let start = index::start_from_path(FilePath::new(&file)).ok_or(NOT_FOUND)?;
-    let path = index::path(&app.config.storage.recordings, &camera, start);
+    let path = index::path(&app.config().storage.recordings, &camera, start);
     match ServeFile::new(path).oneshot(request).await {
         Ok(response) => Ok(response.map(Body::new)),
         Err(never) => match never {},
@@ -429,7 +431,7 @@ async fn glimpse(
     let end = segments.last().map_or(at, Segment::end_ms);
     // The page need not ask again for any time in between.
     let covers = format!("{}-{end}", first.start_ms);
-    let path = first.path(&app.config.storage.recordings);
+    let path = first.path(&app.config().storage.recordings);
     let cut = move || {
         let file = std::fs::File::open(path)?;
         io::Result::Ok(media::mp4::first_picture(&file)?.map(Order::picture))
@@ -463,7 +465,7 @@ async fn live_view(
     let Ok(place) = app.live.clone().try_acquire_owned() else {
         return Err(Failure(StatusCode::SERVICE_UNAVAILABLE, "too many viewers"));
     };
-    let go2rtc = app.config.api.go2rtc.clone();
+    let go2rtc = app.config().api.go2rtc.clone();
     Ok(upgrade
         .max_message_size(16 << 10)
         .on_upgrade(async move |socket| {
@@ -472,9 +474,8 @@ async fn live_view(
         }))
 }
 
-fn router(mut config: Config, place: Place, web: &FilePath) -> Result<(Router, Shared)> {
+fn router(config: Config, place: Place, web: &FilePath) -> Result<(Router, Shared)> {
     let app = Arc::new(App {
-        cameras: RwLock::new(std::mem::take(&mut config.cameras).into()),
         place,
         changing: tokio::sync::Mutex::default(),
         trials: Semaphore::new(settings::MOST_TRIALS),
@@ -491,7 +492,7 @@ fn router(mut config: Config, place: Place, web: &FilePath) -> Result<(Router, S
         pace: clip::Pace::default(),
         exports: exports::Exports::new(config.storage.exports.clone()),
         system: system::System::default(),
-        config,
+        config: RwLock::new(Arc::new(config)),
     });
     let pages = ServeDir::new(web);
     let router = Router::new()
@@ -510,6 +511,14 @@ fn router(mut config: Config, place: Place, web: &FilePath) -> Result<(Router, S
             axum::routing::patch(settings::edit)
                 .delete(settings::remove)
                 .layer(DefaultBodyLimit::max(settings::LONGEST_CAMERA)),
+        )
+        .route(
+            "/api/settings",
+            get(settings::general).patch(settings::edit_general),
+        )
+        .route(
+            "/api/settings/users/{name}",
+            put(settings::set_user).delete(settings::remove_user),
         )
         .route("/api/settings/order", put(settings::arrange))
         .route("/api/settings/groups", put(settings::group))
@@ -576,7 +585,7 @@ pub async fn run(config: Config, watch: Watch, place: Place, web: PathBuf) -> Re
     }
     let address = config.api.listen;
     let (router, app) = router(config, place, &web)?;
-    let history = app.config.storage.system_history();
+    let history = app.config().storage.system_history();
     tokio::spawn(system::watch(app.clone()));
     tokio::spawn(settings::follow(app.clone(), watch));
     let listener = tokio::net::TcpListener::bind(address)
@@ -1223,7 +1232,7 @@ mod tests {
         ] {
             let text = text.to_owned();
             let confirmed = true;
-            db.described(id, Some(&events::Description { text, confirmed }))
+            db.described(id, Some(&events::Description { text, confirmed }), None)
                 .unwrap();
         }
         let ids = async |words: &str| {
@@ -1545,6 +1554,10 @@ mod tests {
             ("PATCH", "/api/settings/cameras/cam"),
             ("DELETE", "/api/settings/cameras/cam"),
             ("PUT", "/api/settings/order"),
+            ("GET", "/api/settings"),
+            ("PATCH", "/api/settings"),
+            ("PUT", "/api/settings/users/eva"),
+            ("DELETE", "/api/settings/users/eva"),
             ("PUT", "/api/settings/groups"),
             ("POST", "/api/settings/try"),
             ("POST", "/api/settings/frigate"),
@@ -1571,6 +1584,49 @@ mod tests {
             answer["main"]["error"].is_string() && answer["sub"].is_null(),
             "{answer}"
         );
+    }
+
+    #[tokio::test]
+    async fn everything_can_be_set_on_the_web() {
+        let f = Fixture::new("[detect]\nenabled=false\n");
+        let uri = "/api/settings";
+        let (status, before) = ask(&f, "GET", uri, json!(null)).await;
+        assert_eq!(status, 200);
+        assert_eq!(before["values"], json!({ "detect": { "enabled": false } }));
+        assert_eq!(before["defaults"]["storage"]["keep_days"], "auto");
+        assert_eq!(before["users"], json!([]));
+
+        let patch = json!({
+            "storage": { "keep_days": 14, "keep_events_days": 60, "min_free_gb": 100 },
+            "describe": { "server": "http://127.0.0.1:8081" },
+        });
+        let (status, after) = ask(&f, "PATCH", uri, patch).await;
+        assert_eq!(status, 200, "{after}");
+        assert_eq!(after["values"]["storage"]["keep_events_days"], 60);
+        // It counts at once.
+        let (_, storage) = ask(&f, "GET", "/api/storage", json!(null)).await;
+        assert_eq!(storage["min_free_bytes"], 100_000_000_000_u64);
+        assert_eq!(storage["cameras"][0]["keep_days"], 14.0);
+        let (_, cameras) = ask(&f, "GET", "/api/settings/cameras", json!(null)).await;
+        assert_eq!(cameras["defaults"]["keep_events_days"], 60.0);
+
+        let (status, wrong) = ask(&f, "PATCH", uri, json!({"storage": {"keep_days": -4}})).await;
+        assert!(status == 400 && wrong["error"].as_str().unwrap().contains("keep_days"));
+
+        // Whoever adds the first person has to log in from then on.
+        let user = |name: &str| format!("/api/settings/users/{name}");
+        let short = ask(&f, "PUT", &user("eva"), json!({ "password": "short" })).await;
+        assert_eq!(short.0, 400);
+        let made = ask(
+            &f,
+            "PUT",
+            &user("eva"),
+            json!({ "password": "long enough" }),
+        )
+        .await;
+        assert_eq!((made.0, &made.1["users"]), (200, &json!(["eva"])));
+        assert!(!made.1.to_string().contains("argon"));
+        assert_eq!(ask(&f, "GET", uri, json!(null)).await.0, 401);
     }
 
     #[tokio::test]

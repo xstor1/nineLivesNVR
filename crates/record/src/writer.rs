@@ -433,7 +433,8 @@ pub(crate) mod tests {
         fn new() -> Self {
             let dir = tempfile::tempdir().unwrap();
             let camera = Arc::new(CameraState::new("cam"));
-            let shared = Arc::new(Shared::new(dir.path(), vec![camera.clone()]).unwrap());
+            let shared = Arc::new(Shared::plain(dir.path()));
+            lock(&shared.cameras).push(camera.clone());
             Self {
                 writer: Writer::new(shared.clone(), camera),
                 dir,

@@ -6,6 +6,8 @@
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 
+use config::Object;
+
 use crate::{Event, Events, READ, Result, event};
 
 /// Pictures waiting for the model. With about 15 kB each this is 300 MB.
@@ -56,8 +58,13 @@ impl Events {
     }
 
     /// Stores what the model said and forgets the pictures. `None` gives the
-    /// event up.
-    pub fn described(&mut self, event: i64, description: Option<&Description>) -> Result<()> {
+    /// event up. `object` is what it really was, if the detection was wrong.
+    pub fn described(
+        &mut self,
+        event: i64,
+        description: Option<&Description>,
+        object: Option<Object>,
+    ) -> Result<()> {
         let tx = self.conn.transaction()?;
         tx.execute("DELETE FROM sight WHERE event = ?", [event])?;
         if let Some(d) = description {
@@ -67,6 +74,10 @@ impl Events {
                  SELECT ?1, ?2, ?3 WHERE EXISTS (SELECT 1 FROM event WHERE id = ?1)",
                 params![event, d.text, d.confirmed],
             )?;
+        }
+        if let Some(object) = object {
+            let sql = "UPDATE event SET object = ? WHERE id = ?";
+            tx.execute(sql, params![object.name(), event])?;
         }
         tx.commit()
     }
@@ -87,8 +98,6 @@ impl Events {
 
 #[cfg(test)]
 mod tests {
-    use config::Object;
-
     use super::*;
     use crate::{Area, Change, Filter};
 
@@ -137,11 +146,11 @@ mod tests {
             text: "A shadow of a tree.".into(),
             confirmed: false,
         };
-        events.described(2, Some(&shadow)).unwrap();
+        events.described(2, Some(&shadow), None).unwrap();
         assert_eq!(events.get(2).unwrap().unwrap().description, Some(shadow));
         // An event that is given up does not come again.
         assert_eq!(events.undescribed().unwrap().unwrap().0.id, 1);
-        events.described(1, None).unwrap();
+        events.described(1, None, None).unwrap();
         assert_eq!(events.get(1).unwrap().unwrap().description, None);
         assert_eq!(events.undescribed().unwrap(), None);
 
@@ -164,7 +173,7 @@ mod tests {
             text: "Late.".into(),
             confirmed: true,
         };
-        events.described(1, Some(&late)).unwrap();
+        events.described(1, Some(&late), Some(Object::Cat)).unwrap();
         assert_eq!(events.get(1).unwrap(), None);
     }
 }

@@ -241,7 +241,7 @@ async fn search(app: &Shared, filter: Filter, text: &str) -> Result<Json<Value>,
         return Err(BAD);
     }
     let turn = turn(app).await?;
-    let vector = ask(&app.config.storage.questions_socket(), text).await?;
+    let vector = ask(&app.config().storage.questions_socket(), text).await?;
     let run = move |db: &Events| {
         let _turn = &turn;
         db.find(&filter, &vector)

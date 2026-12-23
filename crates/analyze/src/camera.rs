@@ -275,6 +275,7 @@ impl Eye {
                         let (_, taken, received) = frames[at];
                         let verdict = self.watch(&picture.image, &mut watch)?;
                         let now = Instant::now();
+                        self.state.watched(taken.wall_ms, verdict != Verdict::Quiet);
                         if verdict != Verdict::Quiet {
                             last_motion = Some(now);
                             self.state.update(|s| s.motion_ms = receive::now_ms());

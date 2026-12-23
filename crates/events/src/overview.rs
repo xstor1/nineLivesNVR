@@ -155,8 +155,8 @@ mod tests {
             text: "A bag.".into(),
             confirmed: false,
         };
-        events.described(2, Some(&no)).unwrap();
-        events.described(5, Some(&no)).unwrap();
+        events.described(2, Some(&no), None).unwrap();
+        events.described(5, Some(&no), None).unwrap();
         let marks = events.marks(&filter, 3000).unwrap();
         let first = Mark {
             from_ms: 10_000,

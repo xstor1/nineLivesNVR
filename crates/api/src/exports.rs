@@ -350,7 +350,7 @@ async fn make(
     if job.cancelled.load(Ordering::Relaxed) {
         return Ok(());
     }
-    let root = app.config.storage.recordings.clone();
+    let root = app.config().storage.recordings.clone();
     let (from, to) = (job.kept.start_ms, job.kept.end_ms);
     let cut = move || {
         let parts: Vec<_> = parts.into_iter().map(|s| (s.path(&root), s)).collect();

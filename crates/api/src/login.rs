@@ -1,7 +1,7 @@
 //! Users, sessions and the rules for who may talk to the server.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow};
@@ -37,7 +37,7 @@ struct Session {
 }
 
 pub struct Logins {
-    users: Vec<User>,
+    users: Mutex<Vec<User>>,
     /// Checked for unknown users, so that the time does not reveal them.
     decoy: String,
     secure: bool,
@@ -48,19 +48,40 @@ impl Logins {
     pub fn new(users: Vec<User>, https: bool) -> Result<Self> {
         Ok(Self {
             decoy: hash_password("nobody")?,
-            users,
+            users: Mutex::new(users),
             secure: https,
             sessions: Mutex::default(),
         })
     }
 
+    fn users(&self) -> MutexGuard<'_, Vec<User>> {
+        self.users.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Replaces the people who may log in. Who was removed or got another
+    /// password is logged out everywhere, except where the change was made.
+    pub fn set_users(&self, users: Vec<User>, here: Option<&HeaderMap>) {
+        let old = std::mem::replace(&mut *self.users(), users.clone());
+        let here = here.and_then(token);
+        let hash = |users: &[User], name: &str| {
+            let user = users.iter().find(|u| u.name == name);
+            user.map(|u| u.password_hash.clone())
+        };
+        let mut sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
+        sessions.retain(|token, s| {
+            let now = hash(&users, &s.user);
+            now.is_some() && (Some(token.as_str()) == here || now == hash(&old, &s.user))
+        });
+    }
+
     pub fn required(&self) -> bool {
-        !self.users.is_empty()
+        !self.users().is_empty()
     }
 
     /// Takes a noticeable part of a second on purpose.
     pub fn check(&self, name: &str, password: &str) -> bool {
-        match self.users.iter().find(|u| u.name == name) {
+        let known = self.users().iter().find(|u| u.name == name).cloned();
+        match known {
             Some(u) => matches(password, u.password_hash.reveal()),
             None => {
                 matches(password, &self.decoy);
@@ -192,6 +213,29 @@ mod tests {
         assert!(!l.check("eva", "nobody"));
         assert!(!l.check("adam", "nobody"));
         assert!(!l.check("", ""));
+    }
+
+    #[test]
+    fn a_new_password_ends_sessions_elsewhere() {
+        let l = logins();
+        let session = |name| {
+            let cookie = l.open(name).unwrap();
+            headers(&[("cookie", cookie.split(';').next().unwrap())])
+        };
+        let (here, elsewhere) = (session("eva"), session("eva"));
+        let eva = |password| User {
+            name: "eva".into(),
+            password_hash: Secret::new(hash_password(password).unwrap()),
+        };
+        let users = vec![eva("jiné heslo")];
+        l.set_users(users.clone(), Some(&here));
+        assert!(l.user(&here).is_some() && l.user(&elsewhere).is_none());
+        assert!(l.check("eva", "jiné heslo") && !l.check("eva", "správné heslo"));
+        // Nothing changes when the same comes again from the file.
+        l.set_users(users, None);
+        assert!(l.user(&here).is_some());
+        l.set_users(Vec::new(), Some(&here));
+        assert!(l.user(&here).is_none() && !l.required());
     }
 
     #[test]

@@ -388,7 +388,7 @@ pub async fn metrics(State(app): State<Shared>, headers: HeaderMap) -> Response 
     if now - recorder.heartbeat_ms < HEARTBEAT_MS {
         processes.push(("record", recorder.process));
     }
-    if app.config.detect.enabled {
+    if app.config().detect.enabled {
         let (analyzer, cameras) = app.events.query(Events::status).await.unwrap_or_default();
         analysis(&mut page, now, &analyzer, &cameras);
         if now - analyzer.heartbeat_ms < HEARTBEAT_MS {

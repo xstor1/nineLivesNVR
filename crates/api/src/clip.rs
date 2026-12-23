@@ -51,7 +51,7 @@ pub async fn clip(
     let Period { from, to } = period;
     let run = move |index: &Index| index.playable(&camera, from, to);
     let segments = playlist::decodable(app.index.query(run).await?);
-    let root = app.config.storage.recordings.clone();
+    let root = app.config().storage.recordings.clone();
     let segments: Vec<(PathBuf, Segment)> =
         segments.into_iter().map(|s| (s.path(&root), s)).collect();
 

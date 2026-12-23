@@ -814,7 +814,10 @@ mod tests {
                 match change {
                     Change::Event(e) => drop(self.events.insert(e.id, e)),
                     Change::Point(id, p) => self.points.push((id, p)),
-                    Change::Thumbnail(..) | Change::Picture(..) | Change::Sight(..) => {}
+                    Change::Thumbnail(..)
+                    | Change::Picture(..)
+                    | Change::Sight(..)
+                    | Change::Span(..) => {}
                 }
             }
             self.thumbnails

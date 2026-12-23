@@ -24,7 +24,7 @@ struct Active {
 
 pub struct Cameras {
     shared: Arc<Shared>,
-    wanted: Vec<Camera>,
+    wanted: Arc<[Camera]>,
     active: HashMap<String, Active>,
     /// Writers of stopped cameras that still finish their files.
     ending: Vec<(String, JoinHandle<()>)>,
@@ -32,7 +32,7 @@ pub struct Cameras {
 }
 
 impl Cameras {
-    pub fn new(shared: Arc<Shared>, wanted: Vec<Camera>) -> Self {
+    pub fn new(shared: Arc<Shared>, wanted: Arc<[Camera]>) -> Self {
         Self {
             shared,
             wanted,
@@ -42,7 +42,7 @@ impl Cameras {
         }
     }
 
-    pub fn want(&mut self, cameras: Vec<Camera>) {
+    pub fn want(&mut self, cameras: Arc<[Camera]>) {
         self.wanted = cameras;
     }
 
@@ -93,11 +93,6 @@ impl Cameras {
 
         let known = self.wanted.iter().filter_map(|c| self.active.get(&c.name));
         *lock(&self.shared.cameras) = known.map(|a| a.state.clone()).collect();
-        let days = self
-            .wanted
-            .iter()
-            .filter_map(|c| Some((c.name.clone(), c.keep_days?)));
-        *lock(&self.shared.keep_days) = days.collect();
         Ok(())
     }
 
@@ -156,7 +151,7 @@ mod tests {
 
     use super::*;
 
-    fn cameras(text: &str) -> Vec<Camera> {
+    fn cameras(text: &str) -> Arc<[Camera]> {
         let text = format!("[storage]\nrecordings='/r'\ndata='/d'\n{text}");
         config::Config::parse(&text, |_| None).unwrap().cameras
     }
@@ -174,7 +169,7 @@ mod tests {
     #[tokio::test]
     async fn only_changed_cameras_are_touched() {
         let dir = tempfile::tempdir().unwrap();
-        let shared = Arc::new(Shared::new(dir.path(), Vec::new()).unwrap());
+        let shared = Arc::new(Shared::plain(dir.path()));
         // Nobody listens there, so both keep trying.
         let a = "[[camera]]\nname='a'\nmain='rtsp://127.0.0.1:9/1'\n";
         let b = "[[camera]]\nname='b'\nmain='rtsp://127.0.0.1:9/1'\n";
@@ -194,7 +189,6 @@ mod tests {
         all.want(cameras(&format!("{a}title='A'\nkeep_days=3\n{b}")));
         all.adjust().unwrap();
         assert!(all.ending.is_empty() && untouched(&all));
-        assert_eq!(lock(&shared.keep_days).get("a"), Some(&3.0));
 
         // Another address of one camera leaves the other alone.
         let old = all.active["b"].state.clone();
@@ -213,7 +207,7 @@ mod tests {
         let fails = tokio::time::timeout(Duration::from_millis(100), all.fails()).await;
         assert!(fails.is_err());
 
-        all.want(Vec::new());
+        all.want(Arc::default());
         settle(&mut all, 0).await;
         assert!(names().is_empty());
         for writer in all.stop().await {

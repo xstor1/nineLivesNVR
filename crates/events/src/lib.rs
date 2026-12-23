@@ -8,6 +8,7 @@ mod describe;
 mod overview;
 mod search;
 mod status;
+mod watched;
 
 use std::path::Path;
 
@@ -23,6 +24,7 @@ pub use search::{MOST_PICTURES, Picture};
 pub use status::{
     AnalyzerStatus, DescribeStatus, DetectState, DetectStatus, Histogram, SearchStatus,
 };
+pub use watched::{Known, Span};
 
 const MIGRATIONS: &[&str] = &[
     "
@@ -88,6 +90,15 @@ const MIGRATIONS: &[&str] = &[
         confirmed INTEGER NOT NULL
     );
 ",
+    "
+    CREATE TABLE span (
+        camera   TEXT    NOT NULL,
+        motion   INTEGER NOT NULL,
+        start_ms INTEGER NOT NULL,
+        end_ms   INTEGER NOT NULL,
+        PRIMARY KEY (camera, motion, start_ms)
+    ) WITHOUT ROWID;
+",
 ];
 
 /// Left, top, width and height relative to the picture, from 0 to 1.
@@ -138,6 +149,8 @@ pub enum Change {
     Picture(i64, bool, Vec<u8>),
     /// The same for the language model.
     Sight(i64, bool, Vec<u8>),
+    /// New, or longer than it was.
+    Span(Span),
 }
 
 #[derive(Debug, Clone, Default)]
@@ -361,6 +374,10 @@ impl Events {
                     let sql = "INSERT INTO picture (event, scene, jpeg) VALUES (?,?,?)";
                     tx.prepare_cached(sql)?
                         .execute(params![event, scene, jpeg])?;
+                }
+                Change::Span(s) => {
+                    tx.prepare_cached("INSERT OR REPLACE INTO span VALUES (?,?,?,?)")?
+                        .execute(params![s.camera, s.motion, s.start_ms, s.end_ms])?;
                 }
                 Change::Sight(event, scene, jpeg) => {
                     let sql = "INSERT INTO sight (event, scene, jpeg) VALUES (?,?,?)";

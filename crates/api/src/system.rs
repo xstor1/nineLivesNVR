@@ -177,7 +177,8 @@ fn places(directories: Vec<(&'static str, PathBuf)>) -> Vec<Place> {
 
 /// Measures for ever.
 pub async fn watch(app: Shared) {
-    let storage = &app.config.storage;
+    let config = app.config();
+    let storage = &config.storage;
     let mut directories = vec![
         ("recordings", storage.recordings.clone()),
         ("data", storage.data.clone()),
@@ -351,7 +352,7 @@ async fn statuses(app: &Shared) -> Statuses {
         Ok((index.recorder_status()?.unwrap_or_default(), cameras))
     });
     let (recorder, cameras) = recorded.await.unwrap_or_default();
-    let (analyzer, detects) = if app.config.detect.enabled {
+    let (analyzer, detects) = if app.config().detect.enabled {
         app.events.query(Events::status).await.unwrap_or_default()
     } else {
         Default::default()
@@ -431,7 +432,7 @@ pub async fn system(
         "now": pack(&NAMES, 0, &|c| known.last(c)),
         "series": pack(&NAMES, 0, &|c| json!(series(c))),
         "disks": disks,
-        "processes": processes(&known, app.config.detect.enabled),
+        "processes": processes(&known, app.config().detect.enabled),
         "cameras": cameras(&known, &app, &lost),
     })))
 }

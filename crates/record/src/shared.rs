@@ -12,12 +12,24 @@ use std::time::Duration;
 use index::{CameraStatus, Segment, State};
 use receive::now_ms;
 
+use crate::rules::Rules;
+
 /// What has to be done in the index.
 #[derive(Default)]
 pub struct Changes {
     pub saved: Vec<Segment>,
     /// These have got another start time and are no longer known by this one.
     pub gone: Vec<Segment>,
+}
+
+#[cfg(test)]
+impl Shared {
+    /// With the settings that count when nothing is set.
+    pub fn plain(root: &Path) -> Self {
+        let text = "[storage]\nrecordings='/r'\ndata='/d'";
+        let config = config::Config::parse(text, |_| None).unwrap();
+        Self::new(root, Rules::new(&config)).unwrap()
+    }
 }
 
 /// A panic elsewhere must not spread: all guarded data stays usable.
@@ -94,8 +106,8 @@ pub struct Shared {
     pub open_files: Mutex<HashMap<String, Arc<File>>>,
     /// Those that are being recorded; they can change at any time.
     pub cameras: Mutex<Vec<Arc<CameraState>>>,
-    /// For cameras that differ from the rest.
-    pub keep_days: Mutex<HashMap<String, f64>>,
+    /// What to keep and for how long. Can change at any time.
+    pub rules: Mutex<Arc<Rules>>,
     /// Problem with the disk or the index that concerns all cameras.
     pub disk_error: Mutex<Option<String>>,
     pub index_error: Mutex<Option<String>>,
@@ -106,15 +118,15 @@ pub struct Shared {
 }
 
 impl Shared {
-    pub fn new(root: &Path, cameras: Vec<Arc<CameraState>>) -> io::Result<Self> {
+    pub fn new(root: &Path, rules: Rules) -> io::Result<Self> {
         Ok(Self {
             root: root.to_owned(),
             device: std::fs::metadata(root)?.dev(),
             changes: Mutex::default(),
             owned: Mutex::default(),
             open_files: Mutex::default(),
-            cameras: Mutex::new(cameras),
-            keep_days: Mutex::default(),
+            cameras: Mutex::default(),
+            rules: Mutex::new(Arc::new(rules)),
             disk_error: Mutex::default(),
             index_error: Mutex::default(),
             need_space: Signal::default(),

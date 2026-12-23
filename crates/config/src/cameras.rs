@@ -14,6 +14,7 @@ use serde_json::{Map, Value as Json};
 use toml::{Table, Value};
 use url::Url;
 
+use crate::general::Files;
 use crate::{Camera, Config, Problems, Storage};
 
 const HEADER: &str = "\
@@ -24,7 +25,7 @@ const HEADER: &str = "\
 const HIDDEN: &str = "[hidden]";
 /// What the web may set. `password_env` is missing on purpose: who logs in must
 /// not be able to send variables of the server somewhere.
-const FIELDS: [&str; 11] = [
+const FIELDS: [&str; 13] = [
     "name",
     "title",
     "group",
@@ -35,6 +36,8 @@ const FIELDS: [&str; 11] = [
     "password",
     "transport",
     "keep_days",
+    "keep_motion_days",
+    "keep_events_days",
     "detect",
 ];
 /// Parts of an address that are safe to show, whatever their value.
@@ -51,7 +54,7 @@ const PLAIN: [&str; 10] = [
     "fps",
 ];
 
-fn wrong(problem: impl Into<String>) -> Problems {
+pub(crate) fn wrong(problem: impl Into<String>) -> Problems {
     Problems(vec![problem.into()])
 }
 
@@ -82,35 +85,36 @@ fn stamp(file: &Path) -> Stamp {
     Some((meta.ino(), meta.mtime(), meta.mtime_nsec(), meta.len()))
 }
 
-/// Notices when cameras are changed while a process runs.
+/// Notices when cameras or settings are changed while a process runs.
 pub struct Watch {
     config: PathBuf,
-    file: PathBuf,
-    seen: Stamp,
+    files: [PathBuf; 2],
+    seen: [Stamp; 2],
 }
 
 impl Watch {
     /// Loads the configuration, too, so that no change can slip in between.
     pub fn start(path: &Path) -> Result<(Config, Self), Problems> {
-        let file = Settings::open(path)?.file;
-        let seen = stamp(&file);
+        let found = Files::read(path)?;
+        let files = [found.cameras_path, found.settings_path];
+        let seen = files.each_ref().map(|f| stamp(f));
         let config = Config::load(path)?;
         let watch = Self {
             config: path.to_owned(),
-            file,
+            files,
             seen,
         };
         Ok((config, watch))
     }
 
-    /// All cameras, if something changed since the last call.
-    pub fn changed(&mut self) -> Option<Result<Vec<Camera>, Problems>> {
-        let now = stamp(&self.file);
+    /// The new configuration, if something changed since the last call.
+    pub fn changed(&mut self) -> Option<Result<Config, Problems>> {
+        let now = self.files.each_ref().map(|f| stamp(f));
         if now == self.seen {
             return None;
         }
         self.seen = now;
-        Some(Config::load(&self.config).map(|c| c.cameras))
+        Some(Config::load(&self.config))
     }
 }
 
@@ -127,34 +131,25 @@ pub struct View {
     pub username: Option<String>,
     pub has_password: bool,
     pub transport: String,
-    pub keep_days: Option<f64>,
+    /// Missing where `[storage]` decides.
+    pub keep_days: Option<Json>,
+    pub keep_motion_days: Option<Json>,
+    pub keep_events_days: Option<Json>,
     /// What this camera sets itself; the rest comes from `[detect]`.
     pub detect: Json,
 }
 
 /// All cameras in the form of the configuration, to be changed and saved.
 pub struct Settings {
-    /// Content of `nvr.toml`.
-    main: String,
-    file: PathBuf,
-    /// Whether `cameras.toml` exists.
-    own: bool,
+    files: Files,
     cameras: Vec<Table>,
 }
 
 impl Settings {
     pub fn open(path: &Path) -> Result<Self, Problems> {
-        let read = |path: &Path| {
-            fs::read_to_string(path)
-                .map_err(|e| wrong(format!("cannot read {}: {e}", path.display())))
-        };
-        let main = read(path)?;
-        // Checked by itself first, because the errors of a table say less.
-        let raw: crate::RawConfig = crate::read_toml(&main, "")?;
-        let file = raw.storage.cameras_file();
-        let own = file.exists();
-        let text = if own { read(&file)? } else { main.clone() };
-        let mut table: Table = crate::read_toml(&text, "")?;
+        let files = Files::read(path)?;
+        let text = files.cameras.as_ref().unwrap_or(&files.main);
+        let mut table: Table = crate::read_toml(text, "")?;
         let cameras = match table.remove("camera") {
             Some(Value::Array(list)) => list
                 .into_iter()
@@ -165,17 +160,12 @@ impl Settings {
                 .collect(),
             _ => Vec::new(),
         };
-        Ok(Self {
-            main,
-            file,
-            own,
-            cameras,
-        })
+        Ok(Self { files, cameras })
     }
 
     /// Whether cameras are already managed on the web.
     pub fn managed(&self) -> bool {
-        self.own
+        self.files.cameras.is_some()
     }
 
     fn text(cameras: &[Table]) -> Result<String, Problems> {
@@ -186,16 +176,18 @@ impl Settings {
     }
 
     fn check(&self, cameras: &[Table]) -> Result<Config, Problems> {
-        let env = |name: &str| std::env::var(name).ok();
-        Config::parse_with(&self.main, Some(&Self::text(cameras)?), env)
+        let mut files = self.files.clone();
+        files.cameras = Some(Self::text(cameras)?);
+        files.parse()
     }
 
     /// Checks everything and replaces the file. Other processes notice.
     pub fn save(&mut self) -> Result<Config, Problems> {
         let config = self.check(&self.cameras)?;
-        write_private(&self.file, &Self::text(&self.cameras)?)
+        let text = Self::text(&self.cameras)?;
+        write_private(&self.files.cameras_path, &text)
             .map_err(|e| wrong(format!("the cameras cannot be saved: {e}")))?;
-        self.own = true;
+        self.files.cameras = Some(text);
         Ok(config)
     }
 
@@ -203,6 +195,7 @@ impl Settings {
         let view = |c: &Table| {
             let text = |field: &str| c.get(field).and_then(Value::as_str).map(str::to_owned);
             let address = |field: &str| text(field).map(|a| shown(&a));
+            let keep = |field: &str| serde_json::to_value(c.get(field)?).ok();
             let mut c = c.clone();
             gather_login(&mut c);
             View {
@@ -215,7 +208,9 @@ impl Settings {
                 username: c.get("username").and_then(Value::as_str).map(str::to_owned),
                 has_password: c.contains_key("password") || c.contains_key("password_env"),
                 transport: text("transport").unwrap_or_else(|| "tcp".into()),
-                keep_days: c.get("keep_days").and_then(number),
+                keep_days: keep("keep_days"),
+                keep_motion_days: keep("keep_motion_days"),
+                keep_events_days: keep("keep_events_days"),
                 detect: c
                     .get("detect")
                     .and_then(|d| serde_json::to_value(d).ok())
@@ -257,8 +252,8 @@ impl Settings {
         let config = self.check(&[camera])?;
         config
             .cameras
-            .into_iter()
-            .next()
+            .first()
+            .cloned()
             .ok_or_else(|| wrong("there is no camera"))
     }
 
@@ -416,14 +411,8 @@ fn groups(camera: &Table) -> Vec<String> {
     names.map(str::to_owned).collect()
 }
 
-fn number(value: &Value) -> Option<f64> {
-    value
-        .as_float()
-        .or_else(|| value.as_integer().map(|i| i as f64))
-}
-
 /// Changes a table as RFC 7396 changes JSON.
-fn merge(table: &mut Table, patch: Map<String, Json>) -> Result<(), Problems> {
+pub(crate) fn merge(table: &mut Table, patch: Map<String, Json>) -> Result<(), Problems> {
     for (key, value) in patch {
         match value {
             Json::Null => {
@@ -608,7 +597,7 @@ mod tests {
             .unwrap();
         settings.save().unwrap();
 
-        let cameras = watch.changed().unwrap().unwrap();
+        let cameras = watch.changed().unwrap().unwrap().cameras;
         assert!(watch.changed().is_none());
         let names: Vec<_> = cameras.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names, ["gate", "yard", "shed"]);
@@ -628,7 +617,7 @@ mod tests {
 
         // Without the file the old cameras count again.
         fs::remove_file(file).unwrap();
-        assert_eq!(watch.changed().unwrap().unwrap().len(), 2);
+        assert_eq!(watch.changed().unwrap().unwrap().cameras.len(), 2);
     }
 
     #[test]

@@ -91,30 +91,51 @@ fn ends<T>(thread: &JoinHandle<T>, until: Instant) -> bool {
     true
 }
 
+/// What the analysis cannot change while it runs.
+#[derive(Clone, PartialEq)]
+struct Needs {
+    cameras: Vec<(Camera, CameraDetect)>,
+    search: bool,
+    describe: Option<config::Describe>,
+}
+
+impl Needs {
+    fn new(config: &Config) -> Self {
+        Self {
+            cameras: watched(&config.cameras),
+            search: config.search.enabled,
+            describe: config.describe.clone(),
+        }
+    }
+}
+
 /// What the analysis has to know about cameras.
 fn watched(cameras: &[Camera]) -> Vec<(Camera, CameraDetect)> {
     let detected = cameras.iter().filter_map(|c| Some((c, c.detect.clone()?)));
     let plain = |c: &Camera| Camera {
         title: String::new(),
         groups: Vec::new(),
-        keep_days: None,
+        keep: config::KeepRules::default(),
         ..c.clone()
     };
     detected.map(|(c, d)| (plain(c), d)).collect()
 }
 
 /// Waits until somebody changed what concerns the analysis.
-async fn changes(mut watch: Watch, mut cameras: Vec<(Camera, CameraDetect)>) {
-    let running = cameras.clone();
+async fn changes(mut watch: Watch, running: Needs, state: Arc<State>) {
+    let mut needs = running.clone();
     let mut since = Instant::now();
     loop {
         tokio::time::sleep(Duration::from_millis(500)).await;
         match watch.changed() {
-            Some(Ok(new)) => (cameras, since) = (watched(&new), Instant::now()),
-            Some(Err(e)) => error!("the cameras stay as they were, {e}"),
+            Some(Ok(new)) => {
+                *lock(&state.keep_days) = new.event_days();
+                (needs, since) = (Needs::new(&new), Instant::now());
+            }
+            Some(Err(e)) => error!("the settings stay as they were, {e}"),
             None => {}
         }
-        if cameras != running && since.elapsed() >= SETTLED {
+        if needs != running && since.elapsed() >= SETTLED {
             return;
         }
     }
@@ -126,15 +147,16 @@ pub async fn run(config: Config, watch: Watch, every_picture: bool) -> Result<()
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
     let cameras = watched(&config.cameras);
-    let changes = changes(watch, cameras.clone());
-    tokio::pin!(changes);
     let states = cameras
         .iter()
         .map(|(c, _)| Arc::new(CameraState::new(&c.name)));
     let state = Arc::new(State {
         cameras: states.collect(),
+        keep_days: config.event_days().into(),
         ..State::default()
     });
+    let changes = changes(watch, Needs::new(&config), state.clone());
+    tokio::pin!(changes);
     lock(&state.analyzer).started_ms = receive::now_ms();
 
     // Two of them would give the same numbers to different events.
@@ -154,7 +176,6 @@ pub async fn run(config: Config, watch: Watch, every_picture: bool) -> Result<()
         path,
         events,
         state: state.clone(),
-        keep_days: config.detect.keep_days,
         most_pictures: if learn::wanted(&config.search) {
             events::MOST_PICTURES
         } else {
@@ -188,7 +209,7 @@ pub async fn run(config: Config, watch: Watch, every_picture: bool) -> Result<()
         tokio::select! {
             _ = terminate.recv() => {}
             _ = interrupt.recv() => {}
-            () = &mut changes => info!("cameras changed, starting again"),
+            () = &mut changes => info!("the settings changed, starting again"),
         }
         Ok(())
     } else {
@@ -263,7 +284,7 @@ pub async fn run(config: Config, watch: Watch, every_picture: bool) -> Result<()
                         _ = terminate.recv() => break Ok(()),
                         _ = interrupt.recv() => break Ok(()),
                         () = &mut changes => {
-                            info!("cameras changed, starting again");
+                            info!("the settings changed, starting again");
                             break Ok(());
                         }
                         ended = inputs.join_next() => {

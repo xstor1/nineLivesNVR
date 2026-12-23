@@ -30,13 +30,15 @@ pub async fn storage(State(app): State<Shared>) -> Result<Json<Value>, Failure> 
         }
     };
     drop(known);
-    let settings = &app.config.storage;
+    let config = app.config();
+    let settings = &config.storage;
     // Cameras that are no longer in the configuration take space, too.
-    let present = app.cameras();
+    let present = &config.cameras;
     let cameras: Vec<_> = used
         .iter()
         .map(|used| {
             let camera = present.iter().find(|c| c.name == used.camera);
+            let keep = settings.keeping(camera);
             json!({
                 "name": used.camera,
                 "title": camera.map(|c| &c.title),
@@ -44,7 +46,9 @@ pub async fn storage(State(app): State<Shared>) -> Result<Json<Value>, Failure> 
                 "day_bytes": used.recent_bytes,
                 "day_ms": used.recent_ms,
                 "oldest_ms": used.oldest_ms,
-                "keep_days": camera.and_then(|c| c.keep_days).or(settings.keep_days),
+                "keep_days": keep.all,
+                "keep_motion_days": keep.motion,
+                "keep_events_days": keep.events,
             })
         })
         .collect();

@@ -1,6 +1,6 @@
 //! Keeps index and disk consistent and frees space.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -8,11 +8,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use config::Storage;
+use events::{Events, Known};
 use index::{Index, Segment};
 use receive::now_ms;
 use tracing::{error, info, warn};
 
+use crate::rules::Rules;
 use crate::shared::{Shared, lock};
 use media::mp4;
 
@@ -194,36 +195,52 @@ pub fn free_bytes(root: &Path) -> io::Result<u64> {
     Ok(s.f_bavail * s.f_frsize)
 }
 
+/// So much is always left of what nothing protects, or a full disk would hold
+/// old events only.
+const LATEST_MS: i64 = 86_400_000;
+/// What was passed over may have lost its protection since then.
+const LOOK_AGAIN: Duration = Duration::from_secs(3600);
+const PAGE: u32 = 500;
+
 /// Deletes recordings that are too old or take too much space.
 pub struct Retention {
     shared: Arc<Shared>,
-    storage: Storage,
-    index_path: PathBuf,
+    rules: Arc<Rules>,
+    /// Up to where recordings were judged at some age, by camera and age.
+    judged: HashMap<(String, i64), i64>,
+    /// Up to where everything that is left is protected, and since when.
+    passed: (i64, Instant),
+    unknown: bool,
 }
 
 impl Retention {
-    pub fn new(shared: Arc<Shared>, storage: Storage) -> Self {
+    pub fn new(shared: Arc<Shared>) -> Self {
+        let rules = lock(&shared.rules).clone();
         Self {
-            index_path: storage.recorder_db(),
+            rules,
             shared,
-            storage,
+            judged: HashMap::new(),
+            passed: (i64::MIN, Instant::now()),
+            unknown: false,
         }
     }
 
-    pub fn run(self) {
+    pub fn run(mut self) {
         let mut full_check = Instant::now();
         let mut first = true;
         while !self.shared.stopping() {
-            let full = first || full_check.elapsed() >= Duration::from_secs(60);
-            let result = Index::open(&self.index_path)
+            let changed = self.renew_rules();
+            let full = first || changed || full_check.elapsed() >= Duration::from_secs(60);
+            let result = Index::open(&self.rules.storage.recorder_db())
                 .map_err(anyhow::Error::from)
                 .and_then(|mut index| {
                     if full {
                         full_check = Instant::now();
                         self.by_age(&mut index, now_ms())?;
-                        self.by_size(&mut index)?;
+                        self.by_size(&mut index, now_ms())?;
                     }
-                    self.by_free_space(&mut index, || Ok(free_bytes(&self.shared.root)?))
+                    let root = self.shared.root.clone();
+                    self.by_free_space(&mut index, now_ms(), || Ok(free_bytes(&root)?))
                 });
             first = false;
             let error = match result {
@@ -241,6 +258,86 @@ impl Retention {
             drop(shown);
             self.shared.need_space.wait(Duration::from_secs(5));
         }
+    }
+
+    /// Whether somebody changed the settings. Then everything is judged again.
+    fn renew_rules(&mut self) -> bool {
+        let rules = lock(&self.shared.rules).clone();
+        let changed = !Arc::ptr_eq(&rules, &self.rules);
+        if changed {
+            self.rules = rules;
+            self.judged.clear();
+            self.passed.0 = i64::MIN;
+        }
+        changed
+    }
+
+    /// Leaves only what nothing protects. If the events cannot be read, nobody
+    /// knows what is in the recordings, and all of them are protected.
+    fn unprotected(&mut self, segments: Vec<Segment>, now: i64) -> Vec<Segment> {
+        let known = match self.known(&segments) {
+            Ok(known) => {
+                self.unknown = false;
+                known
+            }
+            Err(e) => {
+                if !self.unknown {
+                    warn!("cannot read events, recordings are kept without them: {e}");
+                }
+                self.unknown = true;
+                HashMap::new()
+            }
+        };
+        let nothing = Known::default();
+        let mut left = segments;
+        left.retain(|s| {
+            let known = known.get(&s.camera).unwrap_or(&nothing);
+            !self.rules.of(&s.camera).protects(s, known, now)
+        });
+        left
+    }
+
+    /// What happened while these were recorded, by camera.
+    fn known(&self, segments: &[Segment]) -> events::Result<HashMap<String, Known>> {
+        let path = self.rules.storage.events_db();
+        if !path.exists() {
+            return Ok(HashMap::new());
+        }
+        let mut times: HashMap<&str, (i64, i64)> = HashMap::new();
+        for s in segments {
+            let (from, to) = self.rules.of(&s.camera).around(s);
+            let all = times.entry(&s.camera).or_insert((from, to));
+            *all = (all.0.min(from), all.1.max(to));
+        }
+        let events = Events::open_read_only(&path)?;
+        times
+            .into_iter()
+            .map(|(camera, (from, to))| Ok((camera.to_owned(), events.known(camera, from, to)?)))
+            .collect()
+    }
+
+    /// What should go first when there is no space: the oldest that nothing
+    /// protects, or simply the oldest if only the last day is left of that.
+    fn least(&mut self, index: &Index, now: i64) -> Result<Vec<Segment>> {
+        if self.rules.differ() {
+            if self.passed.1.elapsed() >= LOOK_AGAIN {
+                self.passed = (i64::MIN, Instant::now());
+            }
+            while !self.shared.stopping() {
+                let page = index.oldest_since(None, self.passed.0, now - LATEST_MS, PAGE)?;
+                let Some(last) = page.last().map(|s| s.start_ms) else {
+                    break;
+                };
+                let mut found = self.unprotected(page, now);
+                if let Some(first) = found.first() {
+                    self.passed.0 = first.start_ms;
+                    found.truncate(20);
+                    return Ok(found);
+                }
+                self.passed.0 = last + 1;
+            }
+        }
+        Ok(index.oldest(None, None, 20)?)
     }
 
     fn delete(&self, index: &mut Index, segments: &[Segment]) -> Result<()> {
@@ -264,31 +361,47 @@ impl Retention {
         Ok(())
     }
 
-    pub fn by_age(&self, index: &mut Index, now: i64) -> Result<()> {
+    pub fn by_age(&mut self, index: &mut Index, now: i64) -> Result<()> {
         for name in recorded_cameras(&self.shared.root)? {
-            let own = lock(&self.shared.keep_days).get(&name).copied();
-            let days = own.or(self.storage.keep_days);
-            let Some(days) = days else { continue };
-            let before = now - (days * 86_400_000.0) as i64;
-            loop {
-                let mut old = index.oldest(Some(&name), Some(before), 500)?;
-                old.retain(|s| s.end_ms() <= before);
-                if old.is_empty() || self.shared.stopping() {
-                    break;
+            let limits = self.rules.of(&name).limits();
+            for (place, limit) in limits.iter().enumerate() {
+                let last = place + 1 == limits.len();
+                let before = now - limit;
+                let key = (name.clone(), *limit);
+                loop {
+                    // At the last one all go, whatever was judged before.
+                    let from = match self.judged.get(&key) {
+                        Some(judged) if !last => *judged,
+                        _ => i64::MIN,
+                    };
+                    let mut old = index.oldest_since(Some(&name), from, before, PAGE)?;
+                    old.retain(|s| s.end_ms() <= before);
+                    let Some(newest) = old.last().map(|s| s.start_ms) else {
+                        break;
+                    };
+                    if self.shared.stopping() {
+                        return Ok(());
+                    }
+                    if !last {
+                        old = self.unprotected(old, now);
+                    }
+                    self.delete(index, &old)?;
+                    if !last {
+                        self.judged.insert(key.clone(), newest + 1);
+                    }
                 }
-                self.delete(index, &old)?;
             }
         }
         Ok(())
     }
 
-    pub fn by_size(&self, index: &mut Index) -> Result<()> {
-        let Some(max) = self.storage.max_gb else {
+    pub fn by_size(&mut self, index: &mut Index, now: i64) -> Result<()> {
+        let Some(max) = self.rules.storage.max_gb else {
             return Ok(());
         };
         let mut excess = index.total_bytes()? - (max * GB) as i64;
         while excess > 0 && !self.shared.stopping() {
-            let mut old = index.oldest(None, None, 100)?;
+            let mut old = self.least(index, now)?;
             let mut freed = 0;
             old.retain(|s| {
                 let needed = freed < excess;
@@ -306,17 +419,18 @@ impl Retention {
 
     /// Returns a description of the problem if there is nothing left to delete.
     pub fn by_free_space(
-        &self,
+        &mut self,
         index: &mut Index,
+        now: i64,
         free: impl Fn() -> Result<u64>,
     ) -> Result<Option<String>> {
-        let wanted = (self.storage.min_free_gb * GB) as u64;
+        let wanted = (self.rules.storage.min_free_gb * GB) as u64;
         let mut deleted = 0;
         while free()? < wanted {
             if self.shared.stopping() {
                 return Ok(None);
             }
-            let old = index.oldest(None, None, 20)?;
+            let old = self.least(index, now)?;
             if old.is_empty() {
                 return Ok(Some(format!(
                     "only {:.1} GB free on the recording disk and there are no recordings left to delete",
@@ -327,7 +441,7 @@ impl Retention {
             deleted += old.len();
         }
         if deleted > 0 {
-            info!("deleted {deleted} oldest segments to free space");
+            info!("deleted {deleted} segments to free space");
         }
         Ok(None)
     }
@@ -355,7 +469,7 @@ mod tests {
             let root = dir.path().join("rec");
             fs::create_dir(&root).unwrap();
             Self {
-                shared: Arc::new(Shared::new(&root, Vec::new()).unwrap()),
+                shared: Arc::new(Shared::plain(&root)),
                 index: Index::open(&dir.path().join("recorder.db")).unwrap(),
                 dir,
             }
@@ -374,16 +488,42 @@ mod tests {
             path
         }
         fn retention(&self, storage: &str) -> Retention {
+            let data = self.dir.path().display();
             let text = format!(
-                "[storage]\nrecordings='/r'\ndata='/d'\n{storage}\n\
-                 [[camera]]\nname='a'\nmain='rtsp://h/'\n\
+                "[storage]\nrecordings='/r'\ndata='{data}'\n{storage}\n\
+                 [[camera]]\nname='a'\nmain='rtsp://h/'\nsub='rtsp://h/2'\n\
                  [[camera]]\nname='b'\nmain='rtsp://h/'\nkeep_days=10"
             );
             let config = Config::parse(&text, |_| None).unwrap();
-            let days = config.cameras.iter();
-            let days = days.filter_map(|c| Some((c.name.clone(), c.keep_days?)));
-            *lock(&self.shared.keep_days) = days.collect();
-            Retention::new(self.shared.clone(), config.storage)
+            *lock(&self.shared.rules) = Arc::new(Rules::new(&config));
+            Retention::new(self.shared.clone())
+        }
+        /// The analysis saw all of camera a and events at these seconds.
+        fn analysed(&self, seconds: &[i64]) {
+            let mut events = Events::open(&self.dir.path().join("events.db")).unwrap();
+            let watched = events::Span {
+                camera: "a".into(),
+                motion: false,
+                start_ms: 0,
+                end_ms: i64::MAX / 2,
+            };
+            events.apply(&[events::Change::Span(watched)]).unwrap();
+            for (id, s) in (1..).zip(seconds) {
+                let event = events::Event {
+                    id,
+                    camera: "a".into(),
+                    object: config::Object::Person,
+                    start_ms: T0 + s * 1000,
+                    last_ms: T0 + s * 1000 + 2000,
+                    end_ms: Some(T0 + s * 1000 + 2000),
+                    score: 0.9,
+                    best_ms: T0 + s * 1000,
+                    area: events::Area::default(),
+                    zones: vec![],
+                    description: None,
+                };
+                events.apply(&[events::Change::Event(event)]).unwrap();
+            }
         }
         fn starts(&self, camera: &str) -> Vec<i64> {
             let rows = self
@@ -471,7 +611,7 @@ mod tests {
             }
         }
         reconcile(&f.shared, &mut f.index, &[]).unwrap();
-        let r = f.retention("keep_days=1");
+        let mut r = f.retention("keep_days=1");
         r.by_age(&mut f.index, T0 + 60_000).unwrap();
         assert_eq!(f.starts("a"), [0]);
         assert_eq!(f.starts("b"), [-5 * 86_400, 0]);
@@ -483,6 +623,80 @@ mod tests {
         );
     }
 
+    const DAY_S: i64 = 86_400;
+
+    #[test]
+    fn recordings_with_events_stay_longer() {
+        let mut f = Fixture::new();
+        for d in [0, 5, 20, 40] {
+            for s in [0, 10, 20, 30] {
+                f.file("a", T0 + (s - d * DAY_S) * 1000, b"");
+            }
+        }
+        reconcile(&f.shared, &mut f.index, &[]).unwrap();
+        // In the second one of each four.
+        f.analysed(&[0, 5, 20, 40].map(|d| 16 - d * DAY_S));
+        let mut r =
+            f.retention("keep_days=1\nkeep_events_days=30\nbefore_event_s=0\nafter_event_s=0");
+        let now = T0 + 60_000;
+        r.by_age(&mut f.index, now).unwrap();
+        let left = [-20 * DAY_S + 10, -5 * DAY_S + 10, 0, 10, 20, 30];
+        assert_eq!(f.starts("a"), left);
+        // Nothing is judged twice, but everything goes at the last limit.
+        r.by_age(&mut f.index, now + 11 * DAY_S * 1000).unwrap();
+        assert_eq!(f.starts("a"), [-5 * DAY_S + 10, 10]);
+
+        // Other settings count at once and for all.
+        let mut stricter = f.retention("keep_days=1");
+        std::mem::swap(&mut r.judged, &mut stricter.judged);
+        assert!(r.renew_rules());
+        r.by_age(&mut f.index, now + 11 * DAY_S * 1000).unwrap();
+        assert!(f.starts("a").is_empty());
+    }
+
+    #[test]
+    fn what_nobody_judged_is_kept_like_an_event() {
+        let mut f = Fixture::new();
+        for d in [0, 5, 40] {
+            f.file("a", T0 - d * DAY_S * 1000, b"");
+        }
+        reconcile(&f.shared, &mut f.index, &[]).unwrap();
+        let mut r = f.retention("keep_days=1\nkeep_events_days=30");
+        r.by_age(&mut f.index, T0 + 60_000).unwrap();
+        assert_eq!(f.starts("a"), [-5 * DAY_S, 0]);
+        // A damaged database is no reason to delete anything.
+        fs::write(f.dir.path().join("events.db"), vec![0x55; 8192]).unwrap();
+        r.judged.clear();
+        r.by_age(&mut f.index, T0 + 60_000).unwrap();
+        assert!(r.unknown);
+        assert_eq!(f.starts("a"), [-5 * DAY_S, 0]);
+    }
+
+    #[test]
+    fn events_are_the_last_to_make_room() {
+        let mut f = Fixture::new();
+        // Seven older than a day, events in the first and third, and one new.
+        for s in (0..7).map(|s| s * 10 - 3 * DAY_S).chain([0]) {
+            f.file("a", T0 + s * 1000, b"");
+        }
+        reconcile(&f.shared, &mut f.index, &[]).unwrap();
+        f.analysed(&[4 - 3 * DAY_S, 24 - 3 * DAY_S]);
+        let one = f.index.total_bytes().unwrap() / 8;
+        let now = T0 + 60_000;
+        let limit = |n: i64| {
+            let max = (n * one) as f64 / GB;
+            format!("keep_events_days=30\nbefore_event_s=0\nafter_event_s=0\nmax_gb={max}")
+        };
+        let mut r = f.retention(&limit(4));
+        r.by_size(&mut f.index, now).unwrap();
+        let old = |s: i64| s - 3 * DAY_S;
+        assert_eq!(f.starts("a"), [old(0), old(20), old(60), 0]);
+        // The latest day is worth more than old events.
+        let mut r = f.retention(&limit(2));
+        r.by_size(&mut f.index, now).unwrap();
+        assert_eq!(f.starts("a"), [old(20), 0]);
+    }
+
     #[test]
     fn oldest_recordings_of_all_cameras_go_first() {
         let mut f = Fixture::new();
@@ -491,8 +705,8 @@ mod tests {
         }
         reconcile(&f.shared, &mut f.index, &[]).unwrap();
         let one = f.index.total_bytes().unwrap() / 4;
-        let r = f.retention(&format!("max_gb={}", (2 * one) as f64 / GB));
-        r.by_size(&mut f.index).unwrap();
+        let mut r = f.retention(&format!("max_gb={}", (2 * one) as f64 / GB));
+        r.by_size(&mut f.index, T0 + 60_000).unwrap();
         assert_eq!((f.starts("a"), f.starts("b")), (vec![10], vec![15]));
         assert!(!index::path(&f.shared.root, "a", T0).exists());
     }
@@ -504,15 +718,15 @@ mod tests {
             f.file("a", T0 + s * 10_000, b"");
         }
         reconcile(&f.shared, &mut f.index, &[]).unwrap();
-        let r = f.retention("min_free_gb=1");
+        let mut r = f.retention("min_free_gb=1");
         let checks = Cell::new(0);
         let recovers = || {
             checks.set(checks.get() + 1);
             Ok(if checks.get() > 1 { 2_000_000_000 } else { 0 })
         };
-        assert_eq!(r.by_free_space(&mut f.index, recovers).unwrap(), None);
+        assert_eq!(r.by_free_space(&mut f.index, T0, recovers).unwrap(), None);
         assert_eq!(f.starts("a").len(), 10);
-        let problem = r.by_free_space(&mut f.index, || Ok(0)).unwrap();
+        let problem = r.by_free_space(&mut f.index, T0, || Ok(0)).unwrap();
         assert!(problem.unwrap().contains("no recordings left"));
         assert_eq!(f.starts("a").len(), 0);
     }

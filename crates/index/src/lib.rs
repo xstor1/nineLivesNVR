@@ -354,15 +354,26 @@ impl Index {
         before_ms: Option<i64>,
         limit: u32,
     ) -> Result<Vec<Segment>> {
-        let before = before_ms.unwrap_or(i64::MAX);
+        self.oldest_since(camera, i64::MIN, before_ms.unwrap_or(i64::MAX), limit)
+    }
+
+    /// The same, but not the ones that begin before `from_ms`.
+    pub fn oldest_since(
+        &self,
+        camera: Option<&str>,
+        from_ms: i64,
+        before_ms: i64,
+        limit: u32,
+    ) -> Result<Vec<Segment>> {
         match camera {
             Some(c) => self.select(
-                "WHERE camera = ? AND start_ms < ? AND done ORDER BY start_ms LIMIT ?",
-                params![c, before, limit],
+                "WHERE camera = ? AND start_ms >= ? AND start_ms < ? AND done \
+                 ORDER BY start_ms LIMIT ?",
+                params![c, from_ms, before_ms, limit],
             ),
             None => self.select(
-                "WHERE start_ms < ? AND done ORDER BY start_ms LIMIT ?",
-                params![before, limit],
+                "WHERE start_ms >= ? AND start_ms < ? AND done ORDER BY start_ms LIMIT ?",
+                params![from_ms, before_ms, limit],
             ),
         }
     }

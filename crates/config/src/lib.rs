@@ -5,17 +5,24 @@
 
 mod cameras;
 mod detect;
+mod general;
+mod keep;
 
 use std::collections::BTreeSet;
 use std::fmt;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde::Deserialize;
 use url::Url;
 
 pub use cameras::{Settings, View, Watch, write_private};
 pub use detect::{CameraDetect, Detect, Object, Polygon, Zone};
+pub use general::General;
+pub use keep::{Keep, KeepRules, Keeping};
+
+use general::{Files, laid_over};
 
 /// The only place that defines the name of the product.
 pub const APP_NAME: &str = "nvr";
@@ -57,7 +64,7 @@ pub struct Config {
     pub detect: Detect,
     pub search: Search,
     pub describe: Option<Describe>,
-    pub cameras: Vec<Camera>,
+    pub cameras: Arc<[Camera]>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -73,7 +80,16 @@ pub struct Storage {
     #[serde(default = "default_min_free_gb")]
     pub min_free_gb: f64,
     pub max_gb: Option<f64>,
-    pub keep_days: Option<f64>,
+    /// All recordings. Missing means as long as there is space.
+    keep_days: Option<Keep>,
+    /// Recordings with motion, and those with events, can stay longer.
+    keep_motion_days: Option<Keep>,
+    keep_events_days: Option<Keep>,
+    /// What still belongs to an event.
+    #[serde(default = "default_margin_s")]
+    pub before_event_s: f64,
+    #[serde(default = "default_margin_s")]
+    pub after_event_s: f64,
 }
 
 /// `[search]`: finding events by a description.
@@ -95,9 +111,11 @@ impl Default for Search {
 }
 
 /// `[describe]`: descriptions of events by a language model.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Describe {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
     /// Address of a server that speaks the protocol of OpenAI, without a path.
     pub server: String,
     /// For servers with several models.
@@ -123,6 +141,10 @@ impl Describe {
             ),
         }
     }
+}
+
+fn default_margin_s() -> f64 {
+    5.0
 }
 
 fn default_min_free_gb() -> f64 {
@@ -174,7 +196,7 @@ static GO2RTC: std::sync::LazyLock<Url> = std::sync::LazyLock::new(|| {
     Url::parse("http://127.0.0.1:1984").expect("constant address")
 });
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct User {
     pub name: String,
@@ -232,7 +254,7 @@ pub struct Camera {
     pub groups: Vec<String>,
     pub main: Stream,
     pub sub: Option<Stream>,
-    pub keep_days: Option<f64>,
+    pub keep: KeepRules,
     /// Always `None` without a substream: only that one is analysed.
     pub detect: Option<CameraDetect>,
 }
@@ -291,7 +313,9 @@ struct RawCamera {
     password_env: Option<String>,
     #[serde(default)]
     transport: Transport,
-    keep_days: Option<f64>,
+    keep_days: Option<Keep>,
+    keep_motion_days: Option<Keep>,
+    keep_events_days: Option<Keep>,
     #[serde(default)]
     detect: detect::RawCameraDetect,
     #[serde(default = "default_true")]
@@ -328,29 +352,37 @@ pub fn valid_name(name: &str) -> bool {
 }
 
 impl Config {
+    /// How long events have to be known: also as long as recordings are kept
+    /// because of them.
+    pub fn event_days(&self) -> f64 {
+        let own = self.cameras.iter().map(|c| self.storage.keeping(Some(c)));
+        own.chain([self.storage.keeping(None)])
+            .flat_map(|k| [k.motion, k.events])
+            .flatten()
+            .fold(self.detect.keep_days, f64::max)
+    }
+
     pub fn load(path: &Path) -> Result<Self, Problems> {
-        let read = |path: &Path| {
-            std::fs::read_to_string(path)
-                .map_err(|e| Problems(vec![format!("cannot read {}: {e}", path.display())]))
-        };
-        let text = read(path)?;
-        let storage = read_toml::<RawConfig>(&text, "")?.storage;
-        let file = storage.cameras_file();
-        let cameras = file.exists().then(|| read(&file)).transpose()?;
-        Self::parse_with(&text, cameras.as_deref(), |name| std::env::var(name).ok())
+        Files::read(path)?.parse()
     }
 
     pub fn parse(text: &str, env: impl Fn(&str) -> Option<String>) -> Result<Self, Problems> {
-        Self::parse_with(text, None, env)
+        Self::parse_with(text, None, None, env)
     }
 
-    /// `cameras` is the content of `cameras.toml`, which replaces those in `text`.
+    /// `cameras` and `settings` are what people have changed on the web. Each
+    /// replaces a part of `text`.
     pub fn parse_with(
         text: &str,
         cameras: Option<&str>,
+        settings: Option<&str>,
         env: impl Fn(&str) -> Option<String>,
     ) -> Result<Self, Problems> {
+        // Also with other settings, because its errors tell the line.
         let mut raw: RawConfig = read_toml(text, "")?;
+        if let Some(settings) = settings {
+            raw = laid_over(text, settings)?;
+        }
         if let Some(cameras) = cameras {
             raw.camera = read_toml::<RawCameras>(cameras, "cameras.toml, ")?.camera;
         }
@@ -380,6 +412,16 @@ impl Config {
             if let Some(camera) = camera(c, &raw.detect, &who, &env, &mut problems)
                 && enabled
             {
+                let keep = raw.storage.keeping(Some(&camera));
+                if camera.keep != KeepRules::default() {
+                    keep.check(&who, &mut problems);
+                }
+                if keep.all == Some(0.0) && camera.detect.is_none() {
+                    problems.push(format!(
+                        "{who}: nothing would be kept, because nothing is detected on it; \
+                         set keep_days to more than 0"
+                    ));
+                }
                 cameras.push(camera);
             }
         }
@@ -389,8 +431,8 @@ impl Config {
                 api: raw.api,
                 detect: raw.detect,
                 search: raw.search,
-                describe: raw.describe,
-                cameras,
+                describe: raw.describe.filter(|d| d.enabled),
+                cameras: cameras.into(),
             })
         } else {
             Err(Problems(problems))
@@ -422,15 +464,20 @@ fn safe_message(message: &str) -> String {
 }
 
 fn check_storage(s: &Storage, problems: &mut Vec<String>) {
-    for (name, value) in [
-        ("min_free_gb", Some(s.min_free_gb)),
-        ("max_gb", s.max_gb),
-        ("keep_days", s.keep_days),
-    ] {
+    for (name, value) in [("min_free_gb", Some(s.min_free_gb)), ("max_gb", s.max_gb)] {
         if value.is_some_and(|v| !v.is_finite() || v <= 0.0) {
             problems.push(format!("storage: {name} must be greater than zero"));
         }
     }
+    for (name, value) in [
+        ("before_event_s", s.before_event_s),
+        ("after_event_s", s.after_event_s),
+    ] {
+        if !(0.0..=600.0).contains(&value) {
+            problems.push(format!("storage: {name} must be between 0 and 600"));
+        }
+    }
+    s.keeping(None).check("storage", problems);
     for (name, path) in [("recordings", &s.recordings), ("data", &s.data)] {
         if !path.is_absolute() {
             problems.push(format!("storage: {name} must be an absolute path"));
@@ -481,9 +528,6 @@ fn camera(
     env: &impl Fn(&str) -> Option<String>,
     problems: &mut Vec<String>,
 ) -> Option<Camera> {
-    if c.keep_days.is_some_and(|v| !v.is_finite() || v <= 0.0) {
-        problems.push(format!("{who}: keep_days must be greater than zero"));
-    }
     if (c.password.is_some() || c.password_env.is_some()) && c.username.is_none() {
         problems.push(format!("{who}: a password needs a username"));
     }
@@ -523,7 +567,11 @@ fn camera(
             None => None,
         },
         detect: detect.filter(|_| c.sub.is_some()),
-        keep_days: c.keep_days,
+        keep: KeepRules {
+            all: c.keep_days,
+            motion: c.keep_motion_days,
+            events: c.keep_events_days,
+        },
     })
 }
 

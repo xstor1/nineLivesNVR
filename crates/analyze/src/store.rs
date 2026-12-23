@@ -16,6 +16,8 @@ use crate::thumbnail::{Raw, jpeg, scene};
 /// Changes are collected for this long, so that the disk is not used for each.
 const COLLECT: Duration = Duration::from_millis(100);
 const STATUS_EVERY: Duration = Duration::from_secs(2);
+/// Recordings are judged minutes later, so there is no hurry.
+const SPANS_EVERY: Duration = Duration::from_secs(10);
 const FORGET_EVERY: Duration = Duration::from_secs(60);
 /// Deleted at once, so that new events do not wait long.
 const FORGET_AT_ONCE: u32 = 500;
@@ -91,7 +93,6 @@ pub struct Store {
     pub path: PathBuf,
     pub events: Events,
     pub state: Arc<State>,
-    pub keep_days: f64,
     /// Pictures for searching that may wait. None if nobody searches.
     pub most_pictures: u32,
     /// The same for the language model.
@@ -105,6 +106,7 @@ impl Store {
         let mut received: Vec<Instant> = Vec::new();
         let mut next_status = Instant::now();
         let mut next_forget = Instant::now();
+        let mut next_spans = Instant::now();
         let mut failed = false;
         let mut tries_left = LAST_TRIES;
         loop {
@@ -115,6 +117,11 @@ impl Store {
                 next = messages.recv_timeout(until.saturating_duration_since(Instant::now()));
             }
             let ended = matches!(next, Err(RecvTimeoutError::Disconnected));
+            if ended || Instant::now() >= next_spans {
+                next_spans = Instant::now() + SPANS_EVERY;
+                let spans = self.state.cameras.iter().flat_map(|c| c.spans());
+                waiting.extend(spans.map(Change::Span));
+            }
             if !waiting.is_empty() {
                 match self.events.apply(&waiting) {
                     Ok(()) => {
@@ -156,7 +163,11 @@ impl Store {
             }
             if Instant::now() >= next_forget {
                 next_forget = Instant::now() + FORGET_EVERY;
-                let before = receive::now_ms() - (self.keep_days * 86_400_000.0) as i64;
+                let days = *lock(&self.state.keep_days);
+                let before = receive::now_ms() - (days * 86_400_000.0) as i64;
+                if let Err(e) = self.events.forget_spans_before(before) {
+                    warn!("cannot delete old times of motion: {e}");
+                }
                 match self.events.forget_before(before, FORGET_AT_ONCE) {
                     // There may be more.
                     Ok(n) if n == FORGET_AT_ONCE as usize => next_forget = Instant::now(),
@@ -241,6 +252,12 @@ mod tests {
 
     use super::*;
 
+    fn kept() -> Arc<State> {
+        let state = State::default();
+        *lock(&state.keep_days) = 1.0;
+        Arc::new(state)
+    }
+
     fn point(event: i64, time_ms: i64) -> Change {
         let area = Area::default();
         Change::Point(
@@ -260,8 +277,7 @@ mod tests {
         let store = Store {
             path: path.clone(),
             events: open(&path).unwrap().0,
-            state: Arc::default(),
-            keep_days: 1.0,
+            state: kept(),
             most_pictures: 2,
             most_sights: 2,
         };
@@ -294,8 +310,7 @@ mod tests {
             let store = Store {
                 path: path.clone(),
                 events: open(&path).unwrap().0,
-                state: Arc::default(),
-                keep_days: 1.0,
+                state: kept(),
                 most_pictures,
                 most_sights,
             };
@@ -367,8 +382,7 @@ mod tests {
         let store = Store {
             path: path.clone(),
             events: Events::open(&path).unwrap(),
-            state: Arc::default(),
-            keep_days: 1.0,
+            state: kept(),
             most_pictures: 2,
             most_sights: 2,
         };

@@ -143,14 +143,34 @@ fn question(model: Option<&str>, pictures: &[(&str, &[u8])]) -> Value {
     question
 }
 
+fn words(object: Object) -> &'static [&'static str] {
+    match object {
+        Object::Person => &[
+            "person", "man", "woman", "child", "people", "men", "women", "children",
+        ],
+        Object::Car => &["car", "suv", "sedan", "van", "hatchback", "cars", "vans"],
+        Object::Bicycle => &["bicycle", "bicycles", "bike", "bikes"],
+        Object::Motorcycle => &["motorcycle", "motorcycles", "scooter"],
+        Object::Dog => &["dog", "dogs", "puppy"],
+        Object::Cat => &["cat", "cats", "kitten", "kittens"],
+    }
+}
+
+fn said(text: &str) -> Vec<String> {
+    let text = text.to_lowercase();
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
 /// Small models sometimes describe the object and call it something else. The
 /// text is right then: it was made first, from what the model saw.
 fn names(text: &str, object: Object) -> bool {
-    let words: &[&str] = match object {
-        Object::Person => &["person", "man", "woman", "child", "people"],
-        Object::Car => &["car", "suv", "sedan", "van", "hatchback"],
-        _ => &[object.name()],
-    };
+    names_any(text, words(object))
+}
+
+fn names_any(text: &str, words: &[&str]) -> bool {
     // "No dog can be seen" and "a statue of a man" name it as well.
     const OTHER: [&str; 10] = [
         "no",
@@ -164,22 +184,44 @@ fn names(text: &str, object: Object) -> bool {
         "poster",
         "mannequin",
     ];
-    const BETWEEN: [&str; 14] = [
+    // Another article begins another thing.
+    const BETWEEN: [&str; 16] = [
         "of", "with", "near", "next", "on", "in", "at", "behind", "beside", "by", "like", "under",
-        "above", "and",
+        "above", "a", "an", "the",
     ];
-    let text = text.to_lowercase();
-    let said: Vec<_> = text
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .collect();
-    let subject = said.iter().skip(1).take(4);
+    // "A cat tree" is furniture.
+    const THINGS: [&str; 14] = [
+        "tree", "tower", "bed", "house", "toy", "litter", "food", "door", "flap", "bowl", "seat",
+        "carrier", "cage", "figurine",
+    ];
+    let said = said(text);
+    let said: Vec<&str> = said.iter().map(String::as_str).collect();
+    let thing = |place: usize| said.get(place + 1).is_some_and(|w| THINGS.contains(w));
+    let subject = said.iter().enumerate().skip(1).take(6);
     said.first()
-        .is_some_and(|w| ["a", "an", "the", "two"].contains(w))
+        .is_some_and(|w| ["a", "an", "the", "two", "three"].contains(w))
         && !said.iter().any(|w| OTHER.contains(w))
         && subject
-            .take_while(|w| !BETWEEN.contains(w))
-            .any(|w| words.contains(w))
+            .take_while(|(_, w)| !BETWEEN.contains(w))
+            .any(|(place, w)| words.contains(w) && !thing(place))
+}
+
+/// What the model really sees in place of a wrong detection. Both its words and
+/// the kind have to say so. Otherwise the event only counts as doubtful.
+fn instead(kind: &str, text: &str, object: Object) -> Option<Object> {
+    let seen = Object::from_name(kind).filter(|k| *k != object)?;
+    let animal = matches!(seen, Object::Cat | Object::Dog) && names_any(text, &["animal"]);
+    (!names(text, object) && (names(text, seen) || animal)).then_some(seen)
+}
+
+/// "Two cats are on the floor", but the kind is a person: one of them is wrong.
+fn contradicts(text: &str, object: Object) -> bool {
+    let others = Object::ALL.into_iter().filter(|o| *o != object);
+    let mut others = others.filter(|o| names(text, *o));
+    others.next().is_some()
+        && !said(text)
+            .iter()
+            .any(|w| words(object).contains(&w.as_str()))
 }
 
 fn agrees(kind: &str, object: Object) -> bool {
@@ -187,7 +229,8 @@ fn agrees(kind: &str, object: Object) -> bool {
     kind == object.name() || vehicle && kind == OTHER_VEHICLE
 }
 
-fn understand(answer: &str, object: Object) -> Result<Description> {
+/// The description and what the object is, if it is not what was detected.
+fn understand(answer: &str, object: Object) -> Result<(Description, Option<Object>)> {
     #[derive(Deserialize)]
     struct Said {
         description: String,
@@ -205,10 +248,11 @@ fn understand(answer: &str, object: Object) -> Result<Description> {
     let words: Vec<_> = words.filter(|w| !w.is_empty()).collect();
     let text: String = words.join(" ").chars().take(LONGEST_TEXT).collect();
     ensure!(!text.is_empty(), "the description is empty");
-    Ok(Description {
-        confirmed: agrees(&said.kind, object) || names(&text, object),
-        text,
-    })
+    let instead = instead(&said.kind, &text, object);
+    let confirmed = instead.is_some()
+        || names(&text, object)
+        || agrees(&said.kind, object) && !contradicts(&text, object);
+    Ok((Description { text, confirmed }, instead))
 }
 
 impl Describer {
@@ -341,13 +385,13 @@ impl Describer {
                 _ => 0,
             };
             let away = match answer {
-                Ok(description) => {
-                    events.described(event.id, Some(&description))?;
+                Ok((description, instead)) => {
+                    events.described(event.id, Some(&description), instead)?;
                     tries.remove(&event.id);
                     let mut analyzer = lock(&self.state.analyzer);
                     let status = &mut analyzer.describe;
                     status.described += 1;
-                    status.doubtful += u64::from(!description.confirmed);
+                    status.doubtful += u64::from(!description.confirmed || instead.is_some());
                     status.seconds += took.as_secs_f64();
                     if status.error.take().is_some() {
                         info!("events are described again");
@@ -360,7 +404,7 @@ impl Describer {
                     Some(e)
                 }
                 Err(Trouble::Broke(e) | Trouble::Useless(e)) => {
-                    events.described(event.id, None)?;
+                    events.described(event.id, None, None)?;
                     tries.remove(&event.id);
                     let mut analyzer = lock(&self.state.analyzer);
                     analyzer.describe.failed += 1;
@@ -397,6 +441,34 @@ mod tests {
     use events::{Area, Change};
 
     use super::*;
+
+    #[test]
+    fn a_cat_taken_for_a_person_becomes_a_cat() {
+        let judge = |text, kind, object| {
+            let (d, instead) = understand(&said(text, kind), object).unwrap();
+            (d.confirmed, instead)
+        };
+        let person = |text, kind| judge(text, kind, Object::Person);
+        let cat = (true, Some(Object::Cat));
+        // Things the model said about cats that were detected as people.
+        assert_eq!(person("Two cats are sitting on a dark table.", "cat"), cat);
+        assert_eq!(
+            person("A small, orange and white cat is walking.", "cat"),
+            cat
+        );
+        assert_eq!(person("An orange, furry animal is standing.", "cat"), cat);
+        let (doubt, sure) = ((false, None), (true, None));
+        assert_eq!(
+            person("Two cats are visible on the floor.", "person"),
+            doubt
+        );
+        // Not every mention is the object.
+        assert_eq!(person("A wooden cat tree with a round hole.", "cat"), doubt);
+        assert_eq!(person("A person is holding a cat.", "cat"), sure);
+        assert_eq!(person("A man sits at a desk with a cat.", "person"), sure);
+        assert_eq!(person("A cat tree and somebody behind it.", "person"), sure);
+        assert_eq!(judge("A grey cat is asleep.", "cat", Object::Cat), sure);
+    }
 
     fn said(description: &str, kind: &str) -> String {
         let content = json!({ "description": description, "kind": kind });
@@ -452,7 +524,12 @@ mod tests {
 
     #[test]
     fn a_text_about_the_object_confirms_it() {
-        let confirmed = |text, object| understand(&said(text, "thing"), object).unwrap().confirmed;
+        let confirmed = |text, object| {
+            understand(&said(text, "thing"), object)
+                .unwrap()
+                .0
+                .confirmed
+        };
         assert!(confirmed("A person is standing on stairs.", Object::Person));
         assert!(confirmed("A tall young man walks.", Object::Person));
         assert!(confirmed("A white SUV is parked.", Object::Car));
@@ -476,7 +553,7 @@ mod tests {
     fn the_kind_decides() {
         let confirmed = |kind, object| {
             let answer = said("Something dark.", kind);
-            understand(&answer, object).unwrap().confirmed
+            understand(&answer, object).unwrap().0.confirmed
         };
         assert!(confirmed("person", Object::Person));
         assert!(!confirmed("cat", Object::Person));
@@ -489,10 +566,10 @@ mod tests {
     #[test]
     fn answers_are_not_trusted() {
         let understand = |answer: &str| understand(answer, Object::Dog);
-        let good = understand(&said(" A black\n\tdog\u{7}  runs. ", "dog")).unwrap();
+        let (good, _) = understand(&said(" A black\n\tdog\u{7}  runs. ", "dog")).unwrap();
         assert_eq!(good.text, "A black dog runs.");
         assert!(good.confirmed);
-        let long = understand(&said(&"ž".repeat(5000), "thing")).unwrap();
+        let (long, _) = understand(&said(&"ž".repeat(5000), "thing")).unwrap();
         assert_eq!(long.text.chars().count(), LONGEST_TEXT);
         for bad in ["", "{}", r#"{"choices":[]}"#, &said(" ", "dog")] {
             assert!(understand(bad).is_err(), "{bad}");
@@ -507,6 +584,7 @@ mod tests {
             state: Arc::default(),
             stop: Arc::default(),
             settings: config::Describe {
+                enabled: true,
                 server: server.into(),
                 model: None,
             },

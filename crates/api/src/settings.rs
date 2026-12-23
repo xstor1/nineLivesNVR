@@ -1,4 +1,4 @@
-//! Cameras that are added and changed on the web.
+//! Cameras and settings that are changed on the web.
 //!
 //! Passwords only come in. What goes out is made by `config::Settings::views`,
 //! which leaves them out.
@@ -13,7 +13,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
-use config::{Api, Camera, Problems, Settings, Stream, Watch};
+use config::{Api, Config, General, Problems, Settings, Stream, Watch};
 use media::mp4::{Sample, StreamInfo};
 use receive::Glance;
 use serde::Deserialize;
@@ -75,13 +75,13 @@ async fn change(
         let mut settings = Settings::open(&path)?;
         change(&mut settings)?;
         let config = settings.save()?;
-        Ok((settings, config.cameras))
+        Ok((settings, config))
     };
     let work = tokio::task::spawn_blocking(work).await;
-    let (settings, cameras) = work.map_err(|_| internal())??;
+    let (settings, config) = work.map_err(|_| internal())??;
     let user = app.logins.user(headers);
     info!(user = user.as_deref().unwrap_or("-"), "{what}");
-    take_over(app, cameras).await;
+    take_over(app, config, Some(headers)).await;
     Ok(Json(answer(app, &settings)))
 }
 
@@ -93,11 +93,15 @@ fn internal() -> Refusal {
 }
 
 fn answer(app: &Shared, settings: &Settings) -> Value {
-    let detect = &app.config.detect;
+    let config = app.config();
+    let (detect, storage) = (&config.detect, &config.storage);
+    let keep = storage.keeping(None);
     json!({
         "cameras": settings.views(),
         "defaults": {
-            "keep_days": app.config.storage.keep_days,
+            "keep_days": keep.all,
+            "keep_motion_days": keep.motion,
+            "keep_events_days": keep.events,
             "detect": detect.enabled,
             "objects": detect.objects,
             "min_score": detect.min_score,
@@ -319,12 +323,121 @@ fn described(camera: import::Found, known: &[(String, String)]) -> Value {
     })
 }
 
-/// Uses new cameras in this process and in go2rtc. The recorder and the
+fn shown(general: &General, app: &Shared) -> Result<Value, Refusal> {
+    let config = app.config();
+    // One camera may say something else, so ask what really runs.
+    let looks = config.cameras.iter().any(|c| c.detect.is_some());
+    Ok(json!({
+        "values": general.values(),
+        "defaults": General::defaults(),
+        "users": general.users()?,
+        "detects": looks,
+        // Set where the server was installed.
+        "fixed": {
+            "recordings": config.storage.recordings,
+            "data": config.storage.data,
+            "exports": config.storage.exports,
+            "listen": config.api.listen.to_string(),
+            "https": config.api.https,
+        },
+    }))
+}
+
+pub async fn general(State(app): State<Shared>) -> Result<Json<Value>, Refusal> {
+    let path = app.place.config.clone();
+    let general = tokio::task::spawn_blocking(move || General::open(&path)).await;
+    let general = general.map_err(|_| internal())??;
+    Ok(Json(shown(&general, &app)?))
+}
+
+async fn change_general(
+    app: &Shared,
+    headers: &HeaderMap,
+    what: &str,
+    change: impl FnOnce(&mut General) -> Result<(), Refusal> + Send + 'static,
+) -> Result<Json<Value>, Refusal> {
+    let _turn = app.changing.lock().await;
+    let path = app.place.config.clone();
+    let work = move || -> Result<_, Refusal> {
+        let mut general = General::open(&path)?;
+        change(&mut general)?;
+        let config = general.save()?;
+        Ok((general, config))
+    };
+    let work = tokio::task::spawn_blocking(work).await;
+    let (general, config) = work.map_err(|_| internal())??;
+    let user = app.logins.user(headers);
+    info!(user = user.as_deref().unwrap_or("-"), "{what}");
+    take_over(app, config, Some(headers)).await;
+    Ok(Json(shown(&general, app)?))
+}
+
+pub async fn edit_general(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Json(patch): Json<Patch>,
+) -> Result<Json<Value>, Refusal> {
+    let edit = |g: &mut General| Ok(g.change(patch)?);
+    change_general(&app, &headers, "the settings were changed", edit).await
+}
+
+#[derive(Deserialize)]
+pub struct Password {
+    password: config::Secret,
+}
+
+/// Adds somebody who may log in, or gives them another password.
+pub async fn set_user(
+    State(app): State<Shared>,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+    Json(given): Json<Password>,
+) -> Result<Json<Value>, Refusal> {
+    let name = name.trim().to_owned();
+    if name.is_empty() || name.chars().count() > 64 || name.chars().any(char::is_control) {
+        return Err(refuse("the name needs 1 to 64 characters"));
+    }
+    if given.password.reveal().chars().count() < 8 {
+        return Err(refuse("the password needs at least 8 characters"));
+    }
+    if given.password.reveal().len() > 1000 {
+        return Err(refuse("the password is too long"));
+    }
+    let set = move |g: &mut General| {
+        let hash = crate::hash_password(given.password.reveal()).map_err(|_| internal())?;
+        Ok(g.set_user(&name, &hash)?)
+    };
+    change_general(&app, &headers, "a login was set", set).await
+}
+
+pub async fn remove_user(
+    State(app): State<Shared>,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, Refusal> {
+    let open = !app.config().api.listen.ip().is_loopback();
+    let remove = move |g: &mut General| {
+        let users = g.users()?;
+        if !users.contains(&name) {
+            return Err(refuse("there is no such person"));
+        }
+        if users.len() == 1 && open {
+            return Err(refuse(
+                "the last person has to stay, or anybody in the network could come in",
+            ));
+        }
+        Ok(g.remove_user(&name)?)
+    };
+    change_general(&app, &headers, "a login was removed", remove).await
+}
+
+/// Uses new settings in this process and in go2rtc. The recorder and the
 /// analysis notice the new file themselves.
-async fn take_over(app: &Shared, cameras: Vec<Camera>) {
-    app.set_cameras(cameras);
+async fn take_over(app: &Shared, config: Config, headers: Option<&HeaderMap>) {
+    app.logins.set_users(config.api.user.clone(), headers);
+    app.set_config(config);
     if let Some(file) = app.place.go2rtc.clone() {
-        let text = live::go2rtc_config(&app.config.api, &app.cameras());
+        let text = live::go2rtc_config(&app.config().api, &app.cameras());
         let written = tokio::task::spawn_blocking(move || {
             // An unchanged file would interrupt all live views for nothing.
             let same = std::fs::read_to_string(&file).is_ok_and(|old| old == text);
@@ -335,7 +448,7 @@ async fn take_over(app: &Shared, cameras: Vec<Camera>) {
         match written.await {
             Ok(Ok(None)) => {}
             Ok(Ok(Some(()))) => {
-                if let Err(e) = restart(&app.config.api).await {
+                if let Err(e) = restart(&app.config().api).await {
                     warn!("go2rtc does not take over the new cameras: {e}");
                 }
             }
@@ -372,15 +485,15 @@ async fn restart(api: &Api) -> std::io::Result<()> {
 
 /// Follows changes made by hand, and brings go2rtc up to date after a start.
 pub async fn follow(app: Shared, mut watch: Watch) {
-    take_over(&app, app.cameras().to_vec()).await;
+    take_over(&app, Config::clone(&app.config()), None).await;
     loop {
         tokio::time::sleep(Duration::from_secs(2)).await;
         match watch.changed() {
-            Some(Ok(cameras)) => {
+            Some(Ok(config)) => {
                 let _turn = app.changing.lock().await;
-                take_over(&app, cameras).await;
+                take_over(&app, config, None).await;
             }
-            Some(Err(e)) => error!("the cameras stay as they were, {e}"),
+            Some(Err(e)) => error!("the settings stay as they were, {e}"),
             None => {}
         }
     }

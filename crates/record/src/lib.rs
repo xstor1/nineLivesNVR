@@ -7,6 +7,7 @@
 mod camera;
 mod cameras;
 mod disk;
+mod rules;
 mod shared;
 mod writer;
 
@@ -25,6 +26,7 @@ use tracing::{error, info, warn};
 
 use crate::cameras::Cameras;
 use crate::disk::Retention;
+use crate::rules::Rules;
 use crate::shared::{Shared, lock};
 
 const COMMIT_EVERY: Duration = Duration::from_secs(1);
@@ -89,7 +91,8 @@ pub async fn run(config: Config, mut watch: Watch) -> Result<()> {
     let mut index = disk::open_index(&index_path)?;
     let suspects = disk::suspects(&index, root)?;
     let shared = Arc::new(
-        Shared::new(root, Vec::new()).with_context(|| format!("cannot use {}", root.display()))?,
+        Shared::new(root, Rules::new(&config))
+            .with_context(|| format!("cannot use {}", root.display()))?,
     );
 
     let mut terminate = signal(SignalKind::terminate())?;
@@ -109,7 +112,7 @@ pub async fn run(config: Config, mut watch: Watch) -> Result<()> {
         let shared = shared.clone();
         thread("sync", move || sync_loop(&shared))?
     };
-    let retention = Retention::new(shared.clone(), config.storage.clone());
+    let retention = Retention::new(shared.clone());
     let retention = thread("retention", move || retention.run())?;
     let repair = {
         let shared = shared.clone();
@@ -134,9 +137,12 @@ pub async fn run(config: Config, mut watch: Watch) -> Result<()> {
                     break Err(anyhow::anyhow!("a thread of the recorder died"));
                 }
                 match watch.changed() {
-                    Some(Ok(wanted)) => cameras.want(wanted),
+                    Some(Ok(new)) => {
+                        *lock(&shared.rules) = Arc::new(Rules::new(&new));
+                        cameras.want(new.cameras);
+                    }
                     // What runs is worth more than what somebody just broke.
-                    Some(Err(e)) => error!("the cameras stay as they were, {e}"),
+                    Some(Err(e)) => error!("the settings stay as they were, {e}"),
                     None => {}
                 }
                 if let Err(e) = cameras.adjust() {
