@@ -1,0 +1,37 @@
+name: Something is wrong
+description: The program does not do what it should
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Everybody can read this.** Leave out passwords, addresses of cameras (they often contain a password),
+        your `nvr.toml` and pictures of people. For weak spots in security use
+        [Report a vulnerability](https://github.com/xstor1/nineLivesNVR/security/advisories/new) instead.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: how
+    attributes:
+      label: How can it be repeated?
+  - type: textarea
+    id: computer
+    attributes:
+      label: Computer
+      description: System, graphics card with its driver, and the version (`git log -1 --format=%h` in the directory of the installation)
+    validations:
+      required: true
+  - type: input
+    id: cameras
+    attributes:
+      label: Cameras
+      description: Maker and model, if it concerns one
+  - type: textarea
+    id: log
+    attributes:
+      label: What the program said
+      description: "`docker compose logs --tail 100`. It leaves passwords out, but names of cameras are in it, so read it first."
+      render: text

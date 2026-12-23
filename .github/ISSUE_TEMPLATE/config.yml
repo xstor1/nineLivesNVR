@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Guide
+    url: https://github.com/xstor1/nineLivesNVR/blob/main/docs/guide.md
+    about: How to use and set everything

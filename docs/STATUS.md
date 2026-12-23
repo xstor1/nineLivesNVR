@@ -270,18 +270,14 @@ tried, because the browser used for the test does not support it. How the design
 - If a camera's video is held up for more than a minute after connecting, or its own clock runs ahead by a few
   seconds, recorded times may be off until the next file.
 
-## Needed from the owner
+## Open questions
 
-- Consent with two differences from the assignment: vectors are kept in SQLite instead of LanceDB
-  ([why](adr/0010-search.md)), and the language model runs through Vulkan instead of CUDA, because the driver of the
-  reference machine is too old for the current CUDA version of llama.cpp ([why](adr/0011-descriptions.md)).
-- Whether RF-DETR may be the default of a public project, although it was pretrained on Objects365
+- Vectors are kept in SQLite instead of LanceDB ([why](adr/0010-search.md)), and the language model runs through Vulkan
+  instead of CUDA ([why](adr/0011-descriptions.md)). Both differ from the plan and may change.
+- Whether RF-DETR may be the default, although it was pretrained on Objects365
   ([why this matters](adr/0003-detection-model.md)).
-- Human annotations. MEVA's annotations cover only objects in selected activities, so they
-  cannot measure recall. The owner has to provide or approve a set.
-- The limit for precision and recall, after the first measurement on them.
-- Limits beyond the original assignment (half of what Frigate needs) have been accepted: 1 GB of VRAM,
-  2.2 GB of RAM, 1.1 CPU threads.
+- Pictures of security cameras annotated by people are missing. MEVA's annotations cover only objects in selected
+  activities, so they cannot measure recall. The limit for precision and recall can be set only after that.
 
 ## Results of M0
 
@@ -297,9 +293,6 @@ See [adr/](adr).
 
 ## Reference machine
 
-i5-10600, 46 GB RAM, RTX 2060 Super, driver 550.163.01, Debian 13. It also runs the production
-`nvr` of the owner and other services, which must not be touched. Tests may use at most 1 TB on its recording disk.
-The owner has allowed connecting to the real cameras.
-
-Observed there: 16 cameras, 4K H.264, about 120 Mbit/s in total (1.3 TB per day). Two cameras send
+i5-10600, 46 GB RAM, RTX 2060 Super, driver 550.163.01, Debian 13. It also records the cameras of one
+home: 16 cameras, 4K H.264, about 120 Mbit/s in total (1.3 TB per day). Two cameras send
 keyframes up to minutes apart. H.265 used to show grey areas and was switched off.

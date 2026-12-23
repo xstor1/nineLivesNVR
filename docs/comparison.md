@@ -8,7 +8,7 @@ something is wrong or has changed, please [tell us](https://github.com/xstor1/ni
 
 - **You have no NVIDIA card.** Frigate [detects](https://docs.frigate.video/configuration/object_detectors) on Intel, AMD,
   Hailo, Apple, Rockchip and others. Ninelives detects on NVIDIA only.
-- **You want something proven.** Frigate has had years and many users. Ninelives has had weeks and one home.
+- **You want something proven.** Frigate has had years and many users. Ninelives has run in one home since 23 December 2026.
 - **You want [Home Assistant](https://docs.frigate.video/integrations/home-assistant) at the centre.** Frigate has an
   integration of its own with cameras, recordings and switches. Ninelives offers only sensors and pictures over MQTT.
 - **You want to talk through the camera**, or a live view with [almost no delay](https://docs.frigate.video/configuration/live)

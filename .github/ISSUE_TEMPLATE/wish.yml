@@ -1,0 +1,10 @@
+name: A wish
+description: Something it cannot do yet
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What do you want to achieve?
+      description: Tell what for, not only how. Keeping recordings safe comes before every feature.
+    validations:
+      required: true
