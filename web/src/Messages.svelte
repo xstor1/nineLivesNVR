@@ -2,7 +2,7 @@
   /** Which events and failures are sent to whom. */
   import type { Overview } from "./api.ts";
   import { type ObjectName, OBJECTS } from "./events.ts";
-  import { formOfRule, patchOfRule, type Rule, type RuleForm, secretTopic, summary, wrongInRule } from "./messages.ts";
+  import { formOfRule, patchOfRule, type Rule, type RuleForm, secretTopic, summary, WHEN, wrongInRule } from "./messages.ts";
   import { time } from "./now.svelte.ts";
   import type { General } from "./settings.ts";
   import { removeRule, saveRule, sentence, tryRule } from "./setup.ts";
@@ -153,6 +153,15 @@
       {#if zones.length}
         {@render chips("Zones", zones.map((z) => [z, z]), f.zones, (z) => (f.zones = toggled(f.zones, z)), "Anywhere in the picture.")}
       {/if}
+      <div class="field">
+        When
+        <div class="choice" role="group" aria-label="When">
+          {#each WHEN as [name, title] (name)}
+            <button type="button" aria-pressed={f.when === name} onclick={() => (f.when = name)}>{title}</button>
+          {/each}
+        </div>
+        {#if f.when !== "always"}<span class="small mute">Home and away are switched at the bottom of the menu.</span>{/if}
+      </div>
       <div class="line">
         <div>
           Only at some hours

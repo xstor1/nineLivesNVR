@@ -122,7 +122,17 @@ and the page makes up a topic to subscribe to. Whoever knows the topic can read 
 can also run on a server of your own.
 
 Each rule has its own objects, cameras, zones and hours, and can tell you when a camera or the recording has not worked for
-two minutes. A rule can also send JSON to any address instead:
+two minutes.
+
+**At home and away.** A rule can be for *When away* only, so that the garden tells you about people while nobody is there and
+stays silent while children play in it. Then the menu shows *At home* or *Away* at the bottom, on a phone under *More*;
+press it to switch. What began before you pressed *Away* is left out, so you may still walk past the cameras. It is the same
+for everybody who uses this installation and does not switch by itself.
+
+At the same place messages can be **paused** for an hour, until morning or for a day. Failures are still told, and what was
+seen in the meantime is in *Events* but not sent later.
+
+A rule can also send JSON to any address instead:
 
 ```json
 { "title": "…", "text": "…", "link": "…", "picture": "JPEG in Base64 or null", "event": { }, "trouble": null }
@@ -137,6 +147,7 @@ have chosen:
 | topic | |
 |---|---|
 | `status` | `online` or `offline`, also after a crash |
+| `mode` | `home` or `away` |
 | `events` | JSON, see below |
 | `CAMERA/recording` | `ON` or `OFF` |
 | `CAMERA/person`, `CAMERA/car`, … | how many are there now |

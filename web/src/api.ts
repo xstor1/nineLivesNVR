@@ -84,6 +84,15 @@ export interface Overview {
   } | null;
   /** Events that this person has not seen; at most 100 are counted. */
   new: { until_ms: number; count: number } | null;
+  /** Missing while nobody is told about events. */
+  mode: {
+    away: boolean;
+    since_ms: number;
+    /** Until then only failures are told. */
+    quiet_until_ms: number | null;
+    /** A message depends on whether somebody is at home. */
+    matters: boolean;
+  } | null;
   /** Parts of recordings can be kept on the server. */
   exports: boolean;
   /** Shares of the computer in use, null while unknown. The disk is that of the recordings. */
@@ -114,6 +123,16 @@ export async function markSeen(until_ms: number): Promise<void> {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ until_ms }),
   });
+}
+
+/** A pause ends at a time, 0 ends it now. */
+export async function setMode(to: { away?: boolean; quiet_until_ms?: number }): Promise<Overview["mode"]> {
+  const response = await request("/api/mode", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(to),
+  });
+  return response.json();
 }
 
 /** Speeds go from -1 to 1. A camera moves for two seconds unless the order comes again. */

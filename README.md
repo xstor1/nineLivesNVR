@@ -48,7 +48,7 @@ them. Cameras are added on the page: enter the address and the login, and *Find 
 - **Reads number plates and recognises people** you have added. Both are off until you switch them on. Recognising people
   is still weak: in one home more than half of the faces got no name, and some the wrong one.
 - **Tells you** on your phone through [ntfy](https://ntfy.sh), by a webhook, or through MQTT, where Home Assistant finds the
-  cameras by itself. It also tells you when a camera has stopped working.
+  cameras by itself. Other things at home than away, if you like. It also tells you when a camera has stopped working.
 - **Plays back with a time bar** that shows pictures while you move over it, up to eight times faster, and shows what the
   other cameras saw at that moment. Any part can be saved as MP4, faster as well.
 - **Shows many cameras at once** without wearing out the browser: a picture moves where something happens.

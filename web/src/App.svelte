@@ -14,6 +14,7 @@
   import { parseChoice } from "./events.ts";
   import Login from "./Login.svelte";
   import Menu from "./Menu.svelte";
+  import ModeBox from "./ModeBox.svelte";
   import { mayLeave, menu } from "./menu.svelte.ts";
   import People from "./People.svelte";
   import { runClock, setServerTime, time } from "./now.svelte.ts";
@@ -168,6 +169,9 @@
 {:else if session && overview}
   <Finder {overview} pages={pagesOf(overview, session.watches)} camera={camera?.name} />
   <Keys />
+  {#if overview.mode && !session.watches}
+    <ModeBox mode={overview.mode} onchanged={(mode) => overview && (overview = { ...overview, mode })} />
+  {/if}
   {#if route[0] === "wall"}
     <div class="screen">
       {@render alarms()}

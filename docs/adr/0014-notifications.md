@@ -37,6 +37,10 @@ each object. Home Assistant finds the cameras by itself. Switching detection ove
 until somebody needs it: it would be a way around the login. The connection is not encrypted, so the broker belongs into
 the local network.
 
+**Home and away is a switch on the page, not a setting.** Rules can be for one of them. `nvr api` keeps the switch in
+`mode.json`: as a setting it would restart the analysis each time somebody leaves. A pause of messages lasts a day at most, so
+that nobody forgets one, and never silences failures. MQTT tells the mode but does not change it, for the reason above.
+
 **An event can go on.** Somebody who comes back within ten minutes continues the event. Over MQTT that is `resumed`, and
 rules count it as the same event, so nobody is told twice.
 

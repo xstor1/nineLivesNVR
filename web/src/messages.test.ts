@@ -10,6 +10,8 @@ test("secrets are sent only when somebody entered them", () => {
   const patch = patchOfRule(form, place);
   assert.ok(!("url" in patch) && !("token" in patch));
   assert.equal(patch.pause_s, 300);
+  assert.equal(patch.when, null);
+  assert.equal(patchOfRule(formOfRule({ ...rule, when: "away" }), place).when, "away");
   assert.deepEqual([patch.from, patch.to, patch.timezone], ["22:00", "06:00", "Europe/Prague"]);
   const always = patchOfRule({ ...form, hours: false, url: " https://ntfy.sh/x " }, place);
   assert.deepEqual([always.from, always.to, always.url], [null, null, "https://ntfy.sh/x"]);
@@ -30,6 +32,7 @@ test("a rule is told in one line", () => {
   assert.equal(text({ objects: ["person"], cameras: ["gate"], from: "22:00", to: "06:00" }), "People on GATE from 22:00 to 06:00");
   assert.equal(text({ zones: ["Drive"], troubles: true }), "Everything that is found in Drive · Failures");
   assert.equal(text({ events: false, troubles: true }), "Failures");
+  assert.equal(text({ when: "away" }), "Everything that is found on all cameras when away");
 });
 
 test("a topic cannot be guessed", () => {

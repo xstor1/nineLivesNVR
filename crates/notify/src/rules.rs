@@ -10,6 +10,7 @@ use index::{CameraStatus, RecorderStatus, State};
 use serde_json::{Value, json};
 
 use crate::follow::{Follower, checked, settled};
+use crate::mode::Mode;
 use crate::title;
 
 /// Cameras drop out for a moment all the time.
@@ -106,6 +107,7 @@ impl Rules {
         &mut self,
         now_ms: i64,
         config: &Config,
+        mode: &Mode,
         follower: &mut Follower,
     ) -> Vec<Message> {
         let mut messages = Vec::new();
@@ -140,7 +142,8 @@ impl Rules {
                 #[allow(clippy::cast_possible_truncation, reason = "checked in config")]
                 let pause = (rule.pause_s * 1000.0) as i64;
                 let soon = self.told.get(&place).is_some_and(|t| now_ms - t < pause);
-                if (rule.checked && doubted) || soon || !rule.awake(event.start_ms) {
+                let wanted = rule.awake(event.start_ms) && mode.lets(rule, event.start_ms, now_ms);
+                if (rule.checked && doubted) || soon || !wanted {
                     continue;
                 }
                 self.told.insert(place, now_ms);
@@ -323,6 +326,7 @@ mod tests {
         follower: Follower,
         rules: Rules,
         config: Config,
+        mode: Mode,
     }
 
     impl Fixture {
@@ -337,11 +341,13 @@ mod tests {
                 follower,
                 rules: Rules::default(),
                 config: config(rule, describe),
+                mode: Mode::default(),
             }
         }
         fn look(&mut self, now_ms: i64) -> Vec<Message> {
             self.follower.look(now_ms, &self.db, None).unwrap();
-            self.rules.events(now_ms, &self.config, &mut self.follower)
+            let (config, mode) = (&self.config, &self.mode);
+            self.rules.events(now_ms, config, mode, &mut self.follower)
         }
         fn describe(&mut self, id: i64, text: &str, confirmed: bool, object: Option<Object>) {
             let text = text.to_owned();
@@ -484,6 +490,48 @@ mod tests {
         assert_eq!(f.look(T0 + 21_000).len(), 0);
         put(&mut f.db, event(3, T0 + 90_000));
         assert_eq!(f.look(T0 + 91_000).len(), 1);
+    }
+
+    #[test]
+    fn at_home_and_away_different_messages_are_wanted() {
+        let mut f = Fixture::new("when = \"away\"\npause_s = 0", false);
+        put(&mut f.db, event(1, T0 + 500));
+        assert_eq!(f.look(T0 + 1000), []);
+        f.mode.away = true;
+        f.mode.since_ms = T0 + 2000;
+        assert_eq!(f.look(T0 + 2000), [], "nothing about the past");
+        // Who leaves is still seen when the switch is pressed.
+        put(&mut f.db, event(2, T0 + 1900));
+        assert_eq!(f.look(T0 + 2100), []);
+        put(&mut f.db, event(3, T0 + 3000));
+        assert_eq!(f.look(T0 + 3500).len(), 1);
+
+        f.config = config("when = \"home\"\npause_s = 0", false);
+        assert_eq!(f.look(T0 + 4000), []);
+        put(&mut f.db, event(4, T0 + 4500));
+        assert_eq!(f.look(T0 + 5000), []);
+        f.mode.away = false;
+        put(&mut f.db, event(5, T0 + 5500));
+        assert_eq!(f.look(T0 + 6000).len(), 1);
+    }
+
+    #[test]
+    fn a_pause_silences_events_but_no_failures() {
+        let mut f = Fixture::new("troubles = true\npause_s = 0", false);
+        f.mode.quiet_until_ms = T0 + 10_000;
+        put(&mut f.db, event(1, T0 + 500));
+        assert_eq!(f.look(T0 + 1000), []);
+        let old = RecorderStatus::default();
+        let mut look = |now| f.rules.troubles(now, &f.config, &old, &[]);
+        assert_eq!(look(T0 + 1000), []);
+        assert_eq!(look(T0 + 122_000).len(), 1);
+        // What was seen meanwhile is not told later.
+        assert_eq!(f.look(T0 + 10_000), []);
+        put(&mut f.db, event(2, T0 + 10_500));
+        assert_eq!(f.look(T0 + 11_000).len(), 1);
+        // The clock was years ahead when somebody pressed it.
+        f.mode.quiet_until_ms = T0 + 1000 * crate::LONGEST_PAUSE_MS;
+        assert!(!f.mode.is_quiet(T0));
     }
 
     #[test]

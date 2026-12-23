@@ -23,7 +23,7 @@ pub use cameras::{Settings, View, write_private};
 pub use detect::{CameraDetect, Detect, Object, Polygon, Zone};
 pub use general::General;
 pub use keep::{Keep, KeepRules, Keeping};
-pub use notify::{Format, Mqtt, Notify};
+pub use notify::{Format, Mqtt, Notify, When};
 pub use watch::Watch;
 
 use general::{Files, laid_over};
@@ -203,6 +203,10 @@ impl Storage {
     /// Up to when each person has looked through the events.
     pub fn seen_file(&self) -> PathBuf {
         self.data.join("seen.json")
+    }
+    /// Whether people are at home, and until when messages rest.
+    pub fn mode_file(&self) -> PathBuf {
+        self.data.join("mode.json")
     }
     /// Names of people and number plates.
     pub fn known_db(&self) -> PathBuf {

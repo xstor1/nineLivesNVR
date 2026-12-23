@@ -10,6 +10,7 @@ mod found;
 mod live;
 mod login;
 mod metrics;
+mod mode;
 mod notices;
 mod order;
 mod people;
@@ -88,6 +89,7 @@ struct App {
     exports: exports::Exports,
     notices: notices::Notices,
     seen: seen::Seen,
+    mode: mode::Kept,
     turners: turning::Turners,
     system: system::System,
 }
@@ -373,6 +375,7 @@ async fn cameras(
         },
         "analyzer": analyzer,
         "new": seen::new(&app, &headers).await,
+        "mode": mode::state(&app.config(), &app.mode.now()),
         "exports": app.exports.enabled(),
         "load": system::load(&app),
         "cameras": cameras,
@@ -536,6 +539,7 @@ fn router(config: Config, place: Place, web: &FilePath) -> Result<(Router, Share
         exports: exports::Exports::new(config.storage.exports.clone()),
         notices: notices::Notices::default(),
         seen: seen::Seen::new(config.storage.seen_file()),
+        mode: mode::Kept::new(config.storage.mode_file()),
         turners: turning::Turners::default(),
         system: system::System::default(),
         config: RwLock::new(Arc::new(config)),
@@ -619,6 +623,7 @@ fn router(config: Config, place: Place, web: &FilePath) -> Result<(Router, Share
             put(people::name_plate).delete(people::forget_plate),
         )
         .route("/api/seen", put(seen::mark))
+        .route("/api/mode", put(mode::change))
         .route("/api/exports", get(exports::list).post(exports::create))
         .route(
             "/api/exports/{id}",
@@ -1894,6 +1899,7 @@ mod tests {
             ("GET", "/api/settings"),
             ("GET", "/api/settings/cameras"),
             ("PATCH", "/api/settings"),
+            ("PUT", "/api/mode"),
             ("PUT", "/api/settings/users/ben"),
             ("DELETE", "/api/settings/users/eva"),
             ("POST", "/api/settings/try"),
@@ -1940,6 +1946,37 @@ mod tests {
         assert_eq!(status, 400, "{wrong}");
         let (_, all) = ask(&f, "DELETE", one, json!(null)).await;
         assert_eq!(all["messages"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn messages_follow_whether_somebody_is_at_home() {
+        let f = Fixture::new("");
+        let mode = async || {
+            let all = f.get("/api/cameras").await.body;
+            serde_json::from_str::<serde_json::Value>(&all).unwrap()["mode"].clone()
+        };
+        assert!(mode().await.is_null(), "nobody is told anything");
+        let f = Fixture::new("[[notify]]\nname='a'\nurl='http://127.0.0.1:9'\nwhen='away'");
+        let (status, now) = ask(&f, "PUT", "/api/mode", json!({ "away": true })).await;
+        assert_eq!(
+            (status, &now["away"], &now["matters"]),
+            (200, &json!(true), &json!(true))
+        );
+        let since = now["since_ms"].clone();
+        assert!(since.as_i64().unwrap() > T0);
+        // Not longer than a day, and the rest stays as it is.
+        let forever = json!({ "quiet_until_ms": i64::MAX });
+        let (_, now) = ask(&f, "PUT", "/api/mode", forever).await;
+        let until = now["quiet_until_ms"].as_i64().unwrap();
+        assert!(until <= now_ms() + DAY_MS && until > now_ms());
+        assert_eq!(now["since_ms"], since);
+        // It outlasts a restart.
+        let kept = mode::Kept::new(f.dir.path().join("mode.json")).now();
+        assert_eq!((kept.away, kept.quiet_until_ms), (true, until));
+        let (_, now) = ask(&f, "PUT", "/api/mode", json!({ "quiet_until_ms": 0 })).await;
+        assert!(now["quiet_until_ms"].is_null());
+        let (status, _) = ask(&f, "PUT", "/api/mode", json!({ "gone": true })).await;
+        assert_eq!(status, 422);
     }
 
     #[tokio::test]

@@ -9,7 +9,7 @@ use axum::extract::{Path, State};
 use axum::http::HeaderMap;
 use config::General;
 use events::{Events, People};
-use notify::{Follower, Link, Message, News, Rules, Sender};
+use notify::{Follower, Link, Message, Mode, News, Rules, Sender};
 use serde_json::{Value, json};
 
 use crate::settings::{Patch, Refusal, change_general, internal, refuse};
@@ -98,13 +98,14 @@ pub async fn run(app: Shared) {
             cameras = status;
         }
 
+        let mode = app.mode.now();
         let mut found = Found::default();
         if config.detect.enabled && config.storage.events_db().exists() {
             let (memory, config) = (memory.clone(), config.clone());
             let look = move |db: &Events| {
                 let mut memory = memory.lock().unwrap_or_else(PoisonError::into_inner);
                 let (follower, rules) = &mut *memory;
-                look(db, &config, follower, rules)
+                look(db, &config, &mode, follower, rules)
             };
             match app.events.query(look).await {
                 Ok(new) => found = new,
@@ -120,6 +121,7 @@ pub async fn run(app: Shared) {
         if let Some(link) = &mut link {
             link.publish(
                 &config,
+                &mode,
                 &found.present,
                 &cameras,
                 &found.news,
@@ -132,6 +134,7 @@ pub async fn run(app: Shared) {
 fn look(
     db: &Events,
     config: &config::Config,
+    mode: &Mode,
     follower: &mut Follower,
     rules: &mut Rules,
 ) -> index::Result<Found> {
@@ -142,7 +145,7 @@ fn look(
         .then(|| People::open_read_only(&names))
         .transpose()?;
     let news = follower.look(now, db, people.as_ref())?;
-    let mut messages = rules.events(now, config, follower);
+    let mut messages = rules.events(now, config, mode, follower);
     let mut pictures = HashMap::new();
     if config.mqtt.is_some() {
         for News { event, .. } in &news {
