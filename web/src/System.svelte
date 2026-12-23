@@ -273,5 +273,9 @@
     .more {
       display: none;
     }
+    th,
+    td {
+      padding-left: 8px;
+    }
   }
 </style>
