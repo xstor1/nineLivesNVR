@@ -62,13 +62,13 @@ export function alone(mode: Overview["mode"], now: number, seen: number): { rang
   return to <= seen || to - from < SHORTEST || now - to > DAY ? undefined : { range: [Math.max(from, seen), to], over: true };
 }
 
-/** "3 people, 1 car" */
+/** "people 3×, car 1×": the same person can come three times, so it is not "3 people". */
 export function countText(events: Found[]): string {
   const counts = new Map<ObjectName, number>();
   for (const e of events) counts.set(e.object, (counts.get(e.object) ?? 0) + 1);
   return [...counts]
     .toSorted((a, b) => b[1] - a[1])
-    .map(([o, n]) => `${n} ${OBJECTS[o][n === 1 ? 0 : 1].toLowerCase()}`)
+    .map(([o, n]) => `${OBJECTS[o][n === 1 ? 0 : 1].toLowerCase()} ${n}×`)
     .join(", ");
 }
 

@@ -35,7 +35,7 @@ test("whoever is away sees what is new since they looked", () => {
 
 test("events are counted by kind", () => {
   const events = ["car", "person", "person"].map((object) => ({ object }) as Found);
-  assert.equal(countText(events), "2 people, 1 car");
+  assert.equal(countText(events), "people 2×, car 1×");
 });
 
 test("a rehearsal says how much it would be", () => {
