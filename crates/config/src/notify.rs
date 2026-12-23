@@ -131,6 +131,13 @@ impl Notify {
         format!("{:02}:{:02}", clock / 60, clock % 60)
     }
 
+    /// What is wrong with it.
+    pub fn problems(&self) -> Vec<String> {
+        let mut problems = Vec::new();
+        self.check(&mut problems);
+        problems
+    }
+
     pub(crate) fn check(&self, problems: &mut Vec<String>) {
         let mut wrong = |text: &str| problems.push(format!("message {:?}: {text}", self.name));
         let length = self.name.trim().chars().count();

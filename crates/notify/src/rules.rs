@@ -96,6 +96,27 @@ fn wants(rule: &Notify, event: &Event) -> bool {
         && (rule.zones.is_empty() || event.zones.iter().any(|z| rule.zones.contains(z)))
 }
 
+/// Which of these events, the oldest first, would have been told. Whether
+/// somebody was at home then is not known, so it does not count.
+pub fn rehearse<'a>(rule: &Notify, events: &'a [Event], second_check: bool) -> Vec<&'a Event> {
+    let mut told: HashMap<&str, i64> = HashMap::new();
+    #[allow(clippy::cast_possible_truncation, reason = "checked in config")]
+    let pause = (rule.pause_s * 1000.0) as i64;
+    let mut wanted = Vec::new();
+    for event in events {
+        let doubted = event.description.as_ref().is_some_and(|d| !d.confirmed);
+        let last = told.get(event.camera.as_str());
+        let soon = last.is_some_and(|t| event.start_ms - t < pause);
+        let fits = wants(rule, event) && rule.awake(event.start_ms);
+        if !fits || soon || (rule.checked && second_check && doubted) {
+            continue;
+        }
+        told.insert(&event.camera, event.start_ms);
+        wanted.push(event);
+    }
+    wanted
+}
+
 fn camera_title(config: &Config, name: &str) -> String {
     let known = config.cameras.iter().find(|c| c.name == name);
     known.map_or_else(|| name.to_owned(), |c| c.title.clone())
@@ -591,5 +612,34 @@ mod tests {
         assert_eq!(told[0].title, "Nothing is being recorded");
         assert_eq!(told[0].link.as_deref(), Some("http://nvr:8080/#system"));
         assert_eq!(config("", false).notify[0].format, config::Format::Ntfy);
+    }
+
+    #[test]
+    fn a_rule_is_tried_on_what_has_happened() {
+        let seen = |start_ms: i64, camera: &str, confirmed: bool| Event {
+            camera: camera.into(),
+            start_ms,
+            description: Some(Description {
+                text: String::new(),
+                confirmed,
+            }),
+            ..event(1, start_ms)
+        };
+        let events = [
+            seen(T0, "gate", true),
+            seen(T0 + 30_000, "gate", true),
+            seen(T0 + 30_000, "yard", true),
+            seen(T0 + 70_000, "gate", false),
+            seen(T0 + 80_000, "gate", true),
+        ];
+        let count = |rule: &str, check: bool| {
+            let config = config(rule, false);
+            rehearse(&config.notify[0], &events, check).len()
+        };
+        assert_eq!(count("", true), 3, "one each minute, without doubts");
+        assert_eq!(count("cameras = [\"yard\"]", true), 1);
+        assert_eq!(count("pause_s = 0\nchecked = false", true), 5);
+        assert_eq!(count("pause_s = 0", false), 5, "nobody has checked");
+        assert_eq!(count("objects = [\"car\"]", true), 0);
     }
 }

@@ -208,6 +208,10 @@ impl Storage {
     pub fn mode_file(&self) -> PathBuf {
         self.data.join("mode.json")
     }
+    /// How it switches by itself, and whose phones belong here.
+    pub fn home_file(&self) -> PathBuf {
+        self.data.join("home.json")
+    }
     /// Names of people and number plates.
     pub fn known_db(&self) -> PathBuf {
         self.data.join("known.db")

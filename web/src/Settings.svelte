@@ -6,6 +6,7 @@
   import { type ObjectName, OBJECTS } from "./events.ts";
   import Header from "./Header.svelte";
   import { KEYS } from "./keys.ts";
+  import HomeAway from "./HomeAway.svelte";
   import Messages from "./Messages.svelte";
   import { mayLeave, menu, nothing } from "./menu.svelte.ts";
   import { SETTINGS as PARTS } from "./pages.ts";
@@ -52,10 +53,11 @@
     if (changed) saved = false;
   });
   let unsaved = $state(false);
+  let planning = $state(false);
   $effect(() => {
     menu.unsaved = (to) => {
       // Other parts of the settings are still the same page, except for a message that is being written.
-      const lost = unsaved || (changed && !busy && !to.startsWith("#settings"));
+      const lost = unsaved || planning || (changed && !busy && !to.startsWith("#settings"));
       return lost ? "Your changes have not been saved. Leave them?" : "";
     };
     return () => void (menu.unsaved = nothing);
@@ -316,6 +318,7 @@
         if (general) general = { ...general, messages: now.messages, notices: now.notices };
       }}
     />
+    <HomeAway bind:unsaved={planning} />
   {/if}
   <form
     onsubmit={(e) => {

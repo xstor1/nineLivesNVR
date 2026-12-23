@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { formOfRule, patchOfRule, type Rule, secretTopic, summary, wrongInRule } from "./messages.ts";
+import { formOfRule, patchOfRule, type Rule, secretTopic, summary, trialOfRule, wrongInRule } from "./messages.ts";
 
 const place = { web: "http://nvr:8080", timezone: "Europe/Prague" };
 
@@ -38,4 +38,13 @@ test("a rule is told in one line", () => {
 test("a topic cannot be guessed", () => {
   const topic = secretTopic(new Uint8Array([0, 31, 32, 255]));
   assert.equal(topic, "ninelives-a9a9");
+});
+
+test("only what decides about events is tried on the past", () => {
+  const form = formOfRule({ name: "phone", host: "ntfy.sh", token: true, from: "22:00", to: "06:00", when: "away" });
+  const wanted = trialOfRule(form, "Europe/Prague");
+  assert.deepEqual([wanted?.from, wanted?.timezone, wanted?.pause_s], ["22:00", "Europe/Prague", 60]);
+  assert.ok(!["url", "token", "name", "when"].some((k) => k in (wanted ?? {})));
+  assert.equal(trialOfRule({ ...form, pause: "soon" }, "UTC"), undefined);
+  assert.equal(trialOfRule({ ...form, events: false }, "UTC"), undefined);
 });

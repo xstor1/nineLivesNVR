@@ -1,11 +1,12 @@
 <script lang="ts">
-  /** What happened while nobody looked, on the first page. */
+  /** What happened while nobody was at home, or while nobody looked, on the first page. */
   import { untrack } from "svelte";
   import { getEvents, markSeen, type Overview } from "./api.ts";
   import EventPicture from "./EventPicture.svelte";
-  import { eventLink, hasRecording, namesOf, type Visit, visits } from "./events.ts";
+  import { choiceAddress, eventLink, hasRecording, isDoubtful, namesOf, type Visit, visits } from "./events.ts";
+  import { alone, countText } from "./home.ts";
   import { time } from "./now.svelte.ts";
-  import { clock, moment } from "./time.ts";
+  import { clock, moment, type Range } from "./time.ts";
 
   let { overview, onseen }: { overview: Overview; onseen: () => void } = $props();
 
@@ -14,10 +15,32 @@
   let list = $state.raw<Visit[]>();
   let count = $state(untrack(() => overview.new?.count ?? 0));
   let until = 0;
+  /** Without anybody at home, and what happened then in a few words. */
+  let away = $state.raw<{ range: Range; over: boolean; text: string }>();
+  /** Everybody comes home to the same events, so each browser keeps what it has shown. */
+  const SEEN = "nvr.away-seen";
+  function seenUntil(): number {
+    try {
+      return Number(localStorage.getItem(SEEN)) || 0;
+    } catch {
+      return 0;
+    }
+  }
   const cameras = $derived(new Map(overview.cameras.map((c) => [c.name, c])));
 
   async function load() {
     const [news, now] = [overview.new, time.now];
+    const gone = alone(overview.mode, now, seenUntil());
+    if (gone) {
+      const page = await getEvents(`periods=${gone.range.map(Math.round).join("-")}`, { limit: 200 }).catch(() => undefined);
+      const events = page?.events.filter((e) => cameras.has(e.camera) && !isDoubtful(e)) ?? [];
+      if (events.length) {
+        until = gone.range[1];
+        [away, count] = [{ ...gone, text: `${countText(events)}${page?.next ? " and more" : ""}` }, events.length];
+        return void (list = visits(events).slice(0, MOST));
+      }
+    }
+    away = undefined;
     if (!news?.count) return void ([count, list] = [0, []]);
     const page = await getEvents("", { limit: 100 }).catch(() => undefined);
     if (!page) return void ([count, list] = [0, []]);
@@ -29,6 +52,13 @@
 
   async function seen() {
     [count, list] = [0, []];
+    if (away) {
+      try {
+        localStorage.setItem(SEEN, String(until));
+      } catch {
+        // It only comes again the next time.
+      }
+    }
     await markSeen(until).catch(() => {});
     onseen();
   }
@@ -38,11 +68,16 @@
 <svelte:document onvisibilitychange={() => !document.hidden && load()} />
 
 {#if count}
-  <section aria-label="Since you looked last">
+  {const title = $derived(!away ? "Since you looked last" : away.over ? "While nobody was at home" : "While nobody is at home")}
+  <section aria-label={title}>
     <header>
-      <h2>Since you looked last</h2>
-      <span class="mute digits">{count > 99 ? "99+" : count} {count === 1 ? "event" : "events"}</span>
-      <a class="small" href="#events">Show all</a>
+      <h2>{title}</h2>
+      <span class="mute digits">
+        {#if away}
+          {moment(away.range[0], time.now)}{away.over ? `–${clock(away.range[1], false)}` : " until now"}: {away.text}
+        {:else}{count > 99 ? "99+" : count} {count === 1 ? "event" : "events"}{/if}
+      </span>
+      <a class="small" href="#events{away ? choiceAddress({ objects: [], cameras: [], during: away.range }) : ''}">Show all</a>
       <button class="small" type="button" disabled={!list} onclick={seen}>Mark as seen</button>
     </header>
     <div class="row">

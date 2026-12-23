@@ -74,6 +74,7 @@ test("a choice survives the address", () => {
     day: at(5, 0),
     until: at(7, 0),
     hours: [22 * 60, 6 * 60 + 30] as [number, number],
+    during: undefined,
     long: 10,
     text: "café & dog",
     like: [7, 9],
@@ -295,4 +296,14 @@ test("a glance shows the best moment of a long event and all of a short one", ()
   // What has not been recorded yet cannot be shown, but nothing is empty.
   const [from, to] = glance(event(3, start), start + 100);
   assert.ok(from < to && to <= start + 100);
+});
+
+test("an exact time can be shown until a day is chosen", () => {
+  const [from, to] = [1_798_000_000_000, 1_798_030_000_000];
+  const choice = parseChoice(`during=${from}-${to}`);
+  assert.deepEqual(choice.during, [from, to]);
+  assert.equal(choiceAddress(choice), `?during=${from}-${to}`);
+  assert.equal(choiceQuery(choice, to), `periods=${from}-${to}`);
+  assert.equal(parseChoice(`during=${from}-${to}&day=2026-12-01`).during, undefined);
+  for (const wrong of [`${to}-${from}`, "1-2", "x"]) assert.equal(parseChoice(`during=${wrong}`).during, undefined);
 });

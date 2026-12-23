@@ -3,6 +3,7 @@
 import type { Found, Mark, Overview, Page } from "./api.ts";
 import { spotFrom } from "./spot.ts";
 import {
+  clock,
   dayName,
   MINUTE,
   moment,
@@ -54,6 +55,8 @@ export interface Choice {
   until?: number;
   /** Only this part of every day, in minutes after midnight. A night belongs to the day it begins. */
   hours?: [from: number, to: number];
+  /** Exactly this time, such as when nobody was at home. A chosen day counts instead. */
+  during?: Range;
   /** Leaves out what was shorter, in seconds. */
   long?: number;
   /** What should be in the picture. */
@@ -88,6 +91,10 @@ function parseHours(text: string): [number, number] | undefined {
   const hours: [number, number] = [from[0] * 60 + from[1], to[0] * 60 + to[1]];
   return hours[0] === hours[1] ? undefined : hours;
 }
+function parseDuring(text: string): Range | undefined {
+  const [, from, to] = (/^(\d{12,14})-(\d{12,14})$/.exec(text) ?? []).map(Number);
+  return from && to && from < to ? [from, to] : undefined;
+}
 const two = (n: number) => String(n).padStart(2, "0");
 /** 90 is 01:30. */
 export const hoursText = (minutes: number): string => `${two(Math.floor(minutes / 60))}:${two(minutes % 60)}`;
@@ -109,6 +116,7 @@ export function parseChoice(address: string): Choice {
     day: day ?? until,
     until: until === day ? undefined : until,
     hours: parseHours(values.get("hours") ?? ""),
+    during: day === undefined && until === undefined ? parseDuring(values.get("during") ?? "") : undefined,
     long: Math.floor(Math.max(Number(values.get("long")) || 0, 0)) || undefined,
     text: values.get("text")?.trim() || undefined,
     like: numbers("like"),
@@ -127,7 +135,7 @@ export function dateText(ms: number): string {
 }
 
 export function choiceAddress(choice: Choice): string {
-  const { objects, cameras, zone, day, until, hours, long, text: question, like, unlike, spot, sure, person, plate } = choice;
+  const { objects, cameras, zone, day, until, hours, during, long, text: question, like, unlike, spot, sure, person, plate } = choice;
   const values = new URLSearchParams();
   if (question) values.set("text", question);
   if (spot) values.set("spot", spot);
@@ -139,6 +147,7 @@ export function choiceAddress(choice: Choice): string {
   if (day !== undefined) values.set("day", dateText(day));
   if (day !== undefined && until !== undefined) values.set("until", dateText(until));
   if (hours) values.set("hours", hours.map(hoursText).join("-"));
+  if (during && day === undefined && !hours) values.set("during", during.map(Math.round).join("-"));
   if (long) values.set("long", String(long));
   if (sure) values.set("sure", "1");
   if (person) values.set("person", person);
@@ -184,8 +193,8 @@ export const DAYS = 31;
 const MOST_DAYS = 62;
 
 /** The times to search. Days with a clock change are shorter or longer, so the calendar counts. */
-export function periods({ day, until, hours }: Choice, now: number): Range[] {
-  if (day === undefined && !hours) return [];
+export function periods({ day, until, hours, during }: Choice, now: number): Range[] {
+  if (day === undefined && !hours) return during ? [[Math.round(during[0]), Math.round(during[1])]] : [];
   const last = startOfDay(until ?? day ?? now);
   if (!hours) return [[startOfDay(day ?? now), startOfDay(last, 1)]];
   const [from, to] = hours;
@@ -243,7 +252,8 @@ export const lastNight = (now: number): Pick<Choice, "day" | "until" | "hours"> 
 });
 
 /** The chosen time in a few words. */
-export function timeText({ day, until, hours }: Choice, now: number): string {
+export function timeText({ day, until, hours, during }: Choice, now: number): string {
+  if (during && day === undefined && !hours) return `${moment(during[0], now)}–${clock(during[1], false)}`;
   const name = (ms: number) =>
     startOfDay(ms) === startOfDay(now) ? "Today" : startOfDay(ms) === startOfDay(now, -1) ? "Yesterday" : shortDay(ms, now);
   const days = day === undefined ? "" : until === undefined ? name(day) : `${name(day)} to ${name(until).replace(/^[TY]/, (c) => c.toLowerCase())}`;

@@ -154,7 +154,26 @@ two minutes.
 **At home and away.** A rule can be for *When away* only, so that the garden tells you about people while nobody is there and
 stays silent while children play in it. Then the menu shows *At home* or *Away* at the bottom, on a phone under *More*;
 press it to switch. What began before you pressed *Away* is left out, so you may still walk past the cameras. It is the same
-for everybody who uses this installation and does not switch by itself.
+for everybody who uses this installation.
+
+It can also switch **by itself**, under *Home and away* on the same page of settings:
+
+- *By phones*: open this page on each phone in the Wi-Fi at home, enter whose it is and press *Add this device*. Away begins
+  when none of them has been in the network for ten minutes, and home within about half a minute after the first one is back.
+  There is no app, nothing leaves your network, and it does not matter whether the phone knows where it is. The list tells
+  who is at home, so you see what it is based on.
+- *By a plan*: days and times at which nobody is at home.
+
+If you switch by hand, that holds until somebody comes or the last one leaves, or until the next time in the plan. If the
+server loses the network, nobody counts as gone. For phones, the server and the Wi-Fi have to be in the same network. The
+phone needs a fixed Wi-Fi address for this network, which is what iPhones and Android do unless you choose *rotating*. A
+phone that is left at home keeps everything at home, and so does one whose owner is asleep.
+
+After you come home, the first page begins with **what happened while nobody was there**.
+
+**How many messages would that be?** While you set up a rule, the page tries it on the last seven days: how many it would have
+sent, from which camera most, and the pictures of the latest. Change the zone or the hours and see the number change, before
+your phone rings all night.
 
 At the same place messages can be **paused** for an hour, until morning or for a day. Failures are still told, and what was
 seen in the meantime is in *Events* but not sent later.

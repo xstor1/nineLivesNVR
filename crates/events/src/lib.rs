@@ -532,6 +532,12 @@ impl Events {
         Ok(filter.words.is_empty().then(|| terms(&filter)))
     }
 
+    /// When the oldest event began.
+    pub fn first_ms(&self) -> Result<Option<i64>> {
+        let sql = "SELECT min(start_ms) FROM event";
+        self.conn.query_row(sql, [], |row| row.get(0))
+    }
+
     /// The newest events first.
     pub fn list(&self, filter: &Filter) -> Result<Vec<Event>> {
         let Some((terms, mut values)) = self.terms(filter)? else {
