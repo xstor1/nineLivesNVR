@@ -10,9 +10,7 @@
     if (known) return known.url;
     const found = await getGlimpse(camera, at);
     if (!found) return undefined;
-    const url = URL.createObjectURL(found.video);
-    kept.add({ camera, covers: found.covers, url });
-    return url;
+    return kept.add({ camera, covers: found.covers, url: URL.createObjectURL(found.video) }).url;
   }
 </script>
 

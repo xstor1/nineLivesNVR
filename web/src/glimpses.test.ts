@@ -20,8 +20,19 @@ test("only the pictures used last are kept", () => {
   assert.deepEqual(forgotten, ["1"]);
   assert.equal(all.find("a", 0)?.url, "0");
   all.add({ camera: "a", covers: [MOST, MOST + 5], url: "longer" });
-  assert.deepEqual(forgotten, ["1", "new"]);
+  assert.deepEqual(forgotten, ["1", "2"]);
   assert.equal(all.find("a", MOST + 4)?.url, "longer");
+});
+
+test("two that ask for the same at once get the same picture", () => {
+  const forgotten: string[] = [];
+  const all = new Glimpses((url) => forgotten.push(url));
+  assert.equal(all.add({ camera: "a", covers: [0, 9], url: "first" }).url, "first");
+  assert.equal(all.add({ camera: "a", covers: [0, 9], url: "second" }).url, "first");
+  assert.deepEqual(forgotten, ["second"]);
+  // A page may still show the shorter one.
+  assert.equal(all.add({ camera: "a", covers: [0, 12], url: "longer" }).url, "longer");
+  assert.deepEqual(forgotten, ["second"]);
 });
 
 test("only two pictures are loaded at once, in the order they were asked for", async () => {

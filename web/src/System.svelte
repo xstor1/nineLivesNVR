@@ -81,7 +81,7 @@
         : []),
       ...disks.map((disk) =>
         share(
-          `Disk with ${disk.uses.map((use) => USES[use]).join(" and ")}`,
+          `Disk with ${new Intl.ListFormat("en-GB").format(disk.uses.map((use) => USES[use]))}`,
           disk.now.busy,
           disk.series.busy,
           facts(`Writes ${speed(disk.now.write)}`, `reads ${speed(disk.now.read)}`, `${bytes(disk.free_bytes)} free of ${bytes(disk.total_bytes)}`),

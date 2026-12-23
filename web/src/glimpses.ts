@@ -46,12 +46,19 @@ export class Glimpses {
     return found;
   }
 
-  add(glimpse: Glimpse): void {
-    // One that was still being recorded covers more now.
-    const same = this.#list.findIndex((g) => g.camera === glimpse.camera && g.covers[0] === glimpse.covers[0]);
-    const old = same < 0 ? undefined : this.#list.splice(same, 1)[0];
+  /** Returns the one to use. Two may ask for the same at once, and what the first got must stay. */
+  add(glimpse: Glimpse): Glimpse {
+    const same = this.#list.find(
+      (g) => g.camera === glimpse.camera && g.covers[0] === glimpse.covers[0] && g.covers[1] >= glimpse.covers[1],
+    );
+    if (same) {
+      this.#forget(glimpse.url);
+      return same;
+    }
+    // One that was still being recorded covers more now. The old one may be on the page.
     this.#list.push(glimpse);
     const gone = this.#list.length > MOST ? this.#list.shift() : undefined;
-    for (const g of [old, gone]) if (g) this.#forget(g.url);
+    if (gone) this.#forget(gone.url);
+    return glimpse;
   }
 }

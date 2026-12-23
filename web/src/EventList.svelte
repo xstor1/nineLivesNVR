@@ -247,6 +247,9 @@
   {#snippet detail()}{searching
       ? "Closest to the description first"
       : filtered ? "Filtered, newest first" : "Newest first"}{unseen ? `, ${unseen > 99 ? "more than 99" : unseen} new` : ""}{/snippet}
+  {#snippet actions()}
+    {#if unseen && !searching}<button class="button" type="button" onclick={allSeen}>Mark all as seen</button>{/if}
+  {/snippet}
 </Header>
 
 {#if trouble}<p class="card trouble">{trouble}</p>{/if}
@@ -272,10 +275,6 @@
 {/if}
 
 <Filters {overview} {choice} />
-
-{#if unseen && !searching}
-  <button class="button seen" type="button" onclick={allSeen}>Mark all as seen</button>
-{/if}
 
 {#if loaded !== query && !failed}
   <p class="mute empty">{searching ? "Searching…" : "Loading…"}</p>
@@ -484,9 +483,6 @@
   }
   .more {
     justify-self: center;
-  }
-  .seen {
-    justify-self: end;
   }
   .dot {
     display: inline-block;
