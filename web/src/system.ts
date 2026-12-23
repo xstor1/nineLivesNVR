@@ -10,10 +10,9 @@ const or = (value: number | null | undefined, text: (value: number) => string): 
 export const percent = (share: number | null | undefined): string =>
   or(share, (s) => (s > 0 && s < 0.01 ? "<1 %" : `${Math.round(s * 100)} %`));
 export const bytes = (value: number | null | undefined): string => or(value, size);
-export const speed = (value: number | null | undefined): string =>
-  or(value, (v) => `${v > 0 && v < 1e7 ? (v / 1e6).toFixed(1) : Math.round(v / 1e6)} MB/s`);
-export const megabits = (value: number | null | undefined): string =>
-  or(value, (v) => `${v > 0 && v < 1e7 ? (v / 1e6).toFixed(1) : Math.round(v / 1e6)} Mbit/s`);
+const millions = (v: number): string => (v >= 5e4 && v < 1e7 ? (v / 1e6).toFixed(1) : `${Math.round(v / 1e6)}`);
+export const speed = (value: number | null | undefined): string => or(value, (v) => `${millions(v)} MB/s`);
+export const megabits = (value: number | null | undefined): string => or(value, (v) => `${millions(v)} Mbit/s`);
 export const rate = (value: number | null | undefined): string => or(value, (v) => v.toFixed(1));
 export const count = (value: number | null | undefined): string => or(value, (v) => Math.round(v).toLocaleString("en"));
 

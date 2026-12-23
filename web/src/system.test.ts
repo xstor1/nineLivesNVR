@@ -4,7 +4,7 @@ import { ceiling, count, facts, highest, lines, megabits, percent, rate, skipped
 
 test("numbers are short and what is not known is a dash", () => {
   assert.deepEqual([0, 0.004, 0.126, 1, null, undefined].map(percent), ["0 %", "<1 %", "13 %", "100 %", "–", "–"]);
-  assert.deepEqual([0, 340_000, 45_300_000, null].map(speed), ["0 MB/s", "0.3 MB/s", "45 MB/s", "–"]);
+  assert.deepEqual([0, 20_000, 340_000, 45_300_000, null].map(speed), ["0 MB/s", "0 MB/s", "0.3 MB/s", "45 MB/s", "–"]);
   assert.equal(megabits(136_400_000), "136 Mbit/s");
   assert.equal(rate(12.04), "12.0");
   assert.equal(count(17_241.4), "17,241");

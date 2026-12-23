@@ -68,6 +68,27 @@ minutes. It did not connect to the camera itself but to the restream of the prod
   a gap of 1.2 s. It has not been tried on the real camera yet. The cause of the loss remains.
 - Detection found nothing in this time; nothing can be said about its accuracy.
 
+### All cameras of the owner
+
+Since 2026-12-23, 09:00 UTC, `nvr` records and analyses all 16 cameras (H.264, 3840×2160, 12 pictures/s) directly, and
+Frigate is switched off. The numbers below come from the first half hour, so they say nothing about weeks.
+
+- **Detection was late and dropped pictures.** The cameras do not say in their stream that they never reorder pictures,
+  so the decoder waited for up to 16 more before it gave one out. Four cameras dropped 22 to 25 % of the chosen
+  pictures and results came after 1.1 s. No simulated camera had shown this. Now pictures are taken as soon as they are
+  decoded, unless their times prove another order: 0.03 % dropped, 0.13 s.
+- **The overview stayed dark** for the same reason: a browser does not show a single key frame of such a stream. The
+  promise is now added to the live video on its way to the browser. All visible tiles showed a picture at once.
+- **Two cameras lost some 100,000 packets each in the first six minutes**, with gaps of
+  up to 7.8 s, also with Frigate off. Later they lost none or few. Frigate had gaps in the same two. The cause is
+  **not known**; cable, switch and camera have to be looked at.
+- Short gaps of 0.2 to 0.8 s without lost packets, most in one camera, come when a camera changes between 12 and 12.5
+  pictures/s and sends new parameters. go2rtc saw pauses of up to 0.32 s in the same stream, so at least most of the
+  gap is made by the camera.
+- Recording takes 6 to 8 % and analysis 6 to 15 % of one processor core, the analysis 0.7 GB of graphics memory.
+  Whether memory grows over days has to be watched.
+- The accuracy of detection on these cameras has **not been measured**.
+
 ## The web since then
 
 Two simulated people, a householder and a guard, were asked to do their work with the page, and a third looked for what
@@ -86,6 +107,8 @@ other recorders can do and this one cannot. These were language models, not peop
 - Tiles say what is in front of the camera right now.
 - A search looks for the words in the descriptions, too, and admits when nothing seems to fit. The limit for that
   sentence comes from two questions on the demo, so it is a guess.
+- A page shows how busy the processor, memory, disks and graphics card are, what each process takes and what each camera
+  sends, over up to 24 hours. The history is only in memory and starts anew with the web server.
 - A page tells what the recordings take, by camera, and for how many days the disk is enough.
 - Zones and ignored areas are drawn on the live picture. The page writes the lines for `nvr.toml`; it changes nothing
   by itself. Lines made by it were put into the demo, and new events carried the name of the zone.

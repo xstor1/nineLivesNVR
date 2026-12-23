@@ -164,10 +164,10 @@
           <tr class="small mute">
             <th scope="col">Camera</th>
             <th scope="col">Pictures per second</th>
-            <th scope="col">Speed</th>
+            <th scope="col" class="more">Speed</th>
             <th scope="col">Packets lost per minute</th>
-            <th scope="col">Checked for motion per second</th>
-            <th scope="col">Seen by the model per second</th>
+            <th scope="col" class="more">Checked for motion per second</th>
+            <th scope="col" class="more">Seen by the model per second</th>
             <th scope="col">Skipped</th>
           </tr>
         </thead>
@@ -176,10 +176,10 @@
             <tr>
               <th scope="row"><a href="#camera/{c.name}">{c.title}</a></th>
               <td class="digits">{rate(c.fps)}</td>
-              <td class="digits">{megabits(c.bits_per_s)}</td>
+              <td class="digits more">{megabits(c.bits_per_s)}</td>
               <td class={["digits", c.lost_per_min && "red"]}>{count(c.lost_per_min)}</td>
-              <td class="digits">{rate(c.watched_fps)}</td>
-              <td class="digits">{rate(c.model_fps)}</td>
+              <td class="digits more">{rate(c.watched_fps)}</td>
+              <td class="digits more">{rate(c.model_fps)}</td>
               <td class="digits">{percent(skipped(c))}</td>
             </tr>
           {/each}
@@ -270,8 +270,8 @@
     section {
       padding: 16px;
     }
-    .wide table {
-      min-width: 720px;
+    .more {
+      display: none;
     }
   }
 </style>

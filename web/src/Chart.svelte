@@ -45,7 +45,7 @@
   onpointerdown={point}
   onpointerleave={() => (at = undefined)}
 >
-  <span class="small mute scale">{text(max)}</span>
+  {#if at === undefined}<span class="small mute scale">{text(max)}</span>{/if}
   <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
     <path class="grid" d="M0 0H100M0 50H100M0 100H100" />
     <path class="area" d={drawn.area} />
@@ -117,7 +117,7 @@
   }
   .tip {
     position: absolute;
-    bottom: calc(100% + 6px);
+    top: 4px;
     z-index: 1;
     padding: 4px 8px;
     border-radius: 8px;
