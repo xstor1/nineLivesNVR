@@ -33,6 +33,33 @@ export function moveEnd([from, to]: Range, at: number): Range {
   return ms > from ? [from, ms] : [ms - kept, ms];
 }
 
+/** What is held on the time bar: one of the ends, or the part as a whole. */
+export type Grip = "start" | "end" | "part";
+
+/** Drags an end or the whole part to a time. Ends never pass each other. */
+export function drag([from, to]: Range, grip: Grip, at: number, now: number): Range {
+  const ms = Math.floor(at);
+  if (grip === "start") return [Math.max(Math.min(ms, to - SECOND), 0), to];
+  if (grip === "end") return [from, Math.max(Math.min(ms, Math.floor(now)), from + SECOND)];
+  const start = Math.max(Math.min(ms, Math.floor(now) - (to - from)), 0);
+  return [start, start + to - from];
+}
+
+/** The closest of the points if it is near enough, otherwise the time itself. */
+export function snap(ms: number, points: number[], reach: number): number {
+  let best = ms;
+  for (const p of points) {
+    if (Math.abs(p - ms) <= (best === ms ? reach : Math.abs(best - ms))) best = p;
+  }
+  return best;
+}
+
+/** The first length of the bar on which a part can be held well; the present one if it is good. */
+export function fitting(length: number, span: number, spans: readonly number[]): number {
+  const good = (s: number) => length >= s * 0.06 && length <= s * 0.7;
+  return good(span) ? span : (spans.find((s) => length <= s * 0.7) ?? span);
+}
+
 /** Why a part cannot be downloaded or kept; empty if it can. */
 export function refused(ms: number, recorded: boolean, keeps: boolean): { download: string; keep: string } {
   if (!recorded) {

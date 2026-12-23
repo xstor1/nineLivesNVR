@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { around, aroundEvent, fileName, lasts, LONGEST, moveEnd, moveStart, refused } from "./save.ts";
+import { around, aroundEvent, drag, fileName, fitting, lasts, LONGEST, moveEnd, moveStart, refused, snap } from "./save.ts";
 
 const now = 10_000_000;
 
@@ -23,6 +23,38 @@ test("an end that passes the other one takes it along", () => {
   assert.deepEqual(moveEnd([100_000, 160_000], 50_000), [-10_000, 50_000]);
   const [from, to] = moveStart([0, 9 * LONGEST], 9 * LONGEST, 99 * LONGEST);
   assert.equal(to - from, LONGEST, "never longer than what can be saved");
+});
+
+test("dragged ends stop at each other and at the present", () => {
+  const part: [number, number] = [100_000, 160_000];
+  assert.deepEqual(drag(part, "start", 50_000.7, now), [50_000, 160_000]);
+  assert.deepEqual(drag(part, "start", 170_000, now), [159_000, 160_000]);
+  assert.deepEqual(drag(part, "start", -5, now), [0, 160_000]);
+  assert.deepEqual(drag(part, "end", 90_000, now), [100_000, 101_000]);
+  assert.deepEqual(drag(part, "end", now + 9, now), [100_000, now]);
+});
+
+test("a part keeps its length when it is moved", () => {
+  const part: [number, number] = [100_000, 160_000];
+  assert.deepEqual(drag(part, "part", 30_000, now), [30_000, 90_000]);
+  assert.deepEqual(drag(part, "part", now, now), [now - 60_000, now]);
+  assert.deepEqual(drag(part, "part", -1, now), [0, 60_000]);
+});
+
+test("ends stick to the closest event only when it is near", () => {
+  assert.equal(snap(100, [90, 97, 120], 10), 97);
+  assert.equal(snap(100, [97, 101], 10), 101);
+  assert.equal(snap(100, [89, 111], 10), 100);
+  assert.equal(snap(100, [], 10), 100);
+});
+
+test("the bar gets a length on which the ends can be held", () => {
+  const spans = [600, 3600, 21_600];
+  assert.equal(fitting(60, 3600, spans), 600);
+  assert.equal(fitting(60, 600, spans), 600);
+  assert.equal(fitting(900, 600, spans), 3600);
+  assert.equal(fitting(900, 7200, spans), 7200);
+  assert.equal(fitting(99_999, 600, spans), 600);
 });
 
 test("an hour stays an hour with times from a player", () => {

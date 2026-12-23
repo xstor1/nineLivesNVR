@@ -32,6 +32,7 @@
     ["E", "All events of this camera"],
     ["P N", "Previous and next event"],
     ["S", "Save video or picture"],
+    ["I O", "Start and end of what is saved"],
     ["F", "Full screen"],
     ["1 to 99", "Show the camera with this number"],
     ["Esc", "Back to the page before"],
@@ -57,7 +58,7 @@
         ["gpu", "Graphics card", overview.load.gpu],
         ["cpu", "Processor", overview.load.cpu],
       ] as const
-    ).filter(([, , share]) => share !== null),
+    ).filter(([name, , share]) => name !== "gpu" || share !== null),
   );
   const icon = (name: string) => (name === "home" ? "cameras" : name) as IconName;
 
@@ -91,11 +92,11 @@
   <a class="brand" href="#home" onclick={go}>
     <Cat size={32} asleep={!overview.recorder.running} /><b>{app}</b>
   </a>
-  {#if loads.length}
+  {#if overview.recorder.running}
     <a class="loads digits" href="#system" onclick={go}>
       {#each loads as [name, title, share] (name)}
         <span class={{ high: (share ?? 0) >= 0.9 }} title="{title} {percent(share)} busy">
-          <Icon {name} size={15} /><span class="hidden">{title}</span>{percent(share)}
+          <Icon {name} size={14} /><span class="hidden">{title}</span>{percent(share)}
         </span>
       {/each}
     </a>
@@ -196,7 +197,7 @@
     flex: none;
     justify-content: space-between;
     margin: -8px 0 14px;
-    padding: 6px 14px;
+    padding: 6px 10px;
     border-radius: 10px;
     color: var(--mute);
     font-size: 12px;
@@ -206,7 +207,7 @@
   .loads > span {
     display: flex;
     align-items: center;
-    gap: 5px;
+    gap: 4px;
   }
   .loads:hover,
   .high {

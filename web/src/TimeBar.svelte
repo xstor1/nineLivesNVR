@@ -1,5 +1,6 @@
 <script lang="ts">
   import Glimpse from "./Glimpse.svelte";
+  import { drag, type Grip, lasts, snap } from "./save.ts";
   import {
     clock,
     DAY,
@@ -8,6 +9,7 @@
     MINUTE,
     type Range,
     recordedAt,
+    SECOND,
     startOfDay,
     ticks,
     view,
@@ -31,13 +33,18 @@
     preview?: number;
     /** Events, shown under the recordings. */
     marks?: { from: number; to: number; title: string }[];
-    /** A part that is being chosen. */
+    /** A part that is being chosen. Its ends can be dragged. */
     chosen?: Range;
+    /** The middle of the bar while a part is chosen; it does not follow the playback then. */
+    centre?: number;
+    /** The moment under the finger while the part is being changed. */
+    trimming?: number;
+    ontrim?: (grip: Grip) => void;
     onpick: (ms: number) => void;
   }
-  let { camera, ratio = 16 / 9, at, now, span = $bindable(), live = false, ranges, known, preview = $bindable(), marks = [], chosen, onpick }: Props = $props();
+  let { camera, ratio = 16 / 9, at, now, span = $bindable(), live = false, ranges, known, preview = $bindable(), marks = [], chosen = $bindable(), centre = $bindable(), trimming = $bindable(), ontrim, onpick }: Props = $props();
 
-  const SHORTEST = 10 * MINUTE;
+  const SHORTEST = 2 * MINUTE;
   /** Width of the small picture above the bar. */
   const BOX = 256;
   let width = $state(1000);
@@ -48,7 +55,9 @@
 
   const day = $derived(span >= DAY);
   const shown = $derived(preview ?? at);
-  const range = $derived(live && day ? view(now, span, true) : view(shown, span));
+  /** The bar stands still and the moment moves on it, instead of the other way round. */
+  const still = $derived(day || centre !== undefined);
+  const range = $derived(live && day ? view(now, span, true) : view(day ? shown : (centre ?? shown), span));
   const place = (ms: number) => ((ms - range[0]) / (range[1] - range[0])) * 100;
   const pixels = ([a, b]: Range) => ((place(b) - place(a)) / 100) * width;
   const cut = ([a, b]: Range): Range => [Math.max(a, range[0]), Math.min(b, range[1])];
@@ -79,6 +88,69 @@
 
   type Pointer = PointerEvent & { currentTarget: HTMLElement };
 
+  /** What is held of the chosen part, and how far from its time the finger is. */
+  let held = $state<Grip>();
+  let offset = 0;
+  let finger = 0;
+  /** Ends stick to these: what was seen, and where recordings begin and end. */
+  const edges = $derived([...marked.flatMap((m) => [m.from, m.to]), ...visible.flat()].filter((t) => t > range[0] && t < range[1]));
+  let bar = $state<HTMLElement>();
+
+  function grab(event: Pointer, grip: Grip) {
+    if (event.button !== 0 || !chosen || !bar || held) return;
+    event.stopPropagation();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    held = grip;
+    hover = undefined;
+    finger = event.clientX;
+    offset = timeAt(finger, bar.getBoundingClientRect()) - (grip === "end" ? chosen[1] : chosen[0]);
+    trimming = grip === "end" ? chosen[1] : chosen[0];
+  }
+  function pull(event: Pointer) {
+    if (!held) return;
+    event.stopPropagation();
+    if (event.clientX === finger) return;
+    finger = event.clientX;
+    trim(event.altKey);
+  }
+  function trim(exact = false) {
+    if (!held || !chosen || !bar) return;
+    const wanted = timeAt(finger, bar.getBoundingClientRect()) - offset;
+    const near = ((range[1] - range[0]) / width) * 7;
+    chosen = drag(chosen, held, exact ? wanted : snap(wanted, edges, near), now);
+    trimming = held === "end" ? chosen[1] : chosen[0];
+  }
+  function drop(event: Pointer) {
+    if (!held) return;
+    event.stopPropagation();
+    const grip = held;
+    held = undefined;
+    trimming = undefined;
+    ontrim?.(grip);
+  }
+  /** At the edge the bar moves on, so a part can become longer than what is seen. */
+  $effect(() => {
+    if (!held || day) return;
+    const timer = setInterval(() => {
+      const box = bar?.getBoundingClientRect();
+      if (!box || centre === undefined) return;
+      const [left, right] = [finger - box.left, box.right - finger];
+      const by = left < 28 ? Math.max(left, 0) - 28 : right < 28 ? 28 - Math.max(right, 0) : 0;
+      if (!by) return;
+      centre = Math.min(centre + by * (span / box.width) * 0.18, now);
+      trim(true);
+    }, 33);
+    return () => clearInterval(timer);
+  });
+  function nudge(event: KeyboardEvent, grip: Grip) {
+    const step = { ArrowLeft: -SECOND, ArrowRight: SECOND }[event.key];
+    if (!step || !chosen) return;
+    event.preventDefault();
+    event.stopPropagation();
+    chosen = drag(chosen, grip, (grip === "end" ? chosen[1] : chosen[0]) + step * (event.shiftKey ? 10 : 1), now);
+    ontrim?.(grip);
+  }
+
   function down(event: Pointer) {
     if (event.button !== 0) return;
     event.currentTarget.setPointerCapture(event.pointerId);
@@ -96,12 +168,13 @@
     hover = event.pointerType === "mouse" ? timeAt(event.clientX, box) : undefined;
     if (!pointers.has(event.pointerId)) return;
     pointers.set(event.pointerId, event.clientX);
+    if (held) return;
     if (pinch) return zoom(pinch.distance / distance(), pinch.span);
     if (!grip) return;
     if (Math.abs(event.clientX - grip.x) > 4) grip.moved = true;
     if (!grip.moved) return;
     hover = undefined;
-    const wanted = day
+    const wanted = still
       ? Math.min(Math.max(timeAt(event.clientX, box), range[0]), range[1] - 1)
       : grip.at - ((event.clientX - grip.x) / box.width) * span;
     preview = Math.min(wanted, now);
@@ -141,6 +214,7 @@
   aria-valuemax={range[1]}
   aria-valuenow={shown}
   aria-valuetext="{dayName(shown, now)}, {clock(shown)}"
+  bind:this={bar}
   bind:clientWidth={width}
   onpointerdown={down}
   onpointermove={move}
@@ -165,6 +239,8 @@
       <span class="recorded" style:left="{place(part[0])}%" style:width="{place(part[1]) - place(part[0])}%"></span>
     {/each}
     {#if chosen && chosen[1] > range[0] && chosen[0] < range[1]}
+      <span class="outside" style:left="0" style:width="{place(chosen[0])}%"></span>
+      <span class="outside" style:left="{place(chosen[1])}%" style:right="0"></span>
       <span class="chosen" style:left="{place(chosen[0])}%" style:width="{place(chosen[1]) - place(chosen[0])}%"></span>
     {/if}
     {#each marked as m, i (i)}
@@ -174,9 +250,58 @@
       <span class="now" style:left="{place(now)}%">Now</span>
     {/if}
   </div>
-  <svg class="slit" width="14" height="56" viewBox="0 0 14 56" aria-hidden="true" style:left="{place(shown)}%">
-    <path d="M7 2 C13 18 13 38 7 54 C1 38 1 18 7 2 Z" />
-  </svg>
+  {#if shown >= range[0] && shown <= range[1]}
+    <svg class="slit" width="14" height="56" viewBox="0 0 14 56" aria-hidden="true" style:left="{place(shown)}%">
+      <path d="M7 2 C13 18 13 38 7 54 C1 38 1 18 7 2 Z" />
+    </svg>
+  {/if}
+  {#if chosen}
+    {#each [["start", chosen[0], "Start of the part"], ["end", chosen[1], "End of the part"]] as const as [grip, ms, title] (grip)}
+      {#if ms >= range[0] && ms <= range[1]}
+        <div
+          class={["handle", grip, { held: held === grip }]}
+          style:left="{place(ms)}%"
+          role="slider"
+          tabindex="0"
+          aria-label={title}
+          aria-valuemin={range[0]}
+          aria-valuemax={range[1]}
+          aria-valuenow={ms}
+          aria-valuetext={clock(ms)}
+          onpointerdown={(e) => grab(e, grip)}
+          onpointermove={pull}
+          onpointerup={drop}
+          onpointercancel={drop}
+          onkeydown={(e) => nudge(e, grip)}
+        >
+          <i></i>
+          {#if held === grip}<span class="time">{clock(ms)}</span>{/if}
+        </div>
+      {/if}
+    {/each}
+    {const middle = $derived((Math.max(chosen[0], range[0]) + Math.min(chosen[1], range[1])) / 2)}
+    {#if chosen[1] > range[0] && chosen[0] < range[1] && (!held || held === "part")}
+      <div
+        class={["length", { held: held === "part" }]}
+        style:left="clamp(44px, {place(middle)}%, 100% - 44px)"
+        role="slider"
+        tabindex="0"
+        aria-label="Move the whole part"
+        title="Move the whole part"
+        aria-valuemin={range[0]}
+        aria-valuemax={range[1]}
+        aria-valuenow={chosen[0]}
+        aria-valuetext="{clock(chosen[0])} to {clock(chosen[1])}"
+        onpointerdown={(e) => grab(e, "part")}
+        onpointermove={pull}
+        onpointerup={drop}
+        onpointercancel={drop}
+        onkeydown={(e) => nudge(e, "part")}
+      >
+        {held === "part" ? clock(chosen[0]) : lasts(chosen[1] - chosen[0])}
+      </div>
+    {/if}
+  {/if}
   {#if hover !== undefined && hover < now}
     {const nothing = $derived(known && !recordedAt(ranges, hover))}
     <div class="hover" style:left="clamp({BOX / 2}px, {place(hover)}%, 100% - {BOX / 2}px)" style:width="{BOX}px">
@@ -247,6 +372,90 @@
     min-width: 4px;
     border: 2px solid var(--ink);
     border-radius: 6px;
+  }
+  .outside {
+    top: 28px;
+    height: 46px;
+    background: var(--card);
+    opacity: 0.6;
+  }
+  .handle {
+    position: absolute;
+    top: 21px;
+    z-index: 2;
+    width: 30px;
+    height: 50px;
+    cursor: ew-resize;
+    touch-action: none;
+  }
+  /* The place to hold is outside of the part, so that a short one has two of them. */
+  .handle.start {
+    margin-left: -27px;
+    padding-left: 15px;
+  }
+  .handle.end {
+    margin-left: -3px;
+  }
+  .handle i {
+    display: block;
+    width: 15px;
+    height: 50px;
+    border-radius: 6px 3px 3px 6px;
+    background: var(--ink);
+  }
+  .handle.end i {
+    border-radius: 3px 6px 6px 3px;
+  }
+  .handle i::after {
+    display: block;
+    width: 3px;
+    height: 16px;
+    margin: 0 auto;
+    border-radius: 2px;
+    background: var(--on);
+    transform: translateY(17px);
+    content: "";
+  }
+  .time,
+  .length {
+    position: absolute;
+    top: 0;
+    padding: 0 9px;
+    border-radius: 7px;
+    background: var(--ink);
+    color: var(--on);
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 19px;
+    white-space: nowrap;
+    transform: translateX(-50%);
+  }
+  .time {
+    top: -21px;
+    left: 50%;
+  }
+  .length {
+    z-index: 1;
+    cursor: grab;
+    touch-action: none;
+  }
+  .length.held {
+    cursor: grabbing;
+  }
+  /* Fingers need more than what is seen. */
+  .length::after {
+    position: absolute;
+    inset: -12px -8px -4px;
+    content: "";
+  }
+  @media (pointer: coarse) {
+    .handle {
+      width: 42px;
+    }
+    .handle.start {
+      margin-left: -39px;
+      padding-left: 27px;
+    }
   }
   .now {
     top: 28px;

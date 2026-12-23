@@ -25,7 +25,7 @@
   import Picture from "./Picture.svelte";
   import Player from "./Player.svelte";
   import SaveBar from "./SaveBar.svelte";
-  import { around, aroundEvent } from "./save.ts";
+  import { around, aroundEvent, fitting, type Grip, moveEnd, moveStart } from "./save.ts";
   import { isOffline, lastSeen, offlineSince, present, summary, trouble } from "./status.ts";
   import TimeBar from "./TimeBar.svelte";
   import {
@@ -82,6 +82,13 @@
   let panel = $state(false);
   /** The part of the recording to be saved. */
   let chosen = $state.raw<Range>();
+  /** The middle of the time bar while a part is chosen, and its length from before. */
+  let centre = $state<number>();
+  let usual: number | undefined;
+  /** The end that is being dragged. */
+  let trimming = $state<number>();
+  /** The chosen part is played again and again. */
+  let repeat = $state(false);
   let ranges = $state.raw<Range[]>([]);
   let known = $state.raw<{ camera: string; range: Range }>();
   /** The small picture is often squeezed. */
@@ -119,14 +126,27 @@
   let box = $state<HTMLElement>();
   let fullscreen = $state(false);
 
+  let trimmed = false;
   $effect(() => {
-    if (preview !== undefined) return void (glimpsed = preview);
-    // The video may begin elsewhere or not at all.
-    const timer = setTimeout(() => (glimpsed = undefined), 3000);
+    const wanted = trimming ?? preview;
+    if (wanted !== undefined) {
+      trimmed = trimming !== undefined;
+      return void (glimpsed = wanted);
+    }
+    // The video may begin elsewhere or not at all. After trimming it did not move.
+    const timer = setTimeout(() => (glimpsed = undefined), trimmed ? 600 : 3000);
     return () => clearTimeout(timer);
   });
+  const inside = (ms: number | undefined) => ms !== undefined && ms >= range[0] && ms < range[1];
   function played(ms: number) {
+    // The bar stands still while a part is chosen, unless the moment leaves it.
+    if (centre !== undefined && inside(current) && !inside(ms)) centre = ms;
     current = ms;
+    if (repeat && chosen) {
+      // Farther away somebody went elsewhere on purpose.
+      if (ms > chosen[1] + 5 * SECOND || ms < chosen[0] - 10 * SECOND) repeat = false;
+      else if (ms >= chosen[1]) again();
+    }
     if (preview === undefined && glimpsed !== undefined && Math.abs(ms - glimpsed) < 10 * SECOND) glimpsed = undefined;
   }
 
@@ -135,7 +155,7 @@
   // Without a picture the last moment that was seen is more useful than now.
   const at = $derived(target ? (current ?? target.ms) : offline ? (lastSeen(camera) ?? now) : now);
   const shown = $derived(preview ?? at);
-  const range = $derived(live && span >= DAY ? view(now, span, true) : view(shown, span));
+  const range = $derived(live && span >= DAY ? view(now, span, true) : view(span >= DAY ? shown : (centre ?? shown), span));
 
   // The address decides, so that the back button and links work.
   $effect(() => {
@@ -357,8 +377,45 @@
     if (known?.camera !== name || from < known.range[0] || to > known.range[1]) return true;
     return recorded.some(([a, b]) => b > from && a < to);
   }
+  function choosePart(part: Range) {
+    chosen = part;
+    span = fitting(
+      part[1] - part[0],
+      span,
+      SPANS.map(([, length]) => length),
+    );
+    centre = (part[0] + part[1]) / 2;
+  }
   function openSave() {
-    chosen = chosen ? undefined : event ? aroundEvent(event, now) : around(at, now);
+    if (chosen) return closeSave();
+    usual = span;
+    choosePart(event ? aroundEvent(event, now) : around(at, now));
+  }
+  function closeSave() {
+    chosen = centre = trimming = undefined;
+    repeat = false;
+    span = usual ?? span;
+  }
+  /** What was seen at this moment, for saving all of it. */
+  const whole = $derived.by((): Range | undefined => {
+    if (!chosen) return undefined;
+    const mark = marks.find((m) => m.from_ms - LEAD <= at && at <= m.to_ms + LEAD);
+    return mark && aroundEvent({ start_ms: mark.from_ms, last_ms: mark.to_ms }, now);
+  });
+  function again() {
+    if (!chosen) return;
+    playing = true;
+    if (!target) return void play(chosen[0], { quiet: true });
+    current = chosen[0];
+    target = { ms: chosen[0] };
+  }
+  function toggleRepeat() {
+    repeat = !repeat;
+    if (repeat) again();
+  }
+  /** With the part playing, a new beginning is shown at once. */
+  function trimEnded(grip: Grip) {
+    if (repeat && grip !== "end") again();
   }
   /** As large as the camera sends it, and never squeezed. */
   async function picture(): Promise<Blob | undefined> {
@@ -390,7 +447,7 @@
     const element = event.target instanceof HTMLElement ? event.target : undefined;
     if (event.key === "Escape") {
       if (panel) panel = false;
-      else if (chosen) chosen = undefined;
+      else if (chosen) closeSave();
       else if (!document.fullscreenElement) location.hash = origin;
       return;
     }
@@ -407,7 +464,10 @@
     else if (press === "l") goLive();
     else if (press === "f") toggleFullscreen();
     else if (press === "s" && camera.newest_ms !== null) openSave();
-    else if (press === "e" && detected) location.hash = `events?camera=${name}`;
+    else if ((press === "i" || press === "o") && camera.newest_ms !== null) {
+      if (!chosen) openSave();
+      if (chosen) chosen = press === "i" ? moveStart(chosen, at, now) : moveEnd(chosen, at);
+    } else if (press === "e" && detected) location.hash = `events?camera=${name}`;
     else if (!numbers(press)) return;
     event.preventDefault();
   }
@@ -456,7 +516,7 @@
 
 {#if warned}{@render notice(false)}{/if}
 
-<div class={["columns", warned && "warned"]}>
+<div class={["columns", { warned, saves: chosen !== undefined }]}>
   <section class="card viewer" aria-label={camera.title} bind:this={box}>
     <div class={["screen", live && offline && "empty"]}>
       {#if target}
@@ -467,7 +527,7 @@
           {target}
           {speed}
           ontime={played}
-          onend={(ms) => play(ms + SECOND, { quiet: true })}
+          onend={(ms) => (repeat ? again() : play(ms + SECOND, { quiet: true }))}
           onmissing={missing}
         />
       {:else if offline}
@@ -597,7 +657,10 @@
           bind:preview
           ranges={recorded}
           known={known?.camera === name && known.range[0] <= range[0] && known.range[1] >= range[1]}
-          {chosen}
+          bind:chosen
+          bind:centre
+          bind:trimming
+          ontrim={trimEnded}
           marks={marks.map((m) => ({ from: m.from_ms, to: m.to_ms, title: markTitle(m) }))}
           onpick={pick}
         />
@@ -611,15 +674,26 @@
               bind:chosen
               recorded={hasVideo(chosen)}
               {picture}
+              {repeat}
+              onrepeat={toggleRepeat}
+              whole={whole && (whole[0] !== chosen[0] || whole[1] !== chosen[1]) ? whole : undefined}
+              onwhole={choosePart}
               keeps={overview.exports}
-              onclose={() => (chosen = undefined)}
+              onclose={closeSave}
             />
           </div>
         {/if}
       </div>
       <div class="choice" role="group" aria-label="Length of the time bar">
         {#each SPANS as [title, length] (title)}
-          <button type="button" aria-pressed={span === length} onclick={() => (span = length)}>{title}</button>
+          <button
+            type="button"
+            aria-pressed={span === length}
+            onclick={() => {
+              span = length;
+              if (chosen) centre = (chosen[0] + chosen[1]) / 2;
+            }}>{title}</button
+          >
         {/each}
       </div>
       {#if detected}<a class="button events" href="#events?camera={name}">All events of this camera</a>{/if}
@@ -672,6 +746,13 @@
   }
   .columns.warned {
     --rest: 458px;
+  }
+  /* The buttons for saving belong on the screen, too. */
+  .columns.saves {
+    --rest: 524px;
+  }
+  .columns.saves.warned {
+    --rest: 588px;
   }
   .viewer {
     min-width: 0;

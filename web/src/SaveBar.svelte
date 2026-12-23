@@ -3,7 +3,7 @@
   import { clipUrl, createExport, setExportPicture } from "./api.ts";
   import Icon from "./Icon.svelte";
   import { fileName, lasts, moveEnd, moveStart, refused } from "./save.ts";
-  import { clock, dayName, type Range, startOfDay } from "./time.ts";
+  import { clock, dayName, parseClock, type Range, startOfDay, withClock } from "./time.ts";
 
   interface Props {
     camera: string;
@@ -18,9 +18,15 @@
     picture: () => Promise<Blob | undefined>;
     /** Exports are possible on this server. */
     keeps: boolean;
+    /** It is being played again and again. */
+    repeat: boolean;
+    onrepeat: () => void;
+    /** All of what was seen at this moment, if it is not chosen yet. */
+    whole?: Range;
+    onwhole: (part: Range) => void;
     onclose: () => void;
   }
-  let { camera, title, at, now, chosen = $bindable(), recorded, picture, keeps, onclose }: Props = $props();
+  let { camera, title, at, now, chosen = $bindable(), recorded, picture, keeps, repeat, onrepeat, whole, onwhole, onclose }: Props = $props();
 
   let note = $state("");
   /** The export that was made last. */
@@ -35,7 +41,15 @@
     kept = undefined;
     note = "";
   });
-  const text = (ms: number) => (days ? `${dayName(ms, now)}, ${clock(ms)}` : clock(ms));
+  /** A time that was typed. What cannot be one becomes again what was there. */
+  function typed(event: Event & { currentTarget: HTMLInputElement }, end: 0 | 1) {
+    const time = parseClock(event.currentTarget.value);
+    if (time) {
+      const ms = Math.min(withClock(startOfDay(chosen[end]), time), now);
+      chosen = end ? moveEnd(chosen, ms) : moveStart(chosen, ms, now);
+    }
+    event.currentTarget.value = clock(chosen[end]);
+  }
 
   /** A small one for the list of exports. */
   async function small(blob: Blob): Promise<Blob | null> {
@@ -77,10 +91,35 @@
 
 <div class="save" role="group" aria-label="Save a part of the recording">
   <div class="ends">
-    <button class="button" type="button" onclick={() => (chosen = moveStart(chosen, at, now))}>Start here</button>
-    <span class="digits">{text(chosen[0])}</span>
-    <button class="button" type="button" onclick={() => (chosen = moveEnd(chosen, at))}>End here</button>
-    <span class="digits">{text(chosen[1])}</span>
+    {#each [["Start here", "Start", "I"], ["End here", "End", "O"]] as const as [name, end, letter], i (name)}
+      <div class="one">
+        <button
+          class="button"
+          type="button"
+          title="{name} ({letter})"
+          onclick={() => (chosen = i ? moveEnd(chosen, at) : moveStart(chosen, at, now))}>{name}</button
+        >
+        <label>
+          <span class={days ? "small mute" : "hidden"}>{days ? dayName(chosen[i ? 1 : 0], now) : end}</span>
+          <input
+            class="input digits"
+            inputmode="numeric"
+            autocomplete="off"
+            aria-label="{end} of the part"
+            value={clock(chosen[i ? 1 : 0])}
+            onfocus={(e) => e.currentTarget.select()}
+            onkeydown={(e) => e.key === "Enter" && e.currentTarget.blur()}
+            onchange={(e) => typed(e, i ? 1 : 0)}
+          />
+        </label>
+      </div>
+    {/each}
+    {#if whole}
+      <button class="button" type="button" onclick={() => whole && onwhole(whole)}>Whole event</button>
+    {/if}
+    <button class="button" type="button" aria-pressed={repeat} onclick={onrepeat}>
+      {repeat ? "Stop repeating" : "Play this part"}
+    </button>
   </div>
   <div class="ends">
     <span class={["small", !kept && (note || problem) ? "red" : "mute"]} role="status">
@@ -120,23 +159,37 @@
     text-decoration: underline;
     text-underline-offset: 3px;
   }
-  .ends .digits {
-    margin-right: 8px;
+  .one,
+  label {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .input {
+    width: 92px;
+    height: 44px;
+    padding: 0 10px;
     font-weight: 500;
+    text-align: center;
+  }
+  label {
+    margin-right: 8px;
   }
   @media (max-width: 760px) {
     .ends {
       width: 100%;
     }
-    .ends:first-child {
-      display: grid;
-      grid-template-columns: auto 1fr;
+    .one {
+      width: 100%;
+    }
+    .one .button {
+      width: 110px;
     }
     .ends .small {
       width: 100%;
     }
-    .ends:last-child .button:not(.icon) {
-      flex: 1;
+    .ends > .button:not(.icon) {
+      flex: 1 0 auto;
     }
   }
 </style>
