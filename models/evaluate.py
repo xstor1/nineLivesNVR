@@ -23,8 +23,12 @@ from pycocotools.cocoeval import COCOeval
 BATCH = 4
 
 
-def pictures(archive, names, size, out):
-    """Prepares every batch the way nvr does: stretched, RGB, 0 to 1."""
+def pictures(archive, names, facts, out):
+    """Prepares every batch the way nvr does: stretched, RGB, normalised."""
+    size = facts["size"]
+    mean, deviation = (
+        numpy.array(facts[k], numpy.float32)[:, None, None] for k in ("mean", "deviation")
+    )
     with zipfile.ZipFile(archive) as files:
         for start in range(0, len(names), BATCH):
             batch, shapes = [], []
@@ -32,7 +36,8 @@ def pictures(archive, names, size, out):
                 image = Image.open(io.BytesIO(files.read(f"val2017/{name}"))).convert("RGB")
                 shapes.append(image.size)
                 image = image.resize((size, size), Image.Resampling.BILINEAR)
-                batch.append(numpy.asarray(image, numpy.float32).transpose(2, 0, 1) / 255)
+                values = numpy.asarray(image, numpy.float32).transpose(2, 0, 1) / 255
+                batch.append((values - mean) / deviation)
             out.put((names[start : start + BATCH], numpy.stack(batch), shapes))
     out.put(None)
 
@@ -56,7 +61,7 @@ def main():
     names = sorted((i["id"], i["file_name"]) for i in truth.imgs.values())[:: args.part]
 
     ready = queue.Queue(16)
-    work = (args.data / "val2017.zip", names, facts["size"], ready)
+    work = (args.data / "val2017.zip", names, facts, ready)
     threading.Thread(target=pictures, args=work, daemon=True).start()
     found, started = [], time.monotonic()
     while (item := ready.get()) is not None:
