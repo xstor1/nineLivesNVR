@@ -186,8 +186,8 @@ offered any more.
 
 **Recognising faces is still weak on these cameras.** 26 faces of two people had been named by hand. Each was
 compared with the 25 others: 5 got the right name, 1 the wrong one and 20 none. Since a face is compared with the average of
-a person it is 9, 0 and 17, and of 137 poor faces of strangers 5 instead of 31 got a name. It is better and still not good:
-most faces stay without a name, and a person needs several pictures. See the
+a person it is 9, 0 and 17, and of 137 poor faces of strangers 5 instead of 31 got a name. On 87 other faces 34 names are right and 5
+wrong, before it were 47 and 16. It is better and still not good: more than half stay without a name. See the
 [report](reports/2026-12-23-plates-and-faces.md).
 
 **Memory of recording:** in the first half an hour with 16 real cameras it grew from 113 to 126 MB and then stood still for

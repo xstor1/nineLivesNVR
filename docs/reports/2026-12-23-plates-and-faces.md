@@ -58,14 +58,34 @@ and a face with a quality below 0.5 gets no name. The limit of 0.4 stayed.
 The 26 faces had been named by hand, and each was compared with the 25 others. The strangers were compared with these two
 people. What this does not show:
 
-- The rule was chosen on the same faces, so the results are flattered. Two people and one home are few.
+- The rule was chosen on the same faces. Two people and one home are few.
 - The 137 faces are only some people, seen many times from far away and from the side. They were much harder than the
   others. The name of a stranger stays possible.
-- **It needs several pictures.** With one picture of each person 2 % of the clear faces at home got their name, with three
-  15 %, with five 24 %.
 - On ChokePoint, where 25 people walk towards the camera, 98.5 % were recognised with three pictures, and 0.5 % of the
   strangers got a name. The most similar picture gave 98.8 % and 0.8 %, so the average helps where pictures are poor.
 - The faces of ChokePoint went through the same models, but not through this program.
+
+After the change, 87 other faces of the same two people from the same home were looked at. Who they are was judged by eye by
+the coding agent that made the change, not by the people themselves. Three of them are a cat or an arm.
+
+| | the most similar picture | the average |
+|---|---|---|
+| right name | 47 | 34 |
+| wrong name | 16 | 5 |
+| no name | 24 | 48 |
+
+So there are fewer names, and those that are given are right in 87 instead of 75 of 100 cases. Taking away what all faces
+have in common gave 32 right, 5 wrong and 3 instead of 5 strangers, which is not worth another file.
+
+**More pictures help.** All faces of this home together, compared only with those at least half an hour apart:
+
+| clear pictures of each person | 3 | 5 | 9 | 15 | 25 |
+|---|---|---|---|---|---|
+| right name | 22 % | 28 % | 34 % | 39 % | 44 % |
+| wrong name | 5 % | 6 % | 6 % | 7 % | 7 % |
+
+These trials were made in Python with the numbers that the program had stored. The scripts are not in the repository,
+because the faces are private.
 
 The [ChokePoint dataset](https://zenodo.org/records/815657) is CC BY-NC 4.0 and was used for measuring only.
 
