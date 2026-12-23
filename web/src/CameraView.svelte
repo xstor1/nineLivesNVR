@@ -250,10 +250,13 @@
     picking = false;
     part = undefined;
   }
+  let partBox = $state<HTMLElement>();
   function drawPart() {
     zoom = WHOLE;
     picking = true;
     turning = false;
+    // On a phone, the button is far below the picture.
+    if ((box?.getBoundingClientRect().top ?? 0) < 0) window.scrollTo({ top: 0, behavior: "smooth" });
   }
   const toggleSearch = () => (picking || part ? endSearch() : drawPart());
   $effect(() => {
@@ -764,8 +767,8 @@
         {#if !picking}
           <button class="button desk" type="button" onclick={drawPart}>Draw again</button>
           {#if overview.analyzer?.search}
-            <button class="button" type="button" aria-label="Find what looks like this" title="Find what looks like this, on all cameras" onclick={findAlike}
-              ><Icon name="similar" size={18} /><span class="desk">Find similar</span></button
+            <button class="button desk" type="button" aria-label="Find what looks like this" title="Find what looks like this, on all cameras" onclick={findAlike}
+              ><Icon name="similar" size={18} />Find similar</button
             >
           {/if}
           {#if detected}
@@ -777,6 +780,12 @@
         {/if}
         <button class="button" type="button" aria-label="End the search" title="End the search" onclick={endSearch}><Icon name="close" size={18} /></button>
       </div>
+      {#if !picking}
+        <div class="next">
+          <button class="button" type="button" onclick={() => partBox?.scrollIntoView({ behavior: "smooth", block: "start" })}>Show pictures</button>
+          {#if overview.analyzer?.search}<button class="button" type="button" onclick={findAlike}>Find similar</button>{/if}
+        </div>
+      {/if}
     {:else if detected}
       <div class="about">
         <p>
@@ -916,7 +925,8 @@
 
   {#if part && !picking}
     {#key part}
-      <PartResults
+      <div class="results" bind:this={partBox}>
+        <PartResults
         camera={name}
         {part}
         {range}
@@ -927,8 +937,10 @@
         onplay={(ms) => {
           playing = true;
           void play(Math.max(ms, 0), { quiet: true });
+          if ((box?.getBoundingClientRect().top ?? 0) < 0) window.scrollTo({ top: 0, behavior: "smooth" });
         }}
-      />
+        />
+      </div>
     {/key}
   {:else}
     <nav class="card" aria-label="Cameras" bind:this={strip}>
@@ -1263,7 +1275,24 @@
       font-size: 13px;
     }
   }
+  /* Beside the picture there is room for both. */
+  .next {
+    display: none;
+  }
+  .results {
+    display: contents;
+  }
   @media (max-width: 760px) {
+    .next {
+      display: grid;
+      grid-auto-columns: 1fr;
+      grid-auto-flow: column;
+      gap: 8px;
+      padding: 0 13px 12px;
+    }
+    .results {
+      display: block;
+    }
     .desk {
       display: none;
     }
