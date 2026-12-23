@@ -1,5 +1,8 @@
 # Choosing the language model
 
+**This measurement misled.** On events of real cameras the chosen model confirmed everything, see
+[the later one](2026-12-23-second-opinion.md).
+
 `models/evaluate_describe.py`, llama.cpp b13638 or near (image `server-vulkan`, digest in the `Dockerfile`), RTX 2060
 Super with driver 550.163, other programs running on the card at the same time (Frigate, the detection of a demo).
 140 claims about photographs from COCO val2017: 70 true ones, an object that people marked, and 70 false ones, something

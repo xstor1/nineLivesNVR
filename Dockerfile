@@ -1,3 +1,6 @@
+# Which language model describes events, see README.md.
+ARG DESCRIBER=small
+
 FROM node:22-trixie-slim AS web
 WORKDIR /web
 COPY web/package.json web/package-lock.json ./
@@ -84,11 +87,19 @@ USER 1000:1000
 
 # A small language model that understands pictures, and a server for it. Vulkan
 # instead of CUDA, because it works with older drivers and with other cards.
-FROM scratch AS language-model
+FROM scratch AS describer-small
 ADD --checksum=sha256:aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223 \
     https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/f6d5376be1edb4d416d56da11e5397a961aca8ae/Qwen3.5-2B-Q4_K_M.gguf /model.gguf
 ADD --checksum=sha256:7035e9cb8d7c6a9681d07eef9a364783e86ea4cd73faab2eabb4f43a101830c7 \
     https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/f6d5376be1edb4d416d56da11e5397a961aca8ae/mmproj-F16.gguf /eyes.gguf
+
+FROM scratch AS describer-medium
+ADD --checksum=sha256:66358cb18bb6b3b1b6675aa412c7a88ef01d228f481184d13668e5201c730a0a \
+    https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct-GGUF/resolve/1cd86afb9a95c410a6038ab3b40d8b578c892266/Qwen3VL-4B-Instruct-Q4_K_M.gguf /model.gguf
+ADD --checksum=sha256:256f3a43bd4205ffef48d6b92715e1e70b5b0e9aef06522584967513a9985331 \
+    https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct-GGUF/resolve/1cd86afb9a95c410a6038ab3b40d8b578c892266/mmproj-Qwen3VL-4B-Instruct-F16.gguf /eyes.gguf
+
+FROM describer-${DESCRIBER} AS language-model
 
 FROM ghcr.io/ggml-org/llama.cpp:server-vulkan@sha256:e8f0879397e12dc1e8d8c7d96cdff76fcbbe2b6ceb440572ed6d7450cfadba1d AS describe
 # The container toolkit of NVIDIA brings the driver, but not always this file. The
