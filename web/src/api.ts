@@ -1,4 +1,5 @@
 import type { ObjectName } from "./events.ts";
+import type { Part as Place } from "./motion.ts";
 import type { Range } from "./time.ts";
 
 export interface Session {
@@ -170,6 +171,12 @@ export async function getRanges(camera: string, from: number, to: number): Promi
 
 export const rangesUrl = (camera: string, from: number, to: number): string =>
   `/api/cameras/${camera}/recordings?${period(from, to)}`;
+
+/** When something moved in a part of the picture. `since_ms` is missing if nothing was ever remembered. */
+export async function getMotion(camera: string, part: Place, [from, to]: Range): Promise<{ ranges: Range[]; since_ms: number | null }> {
+  const place = `x=${part.x}&y=${part.y}&w=${part.w}&h=${part.h}`;
+  return (await request(`/api/cameras/${camera}/motion?${period(from, to)}&${place}`)).json();
+}
 
 export const playlistUrl = (camera: string, from: number, to: number): string =>
   `/api/cameras/${camera}/playlist.m3u8?${period(from, to)}`;

@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use config::{Camera, CameraDetect};
-use events::DetectState;
+use events::{DetectState, Places};
 use gpu::{Codec, Cuda, Decoder, Image, Kernels, Motion, Pool};
 use receive::{
     Arrival, Failure, FrameFormat, Receiver, Sink, Timeline, VideoFrame, VideoParameters,
@@ -274,9 +274,10 @@ impl Eye {
                             continue;
                         };
                         let (_, taken, received) = frames[at];
-                        let verdict = self.watch(&picture.image, &mut watch)?;
+                        let (verdict, places) = self.watch(&picture.image, &mut watch)?;
                         let now = Instant::now();
                         self.state.watched(taken.wall_ms, verdict != Verdict::Quiet);
+                        self.state.moved(taken.wall_ms, places);
                         if verdict != Verdict::Quiet {
                             last_motion = Some(now);
                             self.state.update(|s| s.motion_ms = receive::now_ms());
@@ -375,7 +376,7 @@ impl Eye {
         result
     }
 
-    fn watch(&self, image: &Image, watch: &mut Option<Watch>) -> Result<Verdict> {
+    fn watch(&self, image: &Image, watch: &mut Option<Watch>) -> Result<(Verdict, Places)> {
         let size = (image.width, image.height);
         let watch = match watch {
             Some(w) if w.motion.size() == size => w,
@@ -400,7 +401,12 @@ impl Eye {
             watch.motion.forget();
             self.state.update(|s| s.light_changes += 1);
         }
-        Ok(verdict)
+        // A change of light is everywhere, so it tells nothing about a place.
+        let places = match verdict {
+            Verdict::Motion => watch.gate.places(&cells),
+            Verdict::Quiet | Verdict::Light => Places::default(),
+        };
+        Ok((verdict, places))
     }
 
     /// How much the substream is squeezed compared with the recorded stream.

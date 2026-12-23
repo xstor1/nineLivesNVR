@@ -837,6 +837,7 @@ mod tests {
                     Change::Thumbnail(..)
                     | Change::Picture(..)
                     | Change::Sight(..)
+                    | Change::Movement(..)
                     | Change::Span(..) => {}
                 }
             }

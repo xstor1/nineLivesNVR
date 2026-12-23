@@ -14,7 +14,7 @@ use tokio::sync::OwnedSemaphorePermit;
 
 use crate::people::named;
 use crate::question::{self, ask};
-use crate::{DAY_MS, Failure, NOT_FOUND, Period, Shared};
+use crate::{DAY_MS, Failure, MAX_RANGES_MS, NOT_FOUND, Period, Shared, check_camera};
 
 const PAGE: u32 = 60;
 const MAX_PAGE: u32 = 500;
@@ -242,6 +242,37 @@ pub async fn marks(
     let join = (time.to - time.from) / MAX_PARTS;
     let marks = app.search.query(move |db| db.marks(&filter, join)).await?;
     Ok(Json(json!({ "marks": marks })))
+}
+
+/// A part of the picture, from 0 to 1.
+#[derive(Deserialize)]
+pub struct Part {
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+}
+
+/// When something moved in a part of the picture of a camera.
+pub async fn motion(
+    State(app): State<Shared>,
+    Path(camera): Path<String>,
+    Query(period): Query<Period>,
+    Query(Part { x, y, w, h }): Query<Part>,
+) -> Result<Json<Value>, Failure> {
+    check_camera(&camera)?;
+    period.check(MAX_RANGES_MS)?;
+    let share = |v: f32| (0.0..=1.0).contains(&v);
+    if ![x, y, w, h].into_iter().all(share) {
+        return Err(BAD);
+    }
+    let run = move |db: &Events| {
+        let area = events::Area { x, y, w, h };
+        let ranges = db.moved_in(&camera, &area, period.from, period.to)?;
+        Ok((ranges, db.moved_since(&camera)?))
+    };
+    let (ranges, since) = app.search.query(run).await?;
+    Ok(Json(json!({ "ranges": ranges, "since_ms": since })))
 }
 
 #[derive(Deserialize)]
