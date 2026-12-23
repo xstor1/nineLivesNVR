@@ -80,6 +80,118 @@ fn decodes_exactly_like_ffmpeg_and_without_delay() {
     }
 }
 
+/// Rewrites a stream the way many cameras send it: allowed to hold 16 pictures
+/// back (level 5.1) and without the promise that it never does.
+fn without_promise(frame: &[u8]) -> Vec<u8> {
+    let Some(at) = (0..frame.len() - 5)
+        .find(|&i| frame[i..i + 3] == [0, 0, 1] && frame[i + 3] & 31 == 7)
+        .map(|i| i + 4)
+    else {
+        return frame.to_vec();
+    };
+    let end = (at..frame.len() - 3)
+        .find(|&i| frame[i..i + 3] == [0, 0, 1] || frame[i..i + 4] == [0, 0, 0, 1])
+        .unwrap_or(frame.len());
+    let sps = &frame[at..end];
+    let mut place = 0;
+    let mut bits = |n: usize| {
+        place += n;
+        (place - n..place).fold(0u32, |v, i| {
+            v << 1 | u32::from(sps[i / 8] >> (7 - i % 8) & 1)
+        })
+    };
+    let number = |bits: &mut dyn FnMut(usize) -> u32| {
+        let zeros = std::iter::repeat_with(|| bits(1)).take_while(|b| *b == 0);
+        let zeros = zeros.count();
+        (1 << zeros) - 1 + bits(zeros)
+    };
+    let profile = bits(8);
+    bits(16);
+    number(&mut bits);
+    if profile == 100 {
+        for _ in 0..3 {
+            number(&mut bits);
+        }
+        assert_eq!(bits(2), 0, "no scaling lists");
+    }
+    number(&mut bits);
+    match number(&mut bits) {
+        0 => _ = number(&mut bits),
+        kind => assert_eq!(kind, 2),
+    }
+    number(&mut bits);
+    bits(1);
+    number(&mut bits);
+    number(&mut bits);
+    assert_eq!(bits(1), 1, "whole pictures only");
+    bits(1);
+    if bits(1) == 1 {
+        for _ in 0..4 {
+            number(&mut bits);
+        }
+    }
+    assert_eq!(bits(1), 1, "there is something to leave out");
+    // Up to here, then a zero for "nothing more", and the closing one.
+    let kept = place - 1;
+    let mut new: Vec<u8> = sps[..kept.div_ceil(8)].to_vec();
+    new.resize((kept + 2).div_ceil(8), 0);
+    for i in kept..new.len() * 8 {
+        new[i / 8] &= !(128 >> (i % 8));
+    }
+    new[(kept + 1) / 8] |= 128 >> ((kept + 1) % 8);
+    new[2] = 51;
+    [&frame[..at], &new, &frame[end..]].concat()
+}
+
+#[test]
+#[ignore = "needs a graphics card"]
+fn a_camera_that_promises_nothing_causes_no_delay() {
+    let (cuda, _, pool) = card();
+    let sums = expected(include_str!("data/h264-order.crc"));
+    let stream = frames(include_bytes!("data/h264-order.bin"), |b| b & 31 == 9);
+    let mut decoder = Decoder::new(&cuda, Codec::H264, pool, |_| true).unwrap();
+    for (i, (frame, sum)) in stream.iter().zip(&sums).enumerate() {
+        let pictures = decoder.push(&without_promise(frame), i as i64).unwrap();
+        assert_eq!(pictures.len(), 1, "frame {i}");
+        assert_eq!(pictures[0].timestamp, i as i64);
+        assert_eq!(adler32(&pictures[0].image.download().unwrap()), *sum);
+    }
+    assert_eq!(decoder.counters().decoded, sums.len() as u64);
+}
+
+#[test]
+#[ignore = "needs a graphics card"]
+fn pictures_sent_out_of_order_are_put_in_order() {
+    let (cuda, _, pool) = card();
+    let sums = expected(include_str!("data/h264-reorder.crc"));
+    let stream = frames(include_bytes!("data/h264-reorder.bin"), |b| b & 31 == 9);
+    let times: Vec<i64> = include_str!("data/h264-reorder.pts")
+        .lines()
+        .map(|l| l.parse().unwrap())
+        .collect();
+    assert_eq!((stream.len(), sums.len()), (times.len(), times.len()));
+    let mut decoder = Decoder::new(&cuda, Codec::H264, pool, |_| true).unwrap();
+    // Twice, with an interruption between.
+    for _ in 0..2 {
+        let mut seen = Vec::new();
+        for (frame, time) in stream.iter().zip(&times) {
+            for picture in decoder.push(frame, *time).unwrap() {
+                let sum = adler32(&picture.image.download().unwrap());
+                assert_eq!(
+                    sum, sums[picture.timestamp as usize],
+                    "{}",
+                    picture.timestamp
+                );
+                seen.push(picture.timestamp);
+            }
+        }
+        assert!(seen.is_sorted_by(|a, b| a < b), "{seen:?}");
+        // The first ones are lost until it is known, the last ones still wait.
+        assert!(seen.len() + 6 >= times.len(), "{seen:?}");
+        decoder.interrupted().unwrap();
+    }
+}
+
 #[test]
 #[ignore = "needs a graphics card"]
 fn copies_only_wanted_pictures_and_counts_the_rest() {

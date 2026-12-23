@@ -187,12 +187,38 @@ pub struct Counters {
 
 type Wanted = Box<dyn FnMut(i64) -> bool + Send>;
 
+/// Frames come in the order of decoding. If the time of one is before that of
+/// the last one by less than this, it has to be shown before it. Anything more
+/// is a clock that was set.
+const MOST_REORDER: i64 = 5 * CLOCK_RATE;
+const CLOCK_RATE: i64 = 90_000;
+
+/// Who decides when a picture is shown.
+///
+/// Many cameras do not say that they never reorder frames. For these the parser
+/// would hold back as many pictures as the level of the stream allows, up to 16,
+/// and hand them out together at the next keyframe. So pictures are taken as
+/// soon as they are decoded, until the times of frames show that the camera does
+/// reorder them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Order {
+    AsDecoded,
+    /// The parser puts pictures in order. Those up to this time are either out
+    /// already or come too late.
+    ByParser {
+        after: Option<i64>,
+    },
+}
+
 /// Everything the callbacks of the parser need.
 struct State {
     cuda: Arc<Cuda>,
     api: VideoApi,
     codec: Codec,
     decoder: Handle,
+    order: Order,
+    /// Of the frame that is being decoded.
+    timestamp: Option<i64>,
     format: Option<VideoFormat>,
     width: usize,
     height: usize,
@@ -229,6 +255,8 @@ impl Decoder {
             api: VideoApi::load()?,
             codec,
             decoder: null_mut(),
+            order: Order::AsDecoded,
+            timestamp: None,
             format: None,
             width: 0,
             height: 0,
@@ -247,9 +275,9 @@ impl Decoder {
         let mut params = ParserParams {
             codec: codec.number(),
             max_surfaces: 1,
-            clock_rate: 90_000,
+            clock_rate: CLOCK_RATE as c_uint,
             error_threshold: 100,
-            // Cameras do not reorder frames; waiting would only add delay.
+            // Ignored if the stream does not promise its order, see `Order`.
             max_display_delay: 0,
             bits: 0,
             reserved1: [0; 4],
@@ -271,14 +299,19 @@ impl Decoder {
     }
 
     /// Decodes one complete frame with start codes (Annex B) and returns the
-    /// wanted pictures that are ready.
+    /// wanted pictures that are ready. Times have to grow, at 90 kHz, unless the
+    /// camera reorders frames.
     pub fn push(&mut self, data: &[u8], timestamp: i64) -> Result<Vec<Picture>> {
+        self.state_mut().next(timestamp);
         self.parse(data, timestamp, PACKET_TIMESTAMP | PACKET_END_OF_PICTURE)
     }
 
     /// Frames were lost. The next one does not follow the last one.
     pub fn interrupted(&mut self) -> Result<()> {
-        self.parse(&[], 0, PACKET_DISCONTINUITY).map(drop)
+        let result = self.parse(&[], 0, PACKET_DISCONTINUITY).map(drop);
+        let state = self.state_mut();
+        (state.order, state.timestamp) = (Order::AsDecoded, None);
+        result
     }
 
     pub fn counters(&self) -> Counters {
@@ -289,6 +322,11 @@ impl Decoder {
         // SAFETY: the pointer comes from a box and is valid until `drop`.
         // Callbacks change the state only during `parse`, which has `&mut self`.
         unsafe { &*self.state }
+    }
+
+    fn state_mut(&mut self) -> &mut State {
+        // SAFETY: as in `state`; `&mut self` excludes any other reference.
+        unsafe { &mut *self.state }
     }
 
     fn parse(&mut self, data: &[u8], timestamp: i64, flags: c_ulong) -> Result<Vec<Picture>> {
@@ -340,6 +378,43 @@ impl Drop for Decoder {
 }
 
 impl State {
+    fn next(&mut self, timestamp: i64) {
+        let last = self.timestamp.replace(timestamp);
+        let back = last.map_or(0, |last| last - timestamp);
+        if self.order == Order::AsDecoded && (1..MOST_REORDER).contains(&back) {
+            self.order = Order::ByParser { after: last };
+        }
+    }
+
+    /// The parser says that it is the turn of a picture.
+    fn turn(&mut self, info: &DisplayInfo) -> Result<()> {
+        // The two halves of an interlaced picture are decoded one by one.
+        let interlaced = self.format.is_some_and(|f| f.progressive == 0);
+        match self.order {
+            Order::AsDecoded if !interlaced => return Ok(()),
+            Order::ByParser { after: Some(after) } if info.timestamp <= after => return Ok(()),
+            Order::ByParser { .. } => self.order = Order::ByParser { after: None },
+            Order::AsDecoded => {}
+        }
+        self.display(info)
+    }
+
+    fn decoded(&mut self, index: c_int) -> Result<()> {
+        let progressive = self.format.is_some_and(|f| f.progressive != 0);
+        match self.timestamp {
+            Some(timestamp) if progressive && self.order == Order::AsDecoded => {
+                self.display(&DisplayInfo {
+                    index,
+                    progressive: 1,
+                    top_field_first: 1,
+                    repeat_first_field: 0,
+                    timestamp,
+                })
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// Runs a callback. Panics must not cross into foreign code.
     fn guard(&mut self, work: impl FnOnce(&mut Self) -> Result<c_int>) -> c_int {
         let result = catch_unwind(AssertUnwindSafe(|| work(self)));
@@ -563,8 +638,9 @@ unsafe extern "C" fn on_decode(user: *mut c_void, picture: *mut PictureParams) -
     state.guard(|s| {
         ensure!(!s.decoder.is_null(), "a picture without a format");
         // SAFETY: the decoder exists and the parser filled the parameters in.
-        let code = unsafe { (s.api.decode)(s.decoder, picture) };
+        let (code, index) = unsafe { ((s.api.decode)(s.decoder, picture), (*picture).index) };
         s.cuda.check("decode on", code)?;
+        s.decoded(index)?;
         Ok(1)
     })
 }
@@ -577,5 +653,5 @@ unsafe extern "C" fn on_display(user: *mut c_void, info: *mut DisplayInfo) -> c_
     }
     // SAFETY: as in `on_sequence`.
     let (state, info) = unsafe { (&mut *user.cast::<State>(), &*info) };
-    state.guard(|s| s.display(info).map(|()| 1))
+    state.guard(|s| s.turn(info).map(|()| 1))
 }
