@@ -2,6 +2,7 @@
   /** One of several cameras that play the same time. It follows a clock that is not its own. */
   import { untrack } from "svelte";
   import Glimpse from "./Glimpse.svelte";
+  import Moment from "./Moment.svelte";
   import Player from "./Player.svelte";
   import type { Range } from "./time.ts";
   import { playsAt, steer } from "./together.ts";
@@ -9,6 +10,8 @@
   interface Props {
     camera: string;
     title: string;
+    /** It plays. The others only show a picture now and then. */
+    plays: boolean;
     ranges: Range[];
     /** The time that all of them show. */
     clock: number;
@@ -22,12 +25,13 @@
     /** The others wait until it has loaded its video. */
     onstall: (stalled: boolean) => void;
   }
-  let { camera, title, ranges, clock, target, running, speed, preview, onstall }: Props = $props();
+  let { camera, title, plays, ranges, clock, target, running, speed, preview, onstall }: Props = $props();
 
   /** A player that has just jumped needs some time to arrive. */
   const REST = 4000;
 
   const recorded = $derived(playsAt(ranges, clock));
+  const video = $derived(recorded && plays);
   // svelte-ignore state_referenced_locally
   let own = $state.raw(target);
   let stalled = $state(false);
@@ -52,8 +56,8 @@
   }
   // After a time without a recording the player is a new one and begins where the clock is.
   $effect.pre(() => {
-    const plays = recorded;
-    untrack(() => (plays ? go({ ms: clock }) : stall(false)));
+    const begins = video;
+    untrack(() => (begins ? go({ ms: clock }) : stall(false)));
   });
   $effect.pre(() => {
     const to = target;
@@ -74,7 +78,7 @@
   }
 </script>
 
-{#if recorded}
+{#if video}
   <Player
     {camera}
     target={own}
@@ -87,7 +91,8 @@
     onstall={stall}
   />
 {/if}
-{#if preview !== undefined || (recorded && empty)}<Glimpse {camera} at={preview ?? clock} />
+{#if recorded && !plays && preview === undefined}<Moment {camera} at={clock} contain />
+{:else if preview !== undefined || (recorded && empty)}<Glimpse {camera} at={preview ?? clock} />
 {:else if !recorded}<p>No recording at this time</p>{/if}
 <span class="name">{title}</span>
 
