@@ -190,8 +190,17 @@
     margin-right: 8px;
   }
   @media (max-width: 760px) {
+    .save {
+      position: relative;
+    }
     .ends {
       width: 100%;
+    }
+    /* Otherwise it would get a line of its own. */
+    .icon {
+      position: absolute;
+      top: 10px;
+      right: 10px;
     }
     .one {
       width: 100%;

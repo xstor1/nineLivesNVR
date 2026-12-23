@@ -47,6 +47,21 @@
     if (playing) start();
     else video.pause();
   });
+  let paused = 0;
+  /** The full screen of an iPhone was just left. */
+  let left = -Infinity;
+  // It has buttons of its own, and leaving it pauses the video twice, half a second apart.
+  $effect(() => {
+    const element = video;
+    if (!element) return;
+    const leave = () => {
+      left = performance.now();
+      playing = !(element.paused && left - paused > 100);
+      if (playing) setTimeout(start);
+    };
+    element.addEventListener("webkitendfullscreen", leave);
+    return () => element.removeEventListener("webkitendfullscreen", leave);
+  });
   $effect(() => {
     const element = video;
     if (!element?.requestVideoFrameCallback) return;
@@ -62,7 +77,17 @@
     return () => element.cancelVideoFrameCallback(id);
   });
 
-  const start = () => void video?.play().catch(() => {});
+  /**
+   * Safari on iPhones can stand still for good, while it says that it plays, if it is asked to
+   * before it has reached the place to start from. So whoever is too early is asked again then.
+   */
+  function start() {
+    if (!video || (hls && (video.seeking || video.readyState < HTMLMediaElement.HAVE_FUTURE_DATA))) return;
+    void video.play().catch(() => {});
+  }
+  const ready = () => {
+    if (playing && video?.paused) start();
+  };
 
   function seek(name: string, ms: number) {
     if (!video) return;
@@ -108,7 +133,6 @@
       pieces = data.details.fragments;
       player.startLoad(positionOf(pieces, ms));
       element.playbackRate = speed;
-      if (playing) start();
     });
     let recovered = false;
     player.on(Hls.Events.ERROR, (_, data) => {
@@ -162,7 +186,15 @@
   muted={!sound}
   playsinline
   ontimeupdate={tick}
-  onseeked={tick}
+  onseeked={() => {
+    ready();
+    tick();
+  }}
+  oncanplay={ready}
+  onpause={() => {
+    paused = performance.now();
+    if (playing && paused - left < 1500) setTimeout(start);
+  }}
   onloadeddata={() => (loading = false)}
   onended={() => onend(last)}
 ></video>

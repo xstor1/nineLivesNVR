@@ -130,7 +130,13 @@ other recorders can do and this one cannot. These were language models, not peop
   Mac and of a phone. Live view, recordings, jumps, eight times the speed, the next event and the way back to live work.
   For the size of a phone, `MediaSource` was taken away as on iPhones, so video went through `ManagedMediaSource`. The
   picture that follows the drag of the time bar, sound, full screen and saving were not tried there. Neither was a real
-  phone nor the Safari program itself.
+  phone nor the Safari program itself; see the next point.
+- Safari on an iPhone: tried on the same day in the simulator of iOS (iPhone 18 Pro) with the same cameras. A recording
+  opened from the live picture stood still in 14 of 30 attempts, because it was asked to play before it had reached its
+  place; after the correction in none of 22. After full screen it stood still, too, and now goes on unless it was paused
+  there. Dragging the time bar with its preview, choosing a part, saving a video of 131 s, sound in live and recorded
+  video, and turning the phone work. There are no automatic tests for this. Not tried: a real phone, H.265 there, the
+  iPad, and whether the sound is really heard.
 - All pages are in a menu on the left; on a phone it opens from the side. The pages call the product Ninelives now, the
   program is still `nvr`.
 - A page shows how busy the processor, memory, disks and graphics card are, what each process takes and what each camera
