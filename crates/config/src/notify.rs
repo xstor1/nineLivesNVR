@@ -18,6 +18,18 @@ pub enum Format {
     Json,
 }
 
+/// Whether it matters if somebody is at home.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum When {
+    #[default]
+    Always,
+    /// Only while somebody is at home.
+    Home,
+    /// Only while nobody is.
+    Away,
+}
+
 /// One address and what is sent there.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -40,6 +52,9 @@ pub struct Notify {
     pub objects: Vec<Object>,
     #[serde(default)]
     pub zones: Vec<String>,
+    /// Events only while people are at home or away, as switched on the page.
+    #[serde(default)]
+    pub when: When,
     /// Only between these times of the day, such as "22:00" and "06:00".
     pub from: Option<String>,
     pub to: Option<String>,
@@ -114,6 +129,13 @@ impl Notify {
     pub fn time_of_day(&self, time_ms: i64) -> String {
         let clock = self.clock(time_ms).unwrap_or_default();
         format!("{:02}:{:02}", clock / 60, clock % 60)
+    }
+
+    /// What is wrong with it.
+    pub fn problems(&self) -> Vec<String> {
+        let mut problems = Vec::new();
+        self.check(&mut problems);
+        problems
     }
 
     pub(crate) fn check(&self, problems: &mut Vec<String>) {

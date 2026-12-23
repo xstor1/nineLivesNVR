@@ -4,6 +4,8 @@ export const menu = $state({
   /** The field that leads everywhere, and the list of keys. */
   finder: false,
   keys: false,
+  /** Home, away and a pause of messages. */
+  mode: false,
   /** What a page with unsaved changes asks before somebody goes to this address. Empty if nothing would be lost. */
   unsaved: (_to: string): string => "",
 });

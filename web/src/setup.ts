@@ -1,5 +1,6 @@
 /** Cameras as people set them up. Passwords only go to the server, never back. */
 
+import type { HomeState, Rehearsal } from "./home.ts";
 import type { Points } from "./api.ts";
 import type { ObjectName } from "./events.ts";
 import type { General, Keep } from "./settings.ts";
@@ -299,3 +300,11 @@ export const saveRule = (name: string | undefined, patch: Patch) =>
     : send<General>("PATCH", `messages/${encodeURIComponent(name)}`, patch);
 export const removeRule = (name: string) => send<General>("DELETE", `messages/${encodeURIComponent(name)}`);
 export const tryRule = (name: string) => send<unknown>("POST", `messages/${encodeURIComponent(name)}/try`);
+
+export const getHome = () => send<HomeState>("GET", "home");
+export const changeHome = (to: Partial<Pick<HomeState, "by" | "week" | "timezone">>) => send<HomeState>("PUT", "home", to);
+/** Without an address it is the device that shows this page. */
+export const addPhone = (phone: { name: string; address?: string }) => send<HomeState>("POST", "home/phones", phone);
+export const removePhone = (name: string) => send<HomeState>("DELETE", `home/phones/${encodeURIComponent(name)}`);
+/** What a rule would have sent in the last days. */
+export const rehearse = (rule: Patch) => send<Rehearsal>("POST", "rehearse", rule);

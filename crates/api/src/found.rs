@@ -3,18 +3,19 @@
 use std::time::Duration;
 
 use axum::Json;
+use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::IntoResponse;
 use config::Object;
-use events::{Event, Events, Filter};
+use events::{Event, Events, Examples, Filter};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::OwnedSemaphorePermit;
 
 use crate::people::named;
 use crate::question::{self, ask};
-use crate::{DAY_MS, Failure, NOT_FOUND, Period, Shared};
+use crate::{DAY_MS, Failure, MAX_RANGES_MS, NOT_FOUND, Period, Shared, check_camera};
 
 const PAGE: u32 = 60;
 const MAX_PAGE: u32 = 500;
@@ -23,6 +24,8 @@ const MAX_NAMES: usize = 200;
 /// The nights of two months.
 const MAX_PERIODS: usize = 62;
 const MAX_WORDS: usize = 8;
+/// Nobody presses more buttons than this for one question.
+const MAX_EXAMPLES: usize = 100;
 const MAX_OVERVIEW_MS: i64 = 100 * DAY_MS;
 /// More than fits on a screen.
 const MAX_PARTS: i64 = 2500;
@@ -62,9 +65,11 @@ pub struct Wanted {
     /// What should be in the picture, in English. The most similar events come
     /// first and there are no further pages.
     text: Option<String>,
-    /// Number of an event. Those with the most similar object come first, also
+    /// Numbers of events. Those with the most similar object come first, also
     /// without further pages.
-    like: Option<i64>,
+    like: Option<String>,
+    /// Numbers of events that look similar and are something else.
+    unlike: Option<String>,
     /// All of these words have to be in the description.
     words: Option<String>,
     /// Numbers of people, or `unknown` for faces without a name, or `clear` for those
@@ -87,6 +92,15 @@ fn names(list: Option<&str>) -> Result<Vec<&str>, Failure> {
 }
 
 /// Two numbers with a dash between them.
+fn numbers(list: Option<&str>) -> Result<Vec<i64>, Failure> {
+    let numbers = names(list)?.into_iter().map(|n| n.parse().map_err(|_| BAD));
+    let numbers: Vec<_> = numbers.collect::<Result<_, _>>()?;
+    if numbers.len() > MAX_EXAMPLES {
+        return Err(BAD);
+    }
+    Ok(numbers)
+}
+
 fn pair(text: &str) -> Option<(i64, i64)> {
     let (a, b) = text.split_once('-')?;
     Some((a.parse().ok()?, b.parse().ok()?))
@@ -110,6 +124,14 @@ fn words(text: &str) -> Vec<String> {
 }
 
 impl Wanted {
+    fn examples(&self) -> Result<Examples, Failure> {
+        Ok(Examples {
+            like: numbers(self.like.as_deref())?,
+            unlike: numbers(self.unlike.as_deref())?,
+            look: None,
+        })
+    }
+
     fn filter(&self) -> Result<Filter, Failure> {
         let object = |name: &str| Object::from_name(name).ok_or(BAD);
         let event = |text: &Option<String>| match text {
@@ -181,17 +203,8 @@ pub async fn list(
     if !text.is_empty() {
         return search(&app, filter, text).await;
     }
-    if let Some(like) = wanted.like {
-        if filter.before.is_some() || filter.after.is_some() {
-            return Err(BAD);
-        }
-        let turn = turn(&app).await?;
-        let run = move |db: &Events| {
-            let _turn = &turn;
-            db.alike(&filter, like)
-        };
-        let found = app.search.query(run).await?.ok_or(NOT_YET)?;
-        return Ok(ranked(&app, found).await);
+    if wanted.like.is_some() {
+        return compare(&app, filter, wanted.examples()?).await;
     }
     // Only little words, which are in every description.
     if wanted.words.is_some() && filter.words.is_empty() {
@@ -221,6 +234,35 @@ pub async fn list(
     Ok(Json(json!({ "events": events, "next": next })))
 }
 
+async fn compare(app: &Shared, filter: Filter, by: Examples) -> Result<Json<Value>, Failure> {
+    if filter.before.is_some() || filter.after.is_some() {
+        return Err(BAD);
+    }
+    let turn = turn(app).await?;
+    let run = move |db: &Events| {
+        let _turn = &turn;
+        db.alike(&filter, &by)
+    };
+    let found = app.search.query(run).await?.ok_or(NOT_YET)?;
+    Ok(ranked(app, found).await)
+}
+
+/// The same for something that was drawn around in a picture, which nobody has to have
+/// detected. The picture is only looked at and not kept.
+pub async fn compare_picture(
+    State(app): State<Shared>,
+    Query(wanted): Query<Wanted>,
+    picture: Bytes,
+) -> Result<Json<Value>, Failure> {
+    if !picture.starts_with(&question::JPEG) {
+        return Err(Failure(StatusCode::BAD_REQUEST, "not a JPEG"));
+    }
+    let (filter, mut by) = (wanted.filter()?, wanted.examples()?);
+    let socket = app.config().storage.questions_socket();
+    by.look = Some(ask(&socket, &picture).await?);
+    compare(&app, filter, by).await
+}
+
 impl Wanted {
     /// The filter and its time, which these answers need.
     fn time(&self) -> Result<(Filter, Period), Failure> {
@@ -242,6 +284,37 @@ pub async fn marks(
     let join = (time.to - time.from) / MAX_PARTS;
     let marks = app.search.query(move |db| db.marks(&filter, join)).await?;
     Ok(Json(json!({ "marks": marks })))
+}
+
+/// A part of the picture, from 0 to 1.
+#[derive(Deserialize)]
+pub struct Part {
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+}
+
+/// When something moved in a part of the picture of a camera.
+pub async fn motion(
+    State(app): State<Shared>,
+    Path(camera): Path<String>,
+    Query(period): Query<Period>,
+    Query(Part { x, y, w, h }): Query<Part>,
+) -> Result<Json<Value>, Failure> {
+    check_camera(&camera)?;
+    period.check(MAX_RANGES_MS)?;
+    let share = |v: f32| (0.0..=1.0).contains(&v);
+    if ![x, y, w, h].into_iter().all(share) {
+        return Err(BAD);
+    }
+    let run = move |db: &Events| {
+        let area = events::Area { x, y, w, h };
+        let ranges = db.moved_in(&camera, &area, period.from, period.to)?;
+        Ok((ranges, db.moved_since(&camera)?))
+    };
+    let (ranges, since) = app.search.query(run).await?;
+    Ok(Json(json!({ "ranges": ranges, "since_ms": since })))
 }
 
 #[derive(Deserialize)]
@@ -281,7 +354,7 @@ async fn search(app: &Shared, filter: Filter, text: &str) -> Result<Json<Value>,
         return Err(BAD);
     }
     let turn = turn(app).await?;
-    let vector = ask(&app.config().storage.questions_socket(), text).await?;
+    let vector = ask(&app.config().storage.questions_socket(), text.as_bytes()).await?;
     let run = move |db: &Events| {
         let _turn = &turn;
         db.find(&filter, &vector)

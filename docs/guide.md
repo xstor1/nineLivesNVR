@@ -17,6 +17,12 @@ settings for those who prefer a file. What the page saves replaces the same part
   live and in recordings; a saved picture is always the whole one.
 - **Since you looked last** on the first page shows what is new. Rest the mouse on an event, there or in the list, and its
   recording plays in place. That needs a format your browser can play, as the recording itself does.
+- **Side by side:** the button with four squares, beside the name of a camera, plays the same moment on up to 16 cameras
+  with one time bar. It begins with cameras of the same group; choose others below. Every camera has its own row with what it
+  saw; press one to go there. *Follow* makes the camera large on which something happens. *Only events* leaves out the time
+  in which none of them saw anything. The button with the arrow saves the same part from all of them. Four cameras play at
+  a time, those that see something; the others show a picture every ten seconds. All of them wait while one loads, for six
+  seconds at most. On a phone the button is below the time bar.
 - **Copy link**, among the buttons for saving, leads to the moment on the screen, for somebody who can open the page.
 - `?` shows all keys. The version is at the bottom of the menu, on a phone under *More*. After an update, load a page that
   was open once more.
@@ -68,9 +74,30 @@ The page of events finds pictures by a description in English, such as "man with
 processor, and new events can be searched after some seconds. The best matches come first; the page says when nothing
 seems to fit.
 
-*Similar*, on a card in the list and beside an event that is being played, finds what looks most like that event, on all
-cameras: the same car on another day, or somebody in the same coat. It compares looks, not faces, so it is a way to look
-through many events quickly and no proof.
+**A part of the picture.** Open a camera, press the button with the dashed frame (or `A`, on a phone *Search a part*) and
+draw over a place: a door, a parked car, a parcel. The page then shows, instead of the other cameras:
+
+- **Motion:** every time something moved there, as a picture, with what was recognised. Choose *Nothing recognised* to see
+  only what is no event. The time bar shows the same times, and the arrows lead to the one before or after, up to seven
+  days away. This needs detection on that camera, and it knows nothing about the time before the version that brought it.
+- **Came or went:** when something appeared there for good or was gone, with pictures from before and after. Choose the time
+  on the bar, 24 hours or seven days. It looks into the recordings, so it works on every camera and on old recordings,
+  too. Somebody who only walks by does not count, nor does a camera that switches to its night picture. Something that
+  came and went again between two of the pictures it looks at, 45 minutes apart in a day, can be missed; a shorter time
+  finds it.
+
+**What looks like this.** *Similar*, on a card in the list and beside an event that is being played, finds what looks most
+like that event, on all cameras. For something that is no event, draw around it in a picture, live or in a recording, and
+press *Find similar*: a bag, a van, somebody the detection has missed.
+
+Then say of what you see whether it is the *Same* or *Different*. Each answer makes the search better, and what is the same
+is put in order of time at the top: when it was where. *Just before and after* shows what all cameras saw within five minutes
+of that, which is where somebody is found most easily. *Side by side* plays the cameras of this trail together. The address
+of the page holds the answers, so it can be kept as a bookmark; a picture you have drawn around is only known to the browser
+in which you did it.
+
+It compares looks, not faces, and no more than roughly: it knows a man in dark clothes, but not which one. Expect to need
+your answers, and do not take the order for a proof. [How good it is](reports/2026-12-23-similar.md) was measured.
 
 ## Descriptions
 
@@ -122,7 +149,40 @@ and the page makes up a topic to subscribe to. Whoever knows the topic can read 
 can also run on a server of your own.
 
 Each rule has its own objects, cameras, zones and hours, and can tell you when a camera or the recording has not worked for
-two minutes. A rule can also send JSON to any address instead:
+two minutes.
+
+**At home and away.** A rule can be for *When away* only, so that the garden tells you about people while nobody is there and
+stays silent while children play in it. Then the menu shows *At home* or *Away* at the bottom, on a phone under *More*;
+press it to switch. What began before you pressed *Away* is left out, so you may still walk past the cameras. It is the same
+for everybody who uses this installation.
+
+It can also switch **by itself**, under *Home and away* on the same page of settings:
+
+- *By phones*: open this page on each phone in the Wi-Fi at home, enter whose it is and press *Add this device*. Away begins
+  when none of them has been in the network for ten minutes, and home within about half a minute after the first one is back.
+  There is no app, nothing leaves your network, and it does not matter whether the phone knows where it is. The list tells
+  who is at home, so you see what it is based on.
+- *By a plan*: days and times at which nobody is at home.
+
+If you switch by hand, that holds until somebody comes or the last one leaves, or until the next time in the plan. Whoever
+presses *Away* and is back within ten minutes was never missed, so press *At home* again. If the server or the router loses
+the network, nobody counts as gone.
+
+For phones, the server and the Wi-Fi have to be in the same network, with a router. The phone needs a fixed Wi-Fi address
+for this network, which is what iPhones and Android do unless you choose *rotating*. Most routers also give it the same IP
+address each time. If yours does not, the phone counts as gone until this page is opened on it: reserve its address in the
+router. A phone that is left at home keeps everything at home, and so does one whose owner is asleep.
+
+After you come home, the first page begins with **what happened while nobody was there**.
+
+**How many messages would that be?** While you set up a rule, the page tries it on the last seven days: how many it would have
+sent, from which camera most, and the pictures of the latest. Change the zone or the hours and see the number change, before
+your phone rings all night.
+
+At the same place messages can be **paused** for an hour, until morning or for a day. Failures are still told, and what was
+seen in the meantime is in *Events* but not sent later.
+
+A rule can also send JSON to any address instead:
 
 ```json
 { "title": "…", "text": "…", "link": "…", "picture": "JPEG in Base64 or null", "event": { }, "trouble": null }
@@ -137,6 +197,7 @@ have chosen:
 | topic | |
 |---|---|
 | `status` | `online` or `offline`, also after a crash |
+| `mode` | `home` or `away` |
 | `events` | JSON, see below |
 | `CAMERA/recording` | `ON` or `OFF` |
 | `CAMERA/person`, `CAMERA/car`, … | how many are there now |

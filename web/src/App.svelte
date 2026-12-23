@@ -14,6 +14,7 @@
   import { parseChoice } from "./events.ts";
   import Login from "./Login.svelte";
   import Menu from "./Menu.svelte";
+  import ModeBox from "./ModeBox.svelte";
   import { mayLeave, menu } from "./menu.svelte.ts";
   import People from "./People.svelte";
   import { runClock, setServerTime, time } from "./now.svelte.ts";
@@ -24,6 +25,7 @@
   import SetupFrigate from "./SetupFrigate.svelte";
   import Storage from "./Storage.svelte";
   import System from "./System.svelte";
+  import Together from "./Together.svelte";
   import { moment } from "./time.ts";
   import Wall from "./Wall.svelte";
 
@@ -35,6 +37,7 @@
   let hash = $state(location.hash);
 
   // `#camera/NAME` is live, `#camera/NAME/TIME` a moment that can be bookmarked or sent,
+  // `#together/TIME?camera=a&camera=b` the same moment of several cameras,
   // `#events?object=dog` a list of events, `#wall?group=Outside&group=Yard` some of the cameras.
   const address = $derived(hash.slice(1).split("?"));
   const route = $derived((address[0] ?? "").split("/"));
@@ -43,7 +46,7 @@
   let origin = $state("#home");
 
   history.scrollRestoration = "manual";
-  const kind = (hash: string) => /^#(camera|events|wall|activity|people|storage|system|zones|exports|settings|setup)/.exec(hash)?.[1] ?? "home";
+  const kind = (hash: string) => /^#(camera|events|wall|activity|people|storage|system|zones|exports|settings|setup|together)/.exec(hash)?.[1] ?? "home";
   let left = { hash: "", y: 0 };
   /** Pages begin at the top, but who comes back from a camera continues where they were. */
   async function moved() {
@@ -65,7 +68,7 @@
     route[0] === "camera" ? overview?.cameras.find((c) => c.name === route[1]) : undefined,
   );
   /** What the menu marks. A camera belongs to the list of events it was opened from. */
-  const page = $derived(!camera ? kind(hash) : /^#(events|activity)/.test(origin) ? kind(origin) : "home");
+  const page = $derived(route[0] === "together" ? "home" : !camera ? kind(hash) : /^#(events|activity)/.test(origin) ? kind(origin) : "home");
   const start = $derived(Number(route[2]) || undefined);
   const inside = $derived(session !== undefined && (!session.login_required || session.user !== null));
   const health = $derived(overview && summary(overview));
@@ -168,6 +171,9 @@
 {:else if session && overview}
   <Finder {overview} pages={pagesOf(overview, session.watches)} camera={camera?.name} />
   <Keys />
+  {#if overview.mode && !session.watches}
+    <ModeBox mode={overview.mode} onchanged={(mode) => overview && (overview = { ...overview, mode })} />
+  {/if}
   {#if route[0] === "wall"}
     <div class="screen">
       {@render alarms()}
@@ -179,6 +185,8 @@
       {@render alarms()}
       {#if camera}
         <CameraView {overview} {camera} {start} watches={session.watches} context={address[1] ?? ""} {origin} />
+      {:else if route[0] === "together"}
+        <Together {overview} names={new URLSearchParams(address[1]).getAll("camera")} start={Number(route[1]) || undefined} watches={session.watches} />
       {:else if route[0] === "events"}
         <EventList {overview} onseen={refresh} choice={parseChoice(address[1] ?? "")} />
       {:else if route[0] === "activity"}

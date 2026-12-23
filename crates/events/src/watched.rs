@@ -65,6 +65,7 @@ impl Events {
     }
 
     pub fn forget_spans_before(&self, time_ms: i64) -> Result<usize> {
+        self.forget_movement_before(time_ms)?;
         self.conn
             .execute("DELETE FROM span WHERE end_ms < ?", [time_ms])
     }

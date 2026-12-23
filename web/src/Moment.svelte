@@ -4,7 +4,8 @@
   import { glimpse } from "./Glimpse.svelte";
   import { inTurn } from "./glimpses.ts";
 
-  let { camera, at }: { camera: string; at: number } = $props();
+  /** With `contain` nothing of the picture is cut off. */
+  let { camera, at, contain = false }: { camera: string; at: number; contain?: boolean } = $props();
 
   /** One picture is large, so a playing recording asks only so often. */
   const EVERY = 5000;
@@ -40,7 +41,7 @@
   });
 </script>
 
-<div {@attach visible}>
+<div class={{ contain }} {@attach visible}>
   {#if url}
     <!-- Phones show the first picture only of a video that plays. -->
     <video src={url} muted autoplay playsinline aria-hidden="true"></video>
@@ -69,5 +70,13 @@
     width: 100%;
     height: 100%;
     object-fit: cover;
+  }
+  .contain {
+    position: absolute;
+    background: #18181a;
+    color: #a9a9b2;
+  }
+  .contain video {
+    object-fit: contain;
   }
 </style>

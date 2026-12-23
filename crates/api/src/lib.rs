@@ -7,9 +7,11 @@ mod clip;
 mod database;
 mod exports;
 mod found;
+mod home;
 mod live;
 mod login;
 mod metrics;
+mod mode;
 mod notices;
 mod order;
 mod people;
@@ -88,6 +90,8 @@ struct App {
     exports: exports::Exports,
     notices: notices::Notices,
     seen: seen::Seen,
+    mode: mode::Kept,
+    home: home::Home,
     turners: turning::Turners,
     system: system::System,
 }
@@ -166,7 +170,11 @@ fn allowed(request: &Request) -> bool {
     let path = request.uri().path();
     match *request.method() {
         Method::GET | Method::HEAD => !path.starts_with("/api/settings"),
-        _ => matches!(path, "/api/login" | "/api/logout" | "/api/seen"),
+        // Comparing a picture is a question, only too long for an address.
+        _ => matches!(
+            path,
+            "/api/login" | "/api/logout" | "/api/seen" | "/api/events/alike"
+        ),
     }
 }
 
@@ -373,6 +381,7 @@ async fn cameras(
         },
         "analyzer": analyzer,
         "new": seen::new(&app, &headers).await,
+        "mode": mode::state(&app.config(), &app.mode.now(), app.home.by()),
         "exports": app.exports.enabled(),
         "load": system::load(&app),
         "cameras": cameras,
@@ -536,6 +545,8 @@ fn router(config: Config, place: Place, web: &FilePath) -> Result<(Router, Share
         exports: exports::Exports::new(config.storage.exports.clone()),
         notices: notices::Notices::default(),
         seen: seen::Seen::new(config.storage.seen_file()),
+        mode: mode::Kept::new(config.storage.mode_file()),
+        home: home::Home::new(config.storage.home_file()),
         turners: turning::Turners::default(),
         system: system::System::default(),
         config: RwLock::new(Arc::new(config)),
@@ -572,6 +583,13 @@ fn router(config: Config, place: Place, web: &FilePath) -> Result<(Router, Share
             axum::routing::patch(notices::edit).delete(notices::remove),
         )
         .route("/api/settings/messages/{name}/try", post(notices::attempt))
+        .route("/api/settings/rehearse", post(notices::rehearse))
+        .route("/api/settings/home", get(home::state).put(home::change))
+        .route("/api/settings/home/phones", post(home::add))
+        .route(
+            "/api/settings/home/phones/{name}",
+            axum::routing::delete(home::remove),
+        )
         .route("/api/settings/order", put(settings::arrange))
         .route("/api/settings/groups", put(settings::group))
         .route("/api/settings/try", post(settings::attempt))
@@ -583,6 +601,7 @@ fn router(config: Config, place: Place, web: &FilePath) -> Result<(Router, Share
         .route("/api/storage", get(storage::storage))
         .route("/api/system", get(system::system))
         .route("/api/cameras/{camera}/areas", get(areas))
+        .route("/api/cameras/{camera}/motion", get(found::motion))
         .route(
             "/api/cameras/{camera}/turn",
             get(turning::presets).post(turning::order),
@@ -595,6 +614,10 @@ fn router(config: Config, place: Place, web: &FilePath) -> Result<(Router, Share
         .route("/api/cameras/{camera}/live", get(live_view))
         .route("/api/events", get(found::list))
         .route("/api/events/marks", get(found::marks))
+        .route(
+            "/api/events/alike",
+            post(found::compare_picture).layer(DefaultBodyLimit::max(question::LARGEST_PICTURE)),
+        )
         .route("/api/activity", get(found::activity))
         .route("/api/events/{id}", get(found::one))
         .route("/api/events/{id}/thumbnail.jpg", get(found::thumbnail))
@@ -619,6 +642,7 @@ fn router(config: Config, place: Place, web: &FilePath) -> Result<(Router, Share
             put(people::name_plate).delete(people::forget_plate),
         )
         .route("/api/seen", put(seen::mark))
+        .route("/api/mode", put(mode::change))
         .route("/api/exports", get(exports::list).post(exports::create))
         .route(
             "/api/exports/{id}",
@@ -667,6 +691,8 @@ pub async fn run(config: Config, watch: Watch, place: Place, web: PathBuf) -> Re
     tokio::spawn(system::watch(app.clone()));
     tokio::spawn(settings::follow(app.clone(), watch));
     tokio::spawn(notices::run(app.clone()));
+    tokio::spawn(home::run(app.clone()));
+    let router = router.into_make_service_with_connect_info::<std::net::SocketAddr>();
     let listener = tokio::net::TcpListener::bind(address)
         .await
         .with_context(|| format!("cannot listen on {address}"))?;
@@ -749,7 +775,7 @@ mod tests {
             method: &str,
             uri: &str,
             headers: &[(&str, &str)],
-            body: &str,
+            body: impl AsRef<[u8]>,
         ) -> Answer {
             let mut request = Request::builder().method(method).uri(uri);
             if !headers.iter().any(|h| h.0 == "host") {
@@ -758,7 +784,7 @@ mod tests {
             for (name, value) in headers {
                 request = request.header(*name, *value);
             }
-            let request = request.body(Body::from(body.to_owned())).unwrap();
+            let request = request.body(Body::from(body.as_ref().to_vec())).unwrap();
             let response = self.router.clone().oneshot(request).await.unwrap();
             let (parts, body) = response.into_parts();
             let bytes = axum::body::to_bytes(body, 1 << 20).await.unwrap();
@@ -1278,6 +1304,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn motion_is_searched_in_a_part_of_the_picture() {
+        let f = Fixture::new("");
+        let mut db = Events::open(&f.dir.path().join("events.db")).unwrap();
+        let mut places = events::Places::default();
+        places.add(&events::Area {
+            x: 0.0,
+            y: 0.0,
+            w: 0.2,
+            h: 0.2,
+        });
+        let moved = events::Movement {
+            camera: "cam".into(),
+            time_ms: T0,
+            places,
+        };
+        db.apply(&[events::Change::Movement(moved)]).unwrap();
+        let ask = async |part: &str| {
+            let to = T0 + 60_000;
+            f.get(&format!("/api/cameras/cam/motion?from={T0}&to={to}&{part}"))
+                .await
+        };
+        let there = ask("x=0.1&y=0.1&w=0.3&h=0.3").await;
+        let expected = json!({ "ranges": [[T0, T0 + 10_000]], "since_ms": T0 });
+        assert_eq!(there.body, expected.to_string());
+        let elsewhere = ask("x=0.5&y=0.1&w=0.3&h=0.3").await;
+        assert!(elsewhere.body.contains("\"ranges\":[]"));
+        for bad in ["x=0.5&y=0.1&w=0.3", "x=-1&y=0&w=1&h=1", "x=NaN&y=0&w=1&h=1"] {
+            assert_eq!(ask(bad).await.status, StatusCode::BAD_REQUEST, "{bad}");
+        }
+    }
+
+    #[tokio::test]
     async fn many_events_at_a_glance() {
         let f = Fixture::new("");
         add_events(&f);
@@ -1347,11 +1405,11 @@ mod tests {
         let listener = tokio::net::UnixListener::bind(socket).unwrap();
         tokio::spawn(async move {
             while let Ok((mut stream, _)) = listener.accept().await {
-                let mut question = String::new();
-                stream.read_to_string(&mut question).await.unwrap();
-                let answer: &[u8] = match question.as_str() {
-                    "brown dog" => br#"{"vector":[0.0,1.0]}"#,
-                    "nonsense" => b"{",
+                let mut question = Vec::new();
+                stream.read_to_end(&mut question).await.unwrap();
+                let answer: &[u8] = match question.as_slice() {
+                    b"brown dog" | b"\xff\xd8dog" => br#"{"vector":[0.0,1.0]}"#,
+                    b"nonsense" => b"{",
                     _ => br#"{"error":"broken"}"#,
                 };
                 stream.write_all(answer).await.unwrap();
@@ -1409,6 +1467,31 @@ mod tests {
         assert_eq!(ids("/api/events?like=1&object=dog").await.len(), 1);
         let a = f.get("/api/events?like=77").await;
         assert_eq!(a.status, StatusCode::CONFLICT);
+        // Not like the second one, so what looks like both comes later.
+        let found = ids("/api/events?like=1&unlike=2").await;
+        assert_eq!(found.iter().map(|f| f.0).collect::<Vec<_>>(), [3]);
+        assert!(found[0].1 < 0.8, "{found:?}");
+        for wrong in ["like=x", "like=1&unlike=,-", "like=1,2,"] {
+            let a = f.get(&format!("/api/events?{wrong}")).await;
+            let good = wrong.ends_with("2,");
+            assert_eq!(a.status == StatusCode::OK, good, "{wrong}");
+        }
+        let picture = async |query: &str, picture: &str| {
+            let uri = format!("/api/events/alike?{query}");
+            let headers = [("content-type", "image/jpeg")];
+            let body = [&question::JPEG, picture.as_bytes()].concat();
+            f.send("POST", &uri, &headers, body).await
+        };
+        let a = picture("object=dog", "dog").await;
+        assert_eq!(a.status, StatusCode::OK, "{}", a.body);
+        let value: serde_json::Value = serde_json::from_str(&a.body).unwrap();
+        assert_eq!(value["events"][0]["id"], 2);
+        assert_eq!(value["events"].as_array().unwrap().len(), 1);
+        let a = picture("", "cat").await;
+        assert_eq!(a.status, StatusCode::UNPROCESSABLE_ENTITY);
+        let headers = [("content-type", "image/jpeg")];
+        let a = f.send("POST", "/api/events/alike", &headers, "GIF").await;
+        assert_eq!(a.status, StatusCode::BAD_REQUEST);
         let a = f.get("/api/events?like=1&before=1-1").await;
         assert_eq!(a.status, StatusCode::BAD_REQUEST);
         let long = "x".repeat(301);
@@ -1890,10 +1973,15 @@ mod tests {
         }
         let seen = json!({ "until_ms": 5 });
         assert_eq!(as_user(&ben, "PUT", "/api/seen", seen).await, 200);
+        // Asked, and refused only because this is no picture.
+        let alike = "/api/events/alike";
+        assert_eq!(as_user(&ben, "POST", alike, json!({})).await, 400);
         for (method, uri) in [
             ("GET", "/api/settings"),
             ("GET", "/api/settings/cameras"),
             ("PATCH", "/api/settings"),
+            ("PUT", "/api/mode"),
+            ("GET", "/api/settings/home"),
             ("PUT", "/api/settings/users/ben"),
             ("DELETE", "/api/settings/users/eva"),
             ("POST", "/api/settings/try"),
@@ -1940,6 +2028,74 @@ mod tests {
         assert_eq!(status, 400, "{wrong}");
         let (_, all) = ask(&f, "DELETE", one, json!(null)).await;
         assert_eq!(all["messages"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn messages_follow_whether_somebody_is_at_home() {
+        let f = Fixture::new("");
+        let mode = async || {
+            let all = f.get("/api/cameras").await.body;
+            serde_json::from_str::<serde_json::Value>(&all).unwrap()["mode"].clone()
+        };
+        assert!(mode().await.is_null(), "nobody is told anything");
+        let f = Fixture::new("[[notify]]\nname='a'\nurl='http://127.0.0.1:9'\nwhen='away'");
+        let (status, now) = ask(&f, "PUT", "/api/mode", json!({ "away": true })).await;
+        assert_eq!(
+            (status, &now["away"], &now["matters"]),
+            (200, &json!(true), &json!(true))
+        );
+        let since = now["since_ms"].clone();
+        assert!(since.as_i64().unwrap() > T0);
+        // Not longer than a day, and the rest stays as it is.
+        let forever = json!({ "quiet_until_ms": i64::MAX });
+        let (_, now) = ask(&f, "PUT", "/api/mode", forever).await;
+        let until = now["quiet_until_ms"].as_i64().unwrap();
+        assert!(until <= now_ms() + DAY_MS && until > now_ms());
+        assert_eq!(now["since_ms"], since);
+        // It outlasts a restart.
+        let kept = mode::Kept::new(f.dir.path().join("mode.json")).now();
+        assert_eq!((kept.away, kept.quiet_until_ms), (true, until));
+        let (_, now) = ask(&f, "PUT", "/api/mode", json!({ "quiet_until_ms": 0 })).await;
+        assert!(now["quiet_until_ms"].is_null());
+        let (status, _) = ask(&f, "PUT", "/api/mode", json!({ "gone": true })).await;
+        assert_eq!(status, 422);
+    }
+
+    #[tokio::test]
+    async fn home_and_away_can_switch_by_itself() {
+        let f = Fixture::new("");
+        let place = "/api/settings/home";
+        let (_, home) = ask(&f, "GET", place, json!(null)).await;
+        assert_eq!((&home["by"], &home["mode"]), (&json!("hand"), &json!(null)));
+        let every = json!([{ "days": [0, 1, 2, 3, 4, 5, 6], "from": "08:00", "to": "16:30" }]);
+        let plan = json!({ "by": "week", "week": every, "timezone": "Europe/Prague" });
+        let (status, home) = ask(&f, "PUT", place, plan).await;
+        assert_eq!((status, &home["week"]), (200, &every));
+        // The switch matters now even without rules.
+        assert_eq!(home["mode"]["matters"], true);
+        assert_eq!(
+            home::Home::new(f.dir.path().join("home.json")).by(),
+            home::By::Week
+        );
+        let wrong = json!({ "week": [{ "days": [], "from": "08:00", "to": "16:30" }] });
+        assert_eq!(ask(&f, "PUT", place, wrong).await.0, 400);
+        // Nobody knows where this question comes from.
+        let phones = format!("{place}/phones");
+        let (status, no) = ask(&f, "POST", &phones, json!({ "name": "Anna" })).await;
+        assert_eq!(status, 400);
+        assert!(no["error"].as_str().unwrap().contains("Wi-Fi"), "{no}");
+    }
+
+    #[tokio::test]
+    async fn a_message_is_tried_on_what_has_happened() {
+        let f = Fixture::new("");
+        let place = "/api/settings/rehearse";
+        let (status, past) = ask(&f, "POST", place, json!({ "objects": ["person"] })).await;
+        assert_eq!((status, &past["count"]), (200, &json!(0)), "{past}");
+        let (status, _) = ask(&f, "POST", place, json!({ "from": "late", "to": "06:00" })).await;
+        assert_eq!(status, 400);
+        let (status, _) = ask(&f, "POST", place, json!({ "objects": ["dragon"] })).await;
+        assert_eq!(status, 400);
     }
 
     #[tokio::test]

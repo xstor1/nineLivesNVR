@@ -43,6 +43,7 @@ export function pagesOf(overview: Overview, watches: boolean): Entry[] {
   const { look, setup } = menuOf(overview, watches);
   const pages = [...look, ...setup].map(([name, title, words]) => ({ title, kind: "Page", href: `#${name}`, words }));
   const wall = { title: "Pictures only", kind: "Page", href: "#wall", words: "wall full screen" };
+  const together = { title: "Side by side", kind: "Page", href: "#together", words: "several cameras at the same time synchronous" };
   const parts = watches ? [] : SETTINGS.map(([name, title, words]) => ({ title, kind: "Settings", href: `#settings/${name}`, words }));
-  return [...pages, wall, ...parts];
+  return [...pages, wall, together, ...parts];
 }

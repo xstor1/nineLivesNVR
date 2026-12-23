@@ -50,13 +50,14 @@
     if (faces || choice.person) getKnown().then((k) => (people = k.people), () => {});
   });
   const cut = $derived(cutTo(choice));
-  const timed = $derived(choice.day !== undefined || choice.hours !== undefined);
+  const timed = $derived(choice.day !== undefined || choice.hours !== undefined || choice.during !== undefined);
   const count = $derived(
     [choice.cameras.length, timed, choice.zone, choice.long, choice.sure, choice.person, choice.plate].filter(Boolean).length,
   );
 
   const choose = (change: Partial<Choice>) => {
     const next = { ...choice, ...change };
+    if ("day" in change || "hours" in change) next.during = undefined;
     // A zone that none of the cameras has would hide everything.
     const known = overview.cameras.some(
       (c) => (!next.cameras.length || next.cameras.includes(c.name)) && c.detect?.zones.includes(next.zone ?? ""),

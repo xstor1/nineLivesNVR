@@ -17,8 +17,10 @@
     onend: (ms: number) => void;
     /** There is no recording to start with. */
     onmissing: (ms: number) => void;
+    /** The video has to be loaded before it can go on. */
+    onstall?: (stalled: boolean) => void;
   }
-  let { camera, target, playing = $bindable(), speed, sound, ontime, onend, onmissing }: Props = $props();
+  let { camera, target, playing = $bindable(), speed, sound, ontime, onend, onmissing, onstall }: Props = $props();
 
   /** One playlist covers this much; the next one follows by itself. */
   const LENGTH_MS = 2 * HOUR;
@@ -33,9 +35,12 @@
   /** Seconds between two pictures, measured while playing. */
   let frame = 0.04;
 
+  /** The overview is loaded again every few seconds, and the same name of the camera must not move the video. */
+  const name = $derived(camera);
   $effect(() => {
-    const [name, { ms }] = [camera, target];
-    if (video) untrack(() => seek(name, ms));
+    const { ms } = target;
+    const wanted = name;
+    if (video) untrack(() => seek(wanted, ms));
   });
   $effect(() => () => hls?.destroy());
   $effect(() => {
@@ -106,6 +111,7 @@
     pieces = [];
     error = "";
     loading = true;
+    onstall?.(true);
     loaded = name;
     const url = playlistUrl(name, ms, Math.min(ms + LENGTH_MS, Date.now() + 60_000));
     if (!Hls.isSupported()) {
@@ -150,6 +156,7 @@
         error = "The recording cannot be played.";
       }
       loading = false;
+      onstall?.(false);
       player.destroy();
       hls = undefined;
     });
@@ -186,11 +193,17 @@
   muted={!sound}
   playsinline
   ontimeupdate={tick}
+  onwaiting={() => onstall?.(true)}
+  onplaying={() => onstall?.(false)}
   onseeked={() => {
+    if (video && video.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) onstall?.(false);
     ready();
     tick();
   }}
-  oncanplay={ready}
+  oncanplay={() => {
+    onstall?.(false);
+    ready();
+  }}
   onpause={() => {
     paused = performance.now();
     if (playing && paused - left < 1500) setTimeout(start);

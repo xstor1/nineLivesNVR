@@ -61,6 +61,7 @@ listen = "127.0.0.1:8080"
 # url = "https://ntfy.sh/a-long-secret-topic"   # whoever knows it can read the messages
 # format = "ntfy"           # or "json" for a webhook
 # objects = ["person"]      # also cameras = [...] and zones = [...]
+# when = "away"            # or "home"; switched in the menu of the page
 # from = "22:00"            # only at these hours
 # to = "06:00"
 # timezone = "Europe/Prague"

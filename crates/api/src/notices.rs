@@ -9,7 +9,7 @@ use axum::extract::{Path, State};
 use axum::http::HeaderMap;
 use config::General;
 use events::{Events, People};
-use notify::{Follower, Link, Message, News, Rules, Sender};
+use notify::{Follower, Link, Message, Mode, News, Rules, Sender};
 use serde_json::{Value, json};
 
 use crate::settings::{Patch, Refusal, change_general, internal, refuse};
@@ -98,13 +98,14 @@ pub async fn run(app: Shared) {
             cameras = status;
         }
 
+        let mode = app.mode.now();
         let mut found = Found::default();
         if config.detect.enabled && config.storage.events_db().exists() {
             let (memory, config) = (memory.clone(), config.clone());
             let look = move |db: &Events| {
                 let mut memory = memory.lock().unwrap_or_else(PoisonError::into_inner);
                 let (follower, rules) = &mut *memory;
-                look(db, &config, follower, rules)
+                look(db, &config, &mode, follower, rules)
             };
             match app.events.query(look).await {
                 Ok(new) => found = new,
@@ -120,6 +121,7 @@ pub async fn run(app: Shared) {
         if let Some(link) = &mut link {
             link.publish(
                 &config,
+                &mode,
                 &found.present,
                 &cameras,
                 &found.news,
@@ -132,6 +134,7 @@ pub async fn run(app: Shared) {
 fn look(
     db: &Events,
     config: &config::Config,
+    mode: &Mode,
     follower: &mut Follower,
     rules: &mut Rules,
 ) -> index::Result<Found> {
@@ -142,7 +145,7 @@ fn look(
         .then(|| People::open_read_only(&names))
         .transpose()?;
     let news = follower.look(now, db, people.as_ref())?;
-    let mut messages = rules.events(now, config, follower);
+    let mut messages = rules.events(now, config, mode, follower);
     let mut pictures = HashMap::new();
     if config.mqtt.is_some() {
         for News { event, .. } in &news {
@@ -197,6 +200,64 @@ pub async fn remove(
 ) -> Result<Json<Value>, Refusal> {
     let remove = move |g: &mut General| Ok(g.remove_message(&name)?);
     change_general(&app, &headers, "messages were removed", remove).await
+}
+
+/// So many days are tried, and no more events than this.
+const REHEARSED_MS: i64 = 7 * 86_400_000;
+const MOST_REHEARSED: u32 = 20_000;
+const SHOWN: usize = 8;
+
+/// What a rule would have sent in the last days, before anybody saves it.
+pub async fn rehearse(
+    State(app): State<Shared>,
+    Json(mut patch): Json<Patch>,
+) -> Result<Json<Value>, Refusal> {
+    // Nothing is sent anywhere.
+    patch.insert("name".into(), "rehearsal".into());
+    patch.insert("url".into(), "http://127.0.0.1/".into());
+    let rule: config::Notify =
+        serde_json::from_value(Value::Object(patch)).map_err(|_| refuse("this is no message"))?;
+    let problems = rule.problems();
+    if !problems.is_empty() {
+        return Err(Refusal(axum::http::StatusCode::BAD_REQUEST, problems));
+    }
+    let config = app.config();
+    let second_check = config.describe.is_some();
+    let nothing = || json!({ "count": 0, "since_ms": null, "cameras": [], "latest": [] });
+    if !config.storage.events_db().exists() {
+        return Ok(Json(nothing()));
+    }
+    let look = move |db: &Events| {
+        let mut events = db.list(&events::Filter {
+            from_ms: Some(now_ms() - REHEARSED_MS),
+            cameras: rule.cameras.clone(),
+            objects: rule.objects.clone(),
+            limit: MOST_REHEARSED,
+            ..Default::default()
+        })?;
+        // With more events than that, only the time they cover counts.
+        let whole = events.len() < MOST_REHEARSED as usize;
+        let first = db.first_ms()?.unwrap_or_else(now_ms);
+        let since = match events.last() {
+            Some(oldest) if !whole => oldest.start_ms,
+            _ => first.max(now_ms() - REHEARSED_MS),
+        };
+        events.reverse();
+        let told = notify::rehearse(&rule, &events, second_check);
+        let mut cameras: BTreeMap<&str, usize> = BTreeMap::new();
+        for event in &told {
+            *cameras.entry(&event.camera).or_default() += 1;
+        }
+        let mut cameras: Vec<_> = cameras.into_iter().collect();
+        cameras.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+        let latest: Vec<_> = told.iter().rev().take(SHOWN).collect();
+        Ok(json!({ "count": told.len(), "since_ms": since, "cameras": cameras, "latest": latest }))
+    };
+    app.search
+        .query(look)
+        .await
+        .map(Json)
+        .map_err(|_| internal())
 }
 
 /// Sends a message to see whether it arrives.

@@ -10,6 +10,7 @@ use index::{CameraStatus, RecorderStatus, State};
 use serde_json::{Value, json};
 
 use crate::follow::{Follower, checked, settled};
+use crate::mode::Mode;
 use crate::title;
 
 /// Cameras drop out for a moment all the time.
@@ -95,6 +96,27 @@ fn wants(rule: &Notify, event: &Event) -> bool {
         && (rule.zones.is_empty() || event.zones.iter().any(|z| rule.zones.contains(z)))
 }
 
+/// Which of these events, the oldest first, would have been told. Whether
+/// somebody was at home then is not known, so it does not count.
+pub fn rehearse<'a>(rule: &Notify, events: &'a [Event], second_check: bool) -> Vec<&'a Event> {
+    let mut told: HashMap<&str, i64> = HashMap::new();
+    #[allow(clippy::cast_possible_truncation, reason = "checked in config")]
+    let pause = (rule.pause_s * 1000.0) as i64;
+    let mut wanted = Vec::new();
+    for event in events {
+        let doubted = event.description.as_ref().is_some_and(|d| !d.confirmed);
+        let last = told.get(event.camera.as_str());
+        let soon = last.is_some_and(|t| event.start_ms - t < pause);
+        let fits = wants(rule, event) && rule.awake(event.start_ms);
+        if !fits || soon || (rule.checked && second_check && doubted) {
+            continue;
+        }
+        told.insert(&event.camera, event.start_ms);
+        wanted.push(event);
+    }
+    wanted
+}
+
 fn camera_title(config: &Config, name: &str) -> String {
     let known = config.cameras.iter().find(|c| c.name == name);
     known.map_or_else(|| name.to_owned(), |c| c.title.clone())
@@ -106,6 +128,7 @@ impl Rules {
         &mut self,
         now_ms: i64,
         config: &Config,
+        mode: &Mode,
         follower: &mut Follower,
     ) -> Vec<Message> {
         let mut messages = Vec::new();
@@ -140,7 +163,8 @@ impl Rules {
                 #[allow(clippy::cast_possible_truncation, reason = "checked in config")]
                 let pause = (rule.pause_s * 1000.0) as i64;
                 let soon = self.told.get(&place).is_some_and(|t| now_ms - t < pause);
-                if (rule.checked && doubted) || soon || !rule.awake(event.start_ms) {
+                let wanted = rule.awake(event.start_ms) && mode.lets(rule, event.start_ms, now_ms);
+                if (rule.checked && doubted) || soon || !wanted {
                     continue;
                 }
                 self.told.insert(place, now_ms);
@@ -323,6 +347,7 @@ mod tests {
         follower: Follower,
         rules: Rules,
         config: Config,
+        mode: Mode,
     }
 
     impl Fixture {
@@ -337,11 +362,13 @@ mod tests {
                 follower,
                 rules: Rules::default(),
                 config: config(rule, describe),
+                mode: Mode::default(),
             }
         }
         fn look(&mut self, now_ms: i64) -> Vec<Message> {
             self.follower.look(now_ms, &self.db, None).unwrap();
-            self.rules.events(now_ms, &self.config, &mut self.follower)
+            let (config, mode) = (&self.config, &self.mode);
+            self.rules.events(now_ms, config, mode, &mut self.follower)
         }
         fn describe(&mut self, id: i64, text: &str, confirmed: bool, object: Option<Object>) {
             let text = text.to_owned();
@@ -487,6 +514,48 @@ mod tests {
     }
 
     #[test]
+    fn at_home_and_away_different_messages_are_wanted() {
+        let mut f = Fixture::new("when = \"away\"\npause_s = 0", false);
+        put(&mut f.db, event(1, T0 + 500));
+        assert_eq!(f.look(T0 + 1000), []);
+        f.mode.away = true;
+        f.mode.since_ms = T0 + 2000;
+        assert_eq!(f.look(T0 + 2000), [], "nothing about the past");
+        // Who leaves is still seen when the switch is pressed.
+        put(&mut f.db, event(2, T0 + 1900));
+        assert_eq!(f.look(T0 + 2100), []);
+        put(&mut f.db, event(3, T0 + 3000));
+        assert_eq!(f.look(T0 + 3500).len(), 1);
+
+        f.config = config("when = \"home\"\npause_s = 0", false);
+        assert_eq!(f.look(T0 + 4000), []);
+        put(&mut f.db, event(4, T0 + 4500));
+        assert_eq!(f.look(T0 + 5000), []);
+        f.mode.away = false;
+        put(&mut f.db, event(5, T0 + 5500));
+        assert_eq!(f.look(T0 + 6000).len(), 1);
+    }
+
+    #[test]
+    fn a_pause_silences_events_but_no_failures() {
+        let mut f = Fixture::new("troubles = true\npause_s = 0", false);
+        f.mode.quiet_until_ms = T0 + 10_000;
+        put(&mut f.db, event(1, T0 + 500));
+        assert_eq!(f.look(T0 + 1000), []);
+        let old = RecorderStatus::default();
+        let mut look = |now| f.rules.troubles(now, &f.config, &old, &[]);
+        assert_eq!(look(T0 + 1000), []);
+        assert_eq!(look(T0 + 122_000).len(), 1);
+        // What was seen meanwhile is not told later.
+        assert_eq!(f.look(T0 + 10_000), []);
+        put(&mut f.db, event(2, T0 + 10_500));
+        assert_eq!(f.look(T0 + 11_000).len(), 1);
+        // The clock was years ahead when somebody pressed it.
+        f.mode.quiet_until_ms = T0 + 1000 * crate::LONGEST_PAUSE_MS;
+        assert!(!f.mode.is_quiet(T0));
+    }
+
+    #[test]
     fn outside_of_the_hours_only_troubles_are_told() {
         let hours = "from = \"08:00\"\nto = \"20:00\"\ntroubles = true";
         let mut f = Fixture::new(hours, false);
@@ -543,5 +612,34 @@ mod tests {
         assert_eq!(told[0].title, "Nothing is being recorded");
         assert_eq!(told[0].link.as_deref(), Some("http://nvr:8080/#system"));
         assert_eq!(config("", false).notify[0].format, config::Format::Ntfy);
+    }
+
+    #[test]
+    fn a_rule_is_tried_on_what_has_happened() {
+        let seen = |start_ms: i64, camera: &str, confirmed: bool| Event {
+            camera: camera.into(),
+            start_ms,
+            description: Some(Description {
+                text: String::new(),
+                confirmed,
+            }),
+            ..event(1, start_ms)
+        };
+        let events = [
+            seen(T0, "gate", true),
+            seen(T0 + 30_000, "gate", true),
+            seen(T0 + 30_000, "yard", true),
+            seen(T0 + 70_000, "gate", false),
+            seen(T0 + 80_000, "gate", true),
+        ];
+        let count = |rule: &str, check: bool| {
+            let config = config(rule, false);
+            rehearse(&config.notify[0], &events, check).len()
+        };
+        assert_eq!(count("", true), 3, "one each minute, without doubts");
+        assert_eq!(count("cameras = [\"yard\"]", true), 1);
+        assert_eq!(count("pause_s = 0\nchecked = false", true), 5);
+        assert_eq!(count("pause_s = 0", false), 5, "nobody has checked");
+        assert_eq!(count("objects = [\"car\"]", true), 0);
     }
 }
