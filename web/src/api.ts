@@ -44,6 +44,8 @@ export interface Found {
   end_ms: number | null;
   score: number;
   best_ms: number;
+  /** Where it was in the picture then, from 0 to 1. */
+  area?: { x: number; y: number; w: number; h: number };
   zones: string[];
   /** Added by a language model some time after the end. */
   /** How well it fits the question, only for searching. */

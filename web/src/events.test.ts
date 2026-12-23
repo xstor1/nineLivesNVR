@@ -7,6 +7,7 @@ import {
   choiceQuery,
   cutTo,
   detectionTrouble,
+  glance,
   hasRecording,
   isEmpty,
   isGoingOn,
@@ -244,4 +245,16 @@ test("a doubtful event says so and can be left out", () => {
   assert.equal(choice.sure, true);
   assert.equal(choiceAddress(choice), "?object=dog&sure=1");
   assert.equal(choiceQuery(choice, 0), "object=dog&hide_doubtful=true");
+});
+
+test("a glance shows the best moment of a long event and all of a short one", () => {
+  const start = at(22, 10);
+  const long = event(1, start, { last_ms: start + 600_000, best_ms: start + 300_000 });
+  assert.deepEqual(glance(long, at(22, 12)), [start + 296_000, start + 304_000]);
+  assert.deepEqual(glance(event(2, start), at(22, 12)), [start - 1000, start + 6000]);
+  // The best picture is at the very end.
+  assert.deepEqual(glance({ ...long, best_ms: long.last_ms }, at(22, 12)), [long.last_ms - 7000, long.last_ms + 1000]);
+  // What has not been recorded yet cannot be shown, but nothing is empty.
+  const [from, to] = glance(event(3, start), start + 100);
+  assert.ok(from < to && to <= start + 100);
 });

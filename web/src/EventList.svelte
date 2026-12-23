@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from "svelte";
-  import { type Found, getEvents, markSeen, type Overview, type Page, thumbnailUrl } from "./api.ts";
+  import { type Found, getEvents, markSeen, type Overview, type Page } from "./api.ts";
   import Cat from "./Cat.svelte";
   import {
     byDay,
@@ -8,12 +8,12 @@
     choiceAddress,
     choiceQuery,
     detectionTrouble,
+    eventLink,
     FITS,
     hasRecording,
     isEmpty,
     isDoubtful,
     isGoingOn,
-    LEAD,
     length,
     merge,
     namesOf,
@@ -23,6 +23,7 @@
     type Visit,
     visits,
   } from "./events.ts";
+  import EventPicture from "./EventPicture.svelte";
   import Filters from "./Filters.svelte";
   import Header from "./Header.svelte";
   import Icon from "./Icon.svelte";
@@ -206,10 +207,6 @@
     question(String(field ?? "").trim() || undefined);
   }
   const question = (text: string | undefined) => location.replace(`#events${choiceAddress({ ...choice, text })}`);
-
-  /** The rest of the address tells the video which events come before and after. */
-  const link = (e: Found) =>
-    `#camera/${e.camera}/${Math.max(e.start_ms - LEAD, 0)}?event=${e.id}&${choiceAddress(choice).slice(1) || "all=1"}`;
 </script>
 
 <svelte:window
@@ -224,9 +221,7 @@
   {const plates = $derived(platesIn(visit))}
   {const first = $derived(events.at(-1) ?? best)}
   {const last = $derived(events[0] ?? best)}
-  <span class="picture">
-    <img src={thumbnailUrl(best)} alt="" loading="lazy" onerror={(i) => ((i.currentTarget as HTMLElement).style.visibility = "hidden")} />
-  </span>
+  <EventPicture event={best} recorded={hasRecording(best, cameras.get(best.camera)?.oldest_ms)} {now} />
   <span class={["text", searching && "long"]}>
     <b>{namesOf(visit)}{#if last.start_ms > seen}<span class="dot" title="New"><span class="hidden">, new</span></span>{/if}</b>
     <span class="time digits"
@@ -276,8 +271,11 @@
 
 <Filters {overview} {choice} />
 
-{#if loaded !== query && !failed}
-  <p class="mute empty">{searching ? "Searching…" : "Loading…"}</p>
+{#if loaded !== query && !failed && !searching}
+  <p class="hidden" role="status">Loading…</p>
+  <div class="grid ghosts" aria-hidden="true">{#each { length: 12 } as _, i (i)}<div class="card ghost"></div>{/each}</div>
+{:else if loaded !== query && !failed}
+  <p class="mute empty">Searching…</p>
 {:else if failed && (loaded !== query || !events.length)}
   <p class="mute empty">
     {searching
@@ -320,7 +318,7 @@
           {const first = $derived(visit.events.at(-1) ?? visit.best)}
           <div class="card event">
             {#if hasRecording(first, cameras.get(first.camera)?.oldest_ms)}
-              <a href={link(first)} title="Play the recording">{@render content(visit)}</a>
+              <a href={eventLink(first, choice)} title="Play the recording">{@render content(visit)}</a>
             {:else}
               {@render content(visit)}
               <span class="small mute gone">
@@ -388,6 +386,19 @@
     grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
     gap: 14px;
   }
+  /* Only when it takes long enough to be noticed. */
+  .ghosts {
+    margin-top: 38px;
+    animation: appear 0s 0.2s both;
+  }
+  .ghost {
+    aspect-ratio: 1.02;
+  }
+  @keyframes appear {
+    from {
+      visibility: hidden;
+    }
+  }
   .event {
     position: relative;
     min-width: 0;
@@ -418,17 +429,6 @@
   }
   .end {
     text-align: center;
-  }
-  .picture {
-    display: block;
-    aspect-ratio: 4 / 3;
-    background: var(--fill);
-  }
-  img {
-    display: block;
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
   }
   .text {
     display: grid;

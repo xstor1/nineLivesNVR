@@ -150,6 +150,10 @@ export function periods({ day, until, hours }: Choice, now: number): Range[] {
   return list.filter(([a, b]) => a < b).reverse();
 }
 
+/** Plays an event. The rest of the address tells the video which ones come before and after. */
+export const eventLink = (e: Found, choice?: Choice): string =>
+  `#camera/${e.camera}/${Math.max(e.start_ms - LEAD, 0)}?event=${e.id}&${(choice && choiceAddress(choice).slice(1)) || "all=1"}`;
+
 /** Something was chosen that does not exist, such as the hour that is left out in spring. */
 export const isEmpty = (choice: Choice, now: number): boolean =>
   (choice.day !== undefined || choice.hours !== undefined) && periods(choice, now).length === 0;
@@ -272,6 +276,16 @@ export function byDay(events: Found[], now: number): Day[] {
     days.at(-1)?.events.push(e);
   }
   return days;
+}
+
+/** The longest part of an event that a glance shows. Every second is loaded in full size. */
+const GLANCE = 8 * SECOND;
+
+/** The part of the recording that tells most about an event: around its best picture. */
+export function glance(e: Found, now: number): Range {
+  const [first, last] = [e.start_ms - SECOND, Math.min(e.last_ms + SECOND, now)];
+  const from = Math.max(first, Math.min(e.best_ms - GLANCE / 2, last - GLANCE));
+  return [from, Math.max(Math.min(from + GLANCE, last), from + SECOND)];
 }
 
 /** Still there, as far as the analysis knows. If it died, nobody ended the event. */
