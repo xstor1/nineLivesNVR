@@ -62,9 +62,10 @@ function canvas(width: number, height: number): CanvasRenderingContext2D | undef
   return context;
 }
 
-/** Nothing if it was not recorded or cannot be shown here. */
-export async function sight(camera: string, ms: number, part: Part): Promise<Sight | undefined> {
+/** Nothing if it was not recorded or cannot be shown here, or if nobody wants it any more when its turn comes. */
+export async function sight(camera: string, ms: number, part: Part, wanted = () => true): Promise<Sight | undefined> {
   const found = await inTurn(async () => {
+    if (!wanted()) return undefined;
     const glimpse = await getGlimpse(camera, ms);
     const picture = glimpse && (await decoded(glimpse.video));
     return picture && { ...picture, covers: glimpse.covers };
