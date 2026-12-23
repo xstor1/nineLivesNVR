@@ -43,4 +43,4 @@ recorded, not only motion. Values that Frigate takes from its environment are as
 - Every user who can log in can change cameras and make the server connect to any address over RTSP. There are no roles.
 - Recordings of a removed camera stay until they are old. It cannot be renamed, because its directory has its name;
   only its title can change.
-- Settings other than cameras still need `nvr.toml` and a restart.
+- Settings other than cameras followed in [ADR 0013](0013-settings.md).
