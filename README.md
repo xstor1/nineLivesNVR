@@ -44,6 +44,7 @@ them. Cameras are added on the page: enter the address and the login, and *Find 
 - **Finds people, cars, bicycles, motorcycles, dogs and cats**, in zones and with ignored areas you draw on the picture.
 - **Searches by a description**, such as "person with a red backpack", in English.
 - **Describes events in a sentence** with a language model that runs on your card, and has it doubt wrong detections.
+  [Which model, with examples](docs/language-model.md).
 - **Reads number plates and recognises people** you have added. Both are off until you switch them on. Recognising people
   is still weak: in one home more than half of the faces got no name, and some the wrong one.
 - **Tells you** on your phone through [ntfy](https://ntfy.sh), by a webhook, or through MQTT, where Home Assistant finds the

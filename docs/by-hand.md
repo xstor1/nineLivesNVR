@@ -59,7 +59,8 @@ For [descriptions](guide.md#descriptions) set `COMPOSE_PROFILES=analyze,describe
 server = "http://127.0.0.1:8081"
 ```
 
-[Other models](guide.md#models-for-your-card) are chosen in `.env` as well.
+[Other models](guide.md#models-for-your-card) are chosen in `.env` as well. [An example from beginning to end](language-model.md)
+also shows how to use Ollama or a server you have already.
 
 ## Updating and removing
 

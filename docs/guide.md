@@ -65,6 +65,9 @@ wait up to a minute for that opinion.
 `install.sh` offers it on cards with 4 GB or more. Any other server that speaks the protocol of OpenAI and understands
 pictures should work as well. Pictures of events are sent there without encryption, so use one of your own.
 
+**[Which model for your card, and how to connect it](language-model.md)**, step by step: the same models as in the
+installation this program was made for, a file of your own, Ollama, vLLM or another computer.
+
 ## Models for your card
 
 Two lines in `.env` choose the models. `./install.sh --detector rfdetr-m --describer medium` writes them and builds anew.
