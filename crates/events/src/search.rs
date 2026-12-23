@@ -56,6 +56,29 @@ fn likeness(stored: &[u8], question: &[f32]) -> Option<f32> {
     Some(f32::from_le_bytes(*scale) * (rest + sums.iter().sum::<f32>()))
 }
 
+/// The opposite of [`pack`].
+fn unpack(stored: &[u8]) -> Option<Vec<f32>> {
+    let (scale, numbers) = stored.split_first_chunk::<4>()?;
+    let scale = f32::from_le_bytes(*scale);
+    Some(
+        numbers
+            .iter()
+            .map(|n| f32::from(*n as i8) * scale)
+            .collect(),
+    )
+}
+
+/// One direction between all of them. `None` if there is none.
+fn middle(vectors: &[Vec<f32>]) -> Option<Vec<f32>> {
+    let (first, others) = vectors.split_first()?;
+    let mut sum = first.clone();
+    for vector in others.iter().filter(|v| v.len() == first.len()) {
+        sum.iter_mut().zip(vector).for_each(|(s, v)| *s += v);
+    }
+    let length = sum.iter().map(|v| v * v).sum::<f32>().sqrt();
+    (length > 0.0).then(|| sum.into_iter().map(|v| v / length).collect())
+}
+
 impl Events {
     /// Vectors of different models cannot be compared. After a change all are
     /// made again from the thumbnails, the only pictures that are kept.
@@ -138,6 +161,33 @@ impl Events {
     /// Compares every vector: exact, always up to date, and quick enough for
     /// hundreds of thousands.
     pub fn find(&self, filter: &Filter, question: &[f32]) -> Result<Vec<(Event, f32)>> {
+        self.closest(filter, question, None)
+    }
+
+    /// Events whose object looks most like the one of this event, without itself.
+    /// `None` if no picture of it has been understood.
+    pub fn alike(&self, filter: &Filter, id: i64) -> Result<Option<Vec<(Event, f32)>>> {
+        let sql = "SELECT data FROM vector WHERE event = ? AND NOT scene";
+        let mut statement = self.conn.prepare_cached(sql)?;
+        let mut rows = statement.query([id])?;
+        let mut looks = Vec::new();
+        while let Some(row) = rows.next()? {
+            looks.extend(unpack(row.get_ref(0)?.as_blob()?));
+        }
+        let question = middle(&looks);
+        question
+            .map(|q| self.closest(filter, &q, Some(id)))
+            .transpose()
+    }
+
+    /// With `like` only objects count: at the same place, everybody has the same
+    /// surroundings.
+    fn closest(
+        &self,
+        filter: &Filter,
+        question: &[f32],
+        like: Option<i64>,
+    ) -> Result<Vec<(Event, f32)>> {
         let Some((terms, values)) = self.terms(filter)? else {
             return Ok(Vec::new());
         };
@@ -151,6 +201,9 @@ impl Events {
         while let Some(row) = rows.next()? {
             let id: i64 = row.get(0)?;
             let scene: bool = row.get(1)?;
+            if like.is_some_and(|like| scene || like == id) {
+                continue;
+            }
             let data = row.get_ref(2)?.as_blob()?;
             let Some(score) = likeness(data, question) else {
                 continue;
@@ -308,6 +361,32 @@ mod tests {
         events.apply(&changes).unwrap();
         understand(&mut events, |_| Some(4));
         assert_eq!(ids(&events.find(&ALL, &towards(4)).unwrap()), [2, 1]);
+    }
+
+    #[test]
+    fn events_with_a_similar_object_are_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut events = open(&dir);
+        let mut changes: Vec<_> = (1..=5).map(|id| seen(id, "gate")).collect();
+        changes.extend((1..=4).map(|id| picture(id, false)));
+        // Everybody at the gate has the gate behind them.
+        changes.extend([picture(1, true), picture(3, true)]);
+        events.apply(&changes).unwrap();
+        understand(&mut events, |p| match (p.event, p.scene) {
+            (_, true) => Some(0),
+            (1 | 4, false) => Some(5),
+            (event, false) => Some(event as usize + 6),
+        });
+        let found = events.alike(&ALL, 1).unwrap().unwrap();
+        assert_eq!(found[0].0.id, 4, "it looks the same");
+        assert_eq!(found.len(), 3, "without itself");
+        assert!(found[0].1 > 0.95 && found[1].1 < 0.5, "{found:?}");
+        assert_eq!(
+            events.alike(&ALL, 5).unwrap(),
+            None,
+            "nobody has looked yet"
+        );
+        assert_eq!(events.alike(&ALL, 99).unwrap(), None);
     }
 
     #[test]

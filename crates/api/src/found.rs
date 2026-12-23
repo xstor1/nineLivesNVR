@@ -30,6 +30,10 @@ const MAX_PARTS: i64 = 2500;
 /// So long a question waits for others.
 const TURN: Duration = Duration::from_secs(10);
 
+const NOT_YET: Failure = Failure(
+    StatusCode::CONFLICT,
+    "nobody knows yet what this event looks like",
+);
 const BAD: Failure = Failure(StatusCode::BAD_REQUEST, "bad filter");
 
 /// Lists are separated by commas.
@@ -58,6 +62,9 @@ pub struct Wanted {
     /// What should be in the picture, in English. The most similar events come
     /// first and there are no further pages.
     text: Option<String>,
+    /// Number of an event. Those with the most similar object come first, also
+    /// without further pages.
+    like: Option<i64>,
     /// All of these words have to be in the description.
     words: Option<String>,
     /// Numbers of people, or `unknown` for faces without a name, or `clear` for those
@@ -174,6 +181,18 @@ pub async fn list(
     if !text.is_empty() {
         return search(&app, filter, text).await;
     }
+    if let Some(like) = wanted.like {
+        if filter.before.is_some() || filter.after.is_some() {
+            return Err(BAD);
+        }
+        let turn = turn(&app).await?;
+        let run = move |db: &Events| {
+            let _turn = &turn;
+            db.alike(&filter, like)
+        };
+        let found = app.search.query(run).await?.ok_or(NOT_YET)?;
+        return Ok(ranked(&app, found).await);
+    }
     // Only little words, which are in every description.
     if wanted.words.is_some() && filter.words.is_empty() {
         return Ok(Json(json!({ "events": [], "next": null })));
@@ -268,6 +287,11 @@ async fn search(app: &Shared, filter: Filter, text: &str) -> Result<Json<Value>,
         db.find(&filter, &vector)
     };
     let found = app.search.query(run).await?;
+    Ok(ranked(app, found).await)
+}
+
+/// The best first, all on one page.
+async fn ranked(app: &Shared, found: Vec<(Event, f32)>) -> Json<Value> {
     let (events, likeness): (Vec<_>, Vec<_>) = found.into_iter().unzip();
     let events: Vec<_> = named(app, events)
         .await
@@ -275,7 +299,7 @@ async fn search(app: &Shared, filter: Filter, text: &str) -> Result<Json<Value>,
         .zip(likeness)
         .map(|(event, likeness)| Likely { event, likeness })
         .collect();
-    Ok(Json(json!({ "events": events, "next": null })))
+    Json(json!({ "events": events, "next": null }))
 }
 
 #[derive(Serialize)]

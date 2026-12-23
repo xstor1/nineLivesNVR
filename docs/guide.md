@@ -68,6 +68,10 @@ The page of events finds pictures by a description in English, such as "man with
 processor, and new events can be searched after some seconds. The best matches come first; the page says when nothing
 seems to fit.
 
+*Similar*, on a card in the list and beside an event that is being played, finds what looks most like that event, on all
+cameras: the same car on another day, or somebody in the same coat. It compares looks, not faces, so it is a way to look
+through many events quickly and no proof.
+
 ## Descriptions
 
 A small language model describes every event in a sentence or two and gives a second opinion on what was detected. Events

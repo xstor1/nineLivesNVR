@@ -6,6 +6,7 @@
     choiceQuery,
     hasRecording,
     isDoubtful,
+    isRanked,
     LEAD,
     length,
     markNear,
@@ -13,6 +14,7 @@
     nameOf,
     OBJECTS,
     parseChoice,
+    similarLink,
   } from "./events.ts";
   import Glimpse from "./Glimpse.svelte";
   import Header from "./Header.svelte";
@@ -259,8 +261,8 @@
     );
   });
   /** Results of a search have their own order, which only the list knows. */
-  const results = $derived(choice.text === undefined ? undefined : keptList(query));
-  const steps = $derived(detected && (choice.text === undefined || (results !== undefined && event !== undefined)));
+  const results = $derived(isRanked(choice) ? keptList(query) : undefined);
+  const steps = $derived(detected && (!isRanked(choice) || (results !== undefined && event !== undefined)));
   const recordedStill = (e: Found) =>
     hasRecording(e, overview.cameras.find((c) => c.name === e.camera)?.oldest_ms);
 
@@ -655,6 +657,11 @@
           {:else if seen}<b>{seen}</b>
           {:else}<span class="mute">{live ? "Nothing in view right now" : "No event at this moment"}</span>{/if}
         </p>
+        {#if event && overview.analyzer?.search}
+          <a class="button" href={similarLink(event)} aria-label="Similar events" title="Events that look like this one"
+            ><Icon name="similar" size={18} /><span class="desk">Similar</span></a
+          >
+        {/if}
         {#if steps}
           <button class="button" type="button" aria-label="Previous event" onclick={() => step(-1)}
             ><Icon name="back" size={18} /><span class="desk">Previous event</span></button

@@ -46,7 +46,7 @@ repository, so anybody can repeat it.
 | Wrong detections | certainty, size, areas | the same, and the language model doubts what it does not see; messages wait for it |
 | [Faces](https://docs.frigate.video/configuration/face_recognition) and [plates](https://docs.frigate.video/configuration/license_plate_recognition) | in the stream for detection | in the recording in full size, some seconds later |
 | Messages | [in the browser](https://docs.frigate.video/configuration/notifications), needs HTTPS | ntfy and webhooks, no HTTPS needed |
-| Searching | [many languages](https://docs.frigate.video/configuration/semantic_search), also by a similar picture | English |
+| Searching | [many languages](https://docs.frigate.video/configuration/semantic_search), also by a similar picture | English, also by a similar event |
 | Licence | MIT | Apache-2.0 |
 
 ## What Frigate has and Ninelives does not

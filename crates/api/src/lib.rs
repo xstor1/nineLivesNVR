@@ -1403,6 +1403,14 @@ mod tests {
             assert_eq!(a.status, StatusCode::SERVICE_UNAVAILABLE);
             assert!(!a.body.contains("broken"));
         }
+        // The first of them is most like the third.
+        let found = ids("/api/events?like=1").await;
+        assert_eq!((found.len(), found[0].0, found[1].0), (2, 3, 2));
+        assert_eq!(ids("/api/events?like=1&object=dog").await.len(), 1);
+        let a = f.get("/api/events?like=77").await;
+        assert_eq!(a.status, StatusCode::CONFLICT);
+        let a = f.get("/api/events?like=1&before=1-1").await;
+        assert_eq!(a.status, StatusCode::BAD_REQUEST);
         let long = "x".repeat(301);
         for query in [format!("text={long}"), "text=dog&before=1-1".into()] {
             let a = f.get(&format!("/api/events?{query}")).await;
