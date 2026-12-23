@@ -237,3 +237,11 @@ export const saveGeneral = (patch: Patch) => send<General>("PATCH", "", patch);
 export const setPerson = (name: string, password: string) =>
   send<General>("PUT", `users/${encodeURIComponent(name)}`, { password });
 export const removePerson = (name: string) => send<General>("DELETE", `users/${encodeURIComponent(name)}`);
+
+/** Without a name it is a new one. */
+export const saveRule = (name: string | undefined, patch: Patch) =>
+  name === undefined
+    ? send<General>("POST", "messages", patch)
+    : send<General>("PATCH", `messages/${encodeURIComponent(name)}`, patch);
+export const removeRule = (name: string) => send<General>("DELETE", `messages/${encodeURIComponent(name)}`);
+export const tryRule = (name: string) => send<unknown>("POST", `messages/${encodeURIComponent(name)}/try`);

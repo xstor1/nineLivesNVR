@@ -1,6 +1,7 @@
 /** Settings of the whole program, and how they turn into a form and back. */
 
 import type { ObjectName } from "./events.ts";
+import type { Rule } from "./messages.ts";
 import type { Patch } from "./setup.ts";
 
 /** "auto" or a number of days. */
@@ -27,6 +28,8 @@ export interface Values {
   };
   search?: { enabled?: boolean };
   describe?: { enabled?: boolean; server?: string; model?: string };
+  /** Of the password only that there is one. */
+  mqtt?: { enabled?: boolean; server?: string; username?: string; password?: true; topic?: string; discovery?: boolean };
 }
 export interface General {
   /** What is set. Everything else follows the defaults. */
@@ -34,6 +37,13 @@ export interface General {
   defaults: {
     storage: Required<Omit<NonNullable<Values["storage"]>, "max_gb">> & { max_gb: number | null };
     detect: { enabled: boolean; objects: ObjectName[]; min_score: number | null; fps: number; motion_threshold: number; keep_days: number };
+    mqtt: { topic: string };
+  };
+  messages: Rule[];
+  notices: {
+    /** What became of the last message, by name. */
+    sent: Record<string, { time_ms: number; error: string | null } | undefined>;
+    mqtt: { connected: boolean; error: string | null } | null;
   };
   users: string[];
   /** Whether anything is detected on any camera. */
@@ -62,6 +72,13 @@ export interface GeneralForm {
   describe: boolean;
   server: string;
   model: string;
+  mqtt: boolean;
+  broker: string;
+  mqttUser: string;
+  /** Empty means that the known one stays. */
+  mqttPassword: string;
+  topic: string;
+  discovery: boolean;
 }
 
 const percent = (score: number | undefined): string => (score === undefined ? "" : String(Math.round(score * 100)));
@@ -70,7 +87,7 @@ export const daysText = (keep: Keep | null | undefined): string =>
   keep === undefined || keep === null || keep === "auto" ? "" : String(keep);
 
 export function formOfGeneral({ values, defaults }: General): GeneralForm {
-  const { storage = {}, detect = {}, search = {}, describe = {} } = values;
+  const { storage = {}, detect = {}, search = {}, describe = {}, mqtt = {} } = values;
   const text = (value: number | undefined, usual: number) => String(value ?? usual);
   return {
     keep: daysText(storage.keep_days),
@@ -91,6 +108,12 @@ export function formOfGeneral({ values, defaults }: General): GeneralForm {
     describe: (describe.enabled ?? true) && Boolean(describe.server),
     server: describe.server ?? "",
     model: describe.model ?? "",
+    mqtt: (mqtt.enabled ?? true) && Boolean(mqtt.server),
+    broker: mqtt.server ?? "",
+    mqttUser: mqtt.username ?? "",
+    mqttPassword: "",
+    topic: mqtt.topic ?? defaults.mqtt.topic,
+    discovery: mqtt.discovery ?? true,
   };
 }
 
@@ -118,6 +141,7 @@ export function wrongIn(form: GeneralForm): string | undefined {
   }
   if (form.detect && !form.objects.length) return "Choose at least one thing to look for, or turn detection off.";
   if (form.describe && !form.server.trim()) return "Enter the address of the language model, or turn descriptions off.";
+  if (form.mqtt && !form.broker.trim()) return "Enter the address of the MQTT broker, or turn MQTT off.";
   return undefined;
 }
 
@@ -157,6 +181,14 @@ export function patchOfGeneral(form: GeneralForm, general: General): Patch {
   const text = (value: string) => value.trim() || null;
   set("describe", "server", "server", text);
   set("describe", "model", "model", text);
+  set("mqtt", "enabled", "mqtt", (on) => on);
+  set("mqtt", "server", "broker", text);
+  set("mqtt", "username", "mqttUser", text);
+  set("mqtt", "password", "mqttPassword", text);
+  set("mqtt", "topic", "topic", (t) => (t.trim() === defaults.mqtt.topic ? null : text(t)));
+  set("mqtt", "discovery", "discovery", (on) => on);
+  // Without a name there is no password either.
+  if (patch.mqtt && "username" in patch.mqtt && !patch.mqtt.username) patch.mqtt.password = null;
   return patch;
 }
 

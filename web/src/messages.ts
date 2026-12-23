@@ -1,0 +1,115 @@
+/** Whom to tell about what: `[[notify]]` on the web. */
+
+import type { ObjectName } from "./events.ts";
+import { read } from "./settings.ts";
+import type { Patch } from "./setup.ts";
+
+/** As the server shows it, without the address and the token. */
+export interface Rule {
+  name: string;
+  enabled?: boolean;
+  host: string | null;
+  format?: "ntfy" | "json";
+  token: boolean;
+  events?: boolean;
+  cameras?: string[];
+  objects?: ObjectName[];
+  zones?: string[];
+  from?: string;
+  to?: string;
+  timezone?: string;
+  checked?: boolean;
+  pause_s?: number;
+  picture?: boolean;
+  troubles?: boolean;
+  web?: string;
+}
+
+export interface RuleForm {
+  name: string;
+  format: "ntfy" | "json";
+  /** Empty means that the known one stays. */
+  url: string;
+  token: string;
+  events: boolean;
+  cameras: string[];
+  objects: ObjectName[];
+  zones: string[];
+  hours: boolean;
+  from: string;
+  to: string;
+  checked: boolean;
+  /** Minutes. */
+  pause: string;
+  picture: boolean;
+  troubles: boolean;
+}
+
+/** What nobody guesses: with ntfy, the topic is the only thing that keeps others out. */
+export function secretTopic(random: Uint8Array): string {
+  const LETTERS = "abcdefghijkmnpqrstuvwxyz23456789";
+  return `ninelives-${[...random].map((b) => LETTERS[b % LETTERS.length]).join("")}`;
+}
+
+export const formOfRule = (r?: Rule): RuleForm => ({
+  name: r?.name ?? "",
+  format: r?.format ?? "ntfy",
+  url: "",
+  token: "",
+  events: r?.events ?? true,
+  cameras: r?.cameras ?? [],
+  objects: r ? (r.objects ?? []) : ["person"],
+  zones: r?.zones ?? [],
+  hours: Boolean(r?.from && r.to),
+  from: r?.from ?? "22:00",
+  to: r?.to ?? "06:00",
+  checked: r?.checked ?? true,
+  pause: String((r?.pause_s ?? 60) / 60),
+  picture: r?.picture ?? true,
+  troubles: r?.troubles ?? !r,
+});
+
+export function wrongInRule(form: RuleForm, isNew: boolean): string | undefined {
+  if (!form.name.trim()) return "Give it a name, such as the one of the phone.";
+  if (isNew && !form.url.trim()) return "Enter the address.";
+  if (form.url.trim() && !/^https?:\/\/[^/\s]+/.test(form.url.trim())) return "The address has to begin with https:// or http://.";
+  if (!form.events && !form.troubles) return "Choose events, failures or both.";
+  if (form.hours && !(form.from && form.to)) return "Enter both times.";
+  if (!(read(form.pause) >= 0 && read(form.pause) <= 1440)) return "The pause must be a number of minutes up to 1440.";
+  return undefined;
+}
+
+/** Everything but what is secret and was not entered. `place` is where this browser is. */
+export function patchOfRule(form: RuleForm, place: { web: string; timezone: string }): Patch {
+  const patch: Record<string, unknown> = {
+    name: form.name.trim(),
+    format: form.format,
+    events: form.events,
+    cameras: form.cameras,
+    objects: form.objects,
+    zones: form.zones,
+    from: form.hours ? form.from : null,
+    to: form.hours ? form.to : null,
+    timezone: place.timezone,
+    checked: form.checked,
+    pause_s: Math.round(read(form.pause) * 60),
+    picture: form.picture,
+    troubles: form.troubles,
+    web: place.web,
+  };
+  if (form.url.trim()) patch.url = form.url.trim();
+  if (form.token.trim()) patch.token = form.token.trim();
+  return patch;
+}
+
+/** In one line, what a rule does. `titles` are those of cameras. */
+export function summary(r: Rule, titles: (name: string) => string, many: (o: ObjectName) => string): string {
+  const parts: string[] = [];
+  if (r.events ?? true) {
+    const what = r.objects?.length ? r.objects.map(many).join(", ") : "Everything that is found";
+    const where = r.zones?.length ? `in ${r.zones.join(", ")}` : r.cameras?.length ? (r.cameras.length > 3 ? `on ${r.cameras.length} cameras` : `on ${r.cameras.map(titles).join(", ")}`) : "on all cameras";
+    parts.push([what, where, r.from && r.to ? `from ${r.from} to ${r.to}` : ""].filter(Boolean).join(" "));
+  }
+  if (r.troubles) parts.push("Failures");
+  return parts.join(" · ");
+}

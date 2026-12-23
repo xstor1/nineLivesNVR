@@ -1,0 +1,38 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { formOfRule, patchOfRule, type Rule, secretTopic, summary, wrongInRule } from "./messages.ts";
+
+const place = { web: "http://nvr:8080", timezone: "Europe/Prague" };
+
+test("secrets are sent only when somebody entered them", () => {
+  const rule: Rule = { name: "phone", host: "ntfy.sh", token: true, objects: ["person"], pause_s: 300, from: "22:00", to: "06:00" };
+  const form = formOfRule(rule);
+  const patch = patchOfRule(form, place);
+  assert.ok(!("url" in patch) && !("token" in patch));
+  assert.equal(patch.pause_s, 300);
+  assert.deepEqual([patch.from, patch.to, patch.timezone], ["22:00", "06:00", "Europe/Prague"]);
+  const always = patchOfRule({ ...form, hours: false, url: " https://ntfy.sh/x " }, place);
+  assert.deepEqual([always.from, always.to, always.url], [null, null, "https://ntfy.sh/x"]);
+});
+
+test("mistakes are told in words", () => {
+  const form = { ...formOfRule(), name: "phone", url: "https://ntfy.sh/x" };
+  assert.equal(wrongInRule(form, true), undefined);
+  assert.match(wrongInRule({ ...form, url: "" }, true) ?? "", /address/);
+  assert.equal(wrongInRule({ ...form, url: "" }, false), undefined);
+  assert.match(wrongInRule({ ...form, url: "ntfy.sh/x" }, true) ?? "", /https/);
+  assert.match(wrongInRule({ ...form, events: false, troubles: false }, true) ?? "", /Choose/);
+  assert.match(wrongInRule({ ...form, pause: "a while" }, true) ?? "", /minutes/);
+});
+
+test("a rule is told in one line", () => {
+  const text = (r: Partial<Rule>) => summary({ name: "a", host: null, token: false, ...r }, (n) => n.toUpperCase(), (o) => (o === "person" ? "People" : o));
+  assert.equal(text({ objects: ["person"], cameras: ["gate"], from: "22:00", to: "06:00" }), "People on GATE from 22:00 to 06:00");
+  assert.equal(text({ zones: ["Drive"], troubles: true }), "Everything that is found in Drive · Failures");
+  assert.equal(text({ events: false, troubles: true }), "Failures");
+});
+
+test("a topic cannot be guessed", () => {
+  const topic = secretTopic(new Uint8Array([0, 31, 32, 255]));
+  assert.equal(topic, "ninelives-a9a9");
+});

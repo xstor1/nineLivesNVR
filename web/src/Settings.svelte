@@ -4,6 +4,7 @@
   import Days from "./Days.svelte";
   import { type ObjectName, OBJECTS } from "./events.ts";
   import Header from "./Header.svelte";
+  import Messages from "./Messages.svelte";
   import { menu } from "./menu.svelte.ts";
   import { choosePreviews, previews } from "./previews.svelte.ts";
   import { PREVIEWS } from "./previews.ts";
@@ -24,6 +25,7 @@
     ["recordings", "Recordings"],
     ["detection", "Detection"],
     ["search", "Search and descriptions"],
+    ["notifications", "Notifications"],
     ["people", "People"],
     ["browser", "This browser"],
     ["installation", "Installation"],
@@ -53,9 +55,20 @@
   $effect(() => {
     if (changed) saved = false;
   });
+  let unsaved = $state(false);
   $effect(() => {
-    menu.mayLeave = () => !changed || busy || confirm("Your changes have not been saved. Leave them?");
+    menu.mayLeave = () => (!changed && !unsaved) || busy || confirm("Your changes have not been saved. Leave them?");
     return () => void (menu.mayLeave = () => true);
+  });
+
+  // Whether messages arrive and the broker answers can change at any time.
+  $effect(() => {
+    if (open !== "notifications") return;
+    const timer = setInterval(async () => {
+      const now = document.hidden ? undefined : await getGeneral().catch(() => undefined);
+      if (now && general) general = { ...general, notices: now.notices };
+    }, 4000);
+    return () => clearInterval(timer);
   });
 
   async function save() {
@@ -279,6 +292,17 @@
     </p>
   </section>
 {:else}
+  {#if open === "notifications"}
+    <Messages
+      {overview}
+      {general}
+      bind:unsaved
+      onchanged={(now) => {
+        // What is written about MQTT stays.
+        if (general) general = { ...general, messages: now.messages, notices: now.notices };
+      }}
+    />
+  {/if}
   <form
     onsubmit={(e) => {
       e.preventDefault();
@@ -379,6 +403,50 @@
       <section class="card">
         <h2>List of events</h2>
         {@render amount("Events stay in the list for", "days", "known", "With their picture and description, even when the recording is gone. At least as long as recordings with events.")}
+      </section>
+    {:else if open === "notifications"}
+      <section class="card">
+        <div class="title">
+          <div>
+            <h2>MQTT</h2>
+            <p class="small mute">For Home Assistant and other programs: who is where right now, every event with a picture, and whether each camera is recorded.</p>
+          </div>
+          <Switch on={form.mqtt} label="MQTT" onchange={(on) => form && (form.mqtt = on)} />
+        </div>
+        {#if form.mqtt}
+          <div class="two">
+            <label class="field"
+              >Broker<input class="input" autocapitalize="off" spellcheck="false" placeholder="192.168.1.5:1883" bind:value={form.broker} /></label
+            >
+            <label class="field"
+              >Topics begin with<input class="input" autocapitalize="off" spellcheck="false" bind:value={form.topic} /></label
+            >
+            <label class="field"
+              >Name<input class="input" autocapitalize="off" autocomplete="off" spellcheck="false" bind:value={form.mqttUser} /></label
+            >
+            <label class="field"
+              >Password<input
+                class="input"
+                type="password"
+                autocomplete="off"
+                placeholder={general.values.mqtt?.password ? "Stays as it is" : ""}
+                bind:value={form.mqttPassword}
+              /></label
+            >
+          </div>
+          <div class="title">
+            <div class="field">
+              Home Assistant finds the cameras by itself
+              <span class="small mute">Each camera becomes a device with sensors and the picture of the last event.</span>
+            </div>
+            <Switch on={form.discovery} label="Home Assistant finds the cameras by itself" onchange={(on) => form && (form.discovery = on)} />
+          </div>
+          {#if general.notices.mqtt}
+            <p class={["small", general.notices.mqtt.connected ? "mute" : "red"]}>
+              {general.notices.mqtt.connected ? "Connected." : `Not connected: ${general.notices.mqtt.error}.`}
+            </p>
+          {/if}
+        {/if}
       </section>
     {:else}
       <section class="card">

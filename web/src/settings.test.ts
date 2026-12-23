@@ -7,7 +7,10 @@ const general = (values: General["values"]): General => ({
   defaults: {
     storage: { keep_days: "auto", keep_motion_days: "auto", keep_events_days: "auto", before_event_s: 5, after_event_s: 5, min_free_gb: 20, max_gb: null },
     detect: { enabled: true, objects: ["person", "car"], min_score: null, fps: 5, motion_threshold: 20, keep_days: 60 },
+    mqtt: { topic: "ninelives" },
   },
+  messages: [],
+  notices: { sent: {}, mqtt: null },
   users: [],
   detects: true,
   fixed: { recordings: "/r", data: "/d", exports: null, listen: "", https: false },
@@ -46,4 +49,12 @@ test("days are explained", () => {
   assert.match(text("", "", "30"), /with events are overwritten last, for 30 days/);
   assert.match(text("7", "1", "30"), /for 7 days, less if .* with events stay for 30 days\.$/);
   assert.match(text("0", "", "1"), /ten minutes\. Those with events stay for 1 day\./);
+});
+
+test("the password of MQTT stays unless there is a new one or nobody to log in", () => {
+  const g = general({ mqtt: { server: "ha.local", username: "me", password: true } });
+  const form = formOfGeneral(g);
+  assert.deepEqual(patchOfGeneral({ ...form, topic: "house" }, g), { mqtt: { topic: "house" } });
+  assert.deepEqual(patchOfGeneral({ ...form, mqttUser: "" }, g), { mqtt: { username: null, password: null } });
+  assert.match(wrongIn({ ...form, broker: "" }) ?? "", /broker/);
 });
