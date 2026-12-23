@@ -107,6 +107,12 @@ other recorders can do and this one cannot. These were language models, not peop
 - Tiles say what is in front of the camera right now.
 - A search looks for the words in the descriptions, too, and admits when nothing seems to fit. The limit for that
   sentence comes from two questions on the demo, so it is a guess.
+- Moving along the time bar shows the picture of that moment, small above the pointer and large while the bar is dragged.
+  It is the key frame at the beginning of the recorded file, so it can be up to some 8 s older than the time beside it.
+  Nothing is made or stored for it. With a real 4K camera a picture came after about 25 ms, and a sweep of 3 s over the
+  bar showed 46 of them. Phones and Safari have not been tried.
+- All pages are in a menu on the left; on a phone it opens from the side. The pages call the product Ninelives now, the
+  program is still `nvr`.
 - A page shows how busy the processor, memory, disks and graphics card are, what each process takes and what each camera
   sends, over up to 24 hours. The history is only in memory and starts anew with the web server.
 - A page tells what the recordings take, by camera, and for how many days the disk is enough.

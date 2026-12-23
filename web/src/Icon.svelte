@@ -8,7 +8,16 @@
     search: "M11 4a7 7 0 1 0 0 14a7 7 0 0 0 0-14zM16 16l4.5 4.5",
     close: "M6 6l12 12M18 6L6 18",
     save: "M12 4v11M7 11l5 5 5-5M5 20h14",
-    more: "M5 12h.01M12 12h.01M19 12h.01",
+    menu: "M4 7h16M4 12h16M4 17h16",
+    cameras: "M5 4h4a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zM15 4h4a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1h-4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zM5 14h4a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-4a1 1 0 0 1 1-1zM15 14h4a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1h-4a1 1 0 0 1-1-1v-4a1 1 0 0 1 1-1z",
+    events: "M4 6h.01M9 6h11M4 12h.01M9 12h11M4 18h.01M9 18h11",
+    activity: "M5 20v-6M12 20V4M19 20v-10",
+    exports: "M4 4h16a1 1 0 0 1 1 1v3H3V5a1 1 0 0 1 1-1zM5 8v11a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8M10 12h4",
+    zones: "M5 8l9-4 6 7-4 9-9-2z",
+    storage: "M4 6c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3zM4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3",
+    system: "M3 12h4l3-8 4 16 3-8h4",
+    settings: "M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4",
+    logout: "M10 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4M15 8l4 4-4 4M19 12H9",
   };
   const SHAPES = {
     play: "M8 5.5v13a1 1 0 0 0 1.5.9l10.6-6.5a1 1 0 0 0 0-1.8L9.5 4.6A1 1 0 0 0 8 5.5z",
@@ -29,7 +38,7 @@
     <path
       fill="none"
       stroke="currentColor"
-      stroke-width={name === "more" ? 4 : 2}
+      stroke-width="2"
       stroke-linecap="round"
       stroke-linejoin="round"
       d={LINES[name as keyof typeof LINES]}

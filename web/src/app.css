@@ -11,10 +11,22 @@
   --rec: light-dark(#7c7c83, #85858e);
   --red: light-dark(#c4291c, #ff8a7a);
   --alarm: light-dark(#ff8a7a, #c4291c);
+  /* Width of the menu on the left. */
+  --side: 0px;
   --shadow: 0 16px 40px rgb(0 0 0 / 0.16);
   font: 400 15px/1.45 "Host Grotesk Variable", system-ui, sans-serif;
   background: var(--bg);
   color: var(--ink);
+}
+@media (min-width: 761px) {
+  :root {
+    --side: 88px;
+  }
+}
+@media (min-width: 1180px) {
+  :root {
+    --side: 216px;
+  }
 }
 :root[data-theme="light"] {
   color-scheme: light;

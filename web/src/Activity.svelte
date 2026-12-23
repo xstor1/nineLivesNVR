@@ -12,9 +12,8 @@
     overview: Overview;
     /** The part of the address after the question mark. */
     address: string;
-    onlogout?: () => void;
   }
-  let { overview, address, onlogout }: Props = $props();
+  let { overview, address }: Props = $props();
 
   const values = $derived(new URLSearchParams(address));
   const today = $derived(startOfDay(time.now));
@@ -87,10 +86,7 @@
   }}
 />
 
-<Header title="Activity" {onlogout}>
-  {#snippet lead()}
-    <a class="button icon" href="#events" aria-label="Back to events" title="Back to events"><Icon name="back" /></a>
-  {/snippet}
+<Header title="Activity">
   {#snippet detail()}{title}{loaded === wanted ? `, ${many(total)}` : ""}{/snippet}
 </Header>
 

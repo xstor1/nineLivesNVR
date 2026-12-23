@@ -7,7 +7,7 @@
   import { days, many, pace, room, size, unknown } from "./storage.ts";
   import { moment } from "./time.ts";
 
-  let { overview, onlogout }: { overview: Overview; onlogout?: () => void } = $props();
+  let { overview }: { overview: Overview } = $props();
 
   let storage = $state.raw<Storage>();
   let failed = $state(false);
@@ -56,10 +56,7 @@
   }}
 />
 
-<Header title="Storage" {onlogout}>
-  {#snippet lead()}
-    <a class="button icon" href="#home" aria-label="Back to all cameras" title="Back to all cameras"><Icon name="back" /></a>
-  {/snippet}
+<Header title="Storage">
   {#snippet detail()}What the recordings take{/snippet}
 </Header>
 

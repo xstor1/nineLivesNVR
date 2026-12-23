@@ -52,9 +52,8 @@
     context: string;
     /** The page that led here. */
     origin: string;
-    onlogout?: () => void;
   }
-  let { overview, camera, start, context, origin, onlogout }: Props = $props();
+  let { overview, camera, start, context, origin }: Props = $props();
 
   const SPANS = [
     ["10 min", 10 * MINUTE],
@@ -423,7 +422,7 @@
   {/if}
 {/snippet}
 
-<Header title={camera.title} {onlogout}>
+<Header title={camera.title} top={false}>
   {#snippet lead()}
     <a class="button icon" href={origin} aria-label={back} title={back}><Icon name="back" /></a>
   {/snippet}
@@ -671,14 +670,14 @@
   }
   .screen {
     position: relative;
-    height: min(calc((100vw - 370px) * 9 / 16), max(260px, 100dvh - var(--rest)));
+    height: min(calc((100vw - var(--side) - 370px) * 9 / 16), max(260px, 100dvh - var(--rest)));
     overflow: hidden;
     border-radius: 15px 15px 0 0;
     background: #18181a;
   }
   .screen.empty {
     height: auto;
-    min-height: min(calc((100vw - 370px) * 9 / 16), max(260px, 100dvh - var(--rest)));
+    min-height: min(calc((100vw - var(--side) - 370px) * 9 / 16), max(260px, 100dvh - var(--rest)));
     display: grid;
     background: var(--fill);
   }
@@ -881,13 +880,13 @@
     min-height: 0;
     border-radius: 0;
   }
-  @media (max-width: 1080px) {
+  @media (max-width: 1300px) {
     .columns {
       grid-template-columns: minmax(0, 1fr);
     }
     .screen,
     .screen.empty {
-      height: min(calc((100vw - 34px) * 9 / 16), max(200px, 100dvh - 300px));
+      height: min(calc((100vw - var(--side) - 34px) * 9 / 16), max(200px, 100dvh - 300px));
     }
     .screen.empty {
       height: auto;

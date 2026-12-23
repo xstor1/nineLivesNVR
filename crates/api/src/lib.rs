@@ -127,7 +127,7 @@ async fn guard(State(app): State<Shared>, request: Request, next: Next) -> Respo
 
 async fn session(State(app): State<Shared>, headers: HeaderMap) -> impl IntoResponse {
     Json(json!({
-        "app": config::APP_NAME,
+        "app": config::TITLE,
         "login_required": app.logins.required(),
         "user": app.logins.user(&headers),
     }))
@@ -136,8 +136,8 @@ async fn session(State(app): State<Shared>, headers: HeaderMap) -> impl IntoResp
 /// Lets people add the page to the home screen. Made here because of the name.
 async fn manifest() -> impl IntoResponse {
     let manifest = json!({
-        "name": config::APP_NAME,
-        "short_name": config::APP_NAME,
+        "name": config::TITLE,
+        "short_name": config::TITLE,
         "id": "/",
         "start_url": "/",
         "display": "standalone",
@@ -1008,7 +1008,7 @@ mod tests {
         assert_eq!(answer.status, StatusCode::OK);
         assert_eq!(answer.headers["content-type"], "application/manifest+json");
         let value: serde_json::Value = serde_json::from_str(&answer.body).unwrap();
-        assert_eq!(value["name"], config::APP_NAME);
+        assert_eq!(value["name"], config::TITLE);
     }
 
     #[tokio::test]

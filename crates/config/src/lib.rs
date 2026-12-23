@@ -17,6 +17,8 @@ pub use detect::{CameraDetect, Detect, Object, Polygon, Zone};
 
 /// The only place that defines the name of the product.
 pub const APP_NAME: &str = "nvr";
+/// Name that people see on the pages.
+pub const TITLE: &str = "Ninelives";
 
 /// A value that must not show up in logs, errors or API responses.
 #[derive(Clone, PartialEq, Eq, Deserialize)]

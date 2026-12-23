@@ -4,6 +4,7 @@
   import { type Area, fromConfig, place, problem, snapped, toToml } from "./areas.ts";
   import { getAreas, type Overview } from "./api.ts";
   import Header from "./Header.svelte";
+  import { menu } from "./menu.svelte.ts";
   import Icon from "./Icon.svelte";
   import LiveVideo from "./LiveVideo.svelte";
 
@@ -11,9 +12,8 @@
     overview: Overview;
     /** From the address. */
     camera?: string;
-    onlogout?: () => void;
   }
-  let { overview, camera: wanted, onlogout }: Props = $props();
+  let { overview, camera: wanted }: Props = $props();
 
   const cameras = $derived(overview.cameras.filter((c) => c.detect));
   const camera = $derived(cameras.find((c) => c.name === wanted) ?? cameras[0]);
@@ -110,6 +110,10 @@
     [...(picture?.querySelectorAll<HTMLElement>(".corner") ?? [])].at(-1)?.focus();
   }
   const mayLeave = () => !changed || confirm("Your changes to the zones have not been copied. Leave them?");
+  $effect(() => {
+    menu.mayLeave = mayLeave;
+    return () => void (menu.mayLeave = () => true);
+  });
   function choose(select: HTMLSelectElement) {
     if (mayLeave()) location.replace(`#zones/${select.value}`);
     else select.value = name ?? "";
@@ -136,10 +140,7 @@
   }}
 />
 
-<Header title="Zones" {onlogout}>
-  {#snippet lead()}
-    <a class="button icon" href="#home" onclick={(e) => mayLeave() || e.preventDefault()} aria-label="Back to all cameras" title="Back to all cameras"><Icon name="back" /></a>
-  {/snippet}
+<Header title="Zones">
   {#snippet detail()}Where to look for events{/snippet}
   {#snippet actions()}
     {#if cameras.length > 1}
@@ -424,7 +425,7 @@
     padding: 72px 16px;
     text-align: center;
   }
-  @media (max-width: 960px) {
+  @media (max-width: 1180px) {
     .page {
       grid-template-columns: minmax(0, 1fr);
     }

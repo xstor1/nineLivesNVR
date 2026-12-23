@@ -29,7 +29,7 @@
   import { time } from "./now.svelte.ts";
   import { clock, moment } from "./time.ts";
 
-  let { overview, choice, onlogout }: { overview: Overview; choice: Choice; onlogout?: () => void } = $props();
+  let { overview, choice }: { overview: Overview; choice: Choice } = $props();
 
   /** Described events are few or many; the newest are enough to see which it is. */
   const DESCRIBED = 12;
@@ -226,16 +226,10 @@
   </span>
 {/snippet}
 
-<Header title="Events" {onlogout}>
-  {#snippet lead()}
-    <a class="button icon" href="#home" aria-label="Back to all cameras" title="Back to all cameras"><Icon name="back" /></a>
-  {/snippet}
+<Header title="Events">
   {#snippet detail()}{searching
       ? "Closest to the description first"
       : filtered ? "Filtered, newest first" : "Newest first"}{/snippet}
-  {#snippet actions()}
-    <a class="button" href="#activity">Activity</a>
-  {/snippet}
 </Header>
 
 {#if trouble}<p class="card trouble">{trouble}</p>{/if}

@@ -1,29 +1,32 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
-  import Menu from "./Menu.svelte";
+  import Icon from "./Icon.svelte";
+  import { menu } from "./menu.svelte.ts";
 
   interface Props {
     title: string;
     /** Where the title leads, if it speaks about one camera. */
     href?: string;
-    lead: Snippet;
+    /** One of the pages in the menu, so there is nothing to go back to. */
+    top?: boolean;
+    lead?: Snippet;
     detail: Snippet;
     actions?: Snippet;
-    onlogout?: () => void;
   }
-  let { title, href, lead, detail, actions, onlogout }: Props = $props();
+  let { title, href, top = true, lead, detail, actions }: Props = $props();
 </script>
 
 <header>
-  {@render lead()}
+  {#if top}
+    <button class="button icon phone" type="button" aria-label="Menu" title="Menu" onclick={() => (menu.open = true)}>
+      <Icon name="menu" />
+    </button>
+  {:else}{@render lead?.()}{/if}
   <div class="text">
     <h1>{#if href}<a {href}>{title}</a>{:else}{title}{/if}</h1>
     <p class="mute">{@render detail()}</p>
   </div>
-  <div class="actions">
-    {@render actions?.()}
-    <Menu {onlogout} />
-  </div>
+  {#if actions}<div class="actions">{@render actions()}</div>{/if}
 </header>
 
 <style>
@@ -51,6 +54,11 @@
     display: flex;
     align-items: center;
     gap: 8px;
+  }
+  @media (min-width: 761px) {
+    .phone {
+      display: none;
+    }
   }
   @media (max-width: 760px) {
     header {

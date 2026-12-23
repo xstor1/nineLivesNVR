@@ -10,6 +10,7 @@
   import Home from "./Home.svelte";
   import { parseChoice } from "./events.ts";
   import Login from "./Login.svelte";
+  import Menu from "./Menu.svelte";
   import { runClock, setServerTime, time } from "./now.svelte.ts";
   import { summary } from "./status.ts";
   import Storage from "./Storage.svelte";
@@ -50,6 +51,8 @@
   const camera = $derived(
     route[0] === "camera" ? overview?.cameras.find((c) => c.name === route[1]) : undefined,
   );
+  /** What the menu marks. A camera belongs to the list of events it was opened from. */
+  const page = $derived(!camera ? kind(hash) : /^#(events|activity)/.test(origin) ? kind(origin) : "home");
   const start = $derived(Number(route[2]) || undefined);
   const inside = $derived(session !== undefined && (!session.login_required || session.user !== null));
   const health = $derived(overview && summary(overview));
@@ -135,27 +138,28 @@
   {#if route[0] === "wall"}
     <div class="screen">
       {@render alarms()}
-      <Wall {overview} {group} {onlogout} />
+      <Wall {overview} {group} />
     </div>
   {:else}
-    <main>
+    <Menu app={session.app} {overview} {page} {onlogout} />
+    <main class="beside">
       {@render alarms()}
       {#if camera}
-        <CameraView {overview} {camera} {start} context={address[1] ?? ""} {origin} {onlogout} />
+        <CameraView {overview} {camera} {start} context={address[1] ?? ""} {origin} />
       {:else if route[0] === "events"}
-        <EventList {overview} choice={parseChoice(address[1] ?? "")} {onlogout} />
+        <EventList {overview} choice={parseChoice(address[1] ?? "")} />
       {:else if route[0] === "activity"}
-        <Activity {overview} address={address[1] ?? ""} {onlogout} />
+        <Activity {overview} address={address[1] ?? ""} />
       {:else if route[0] === "storage"}
-        <Storage {overview} {onlogout} />
+        <Storage {overview} />
       {:else if route[0] === "system"}
-        <System {onlogout} />
+        <System />
       {:else if route[0] === "exports"}
-        <Exports {overview} id={route[1]} {onlogout} />
+        <Exports {overview} id={route[1]} />
       {:else if route[0] === "zones"}
-        <Areas {overview} camera={route[1]} {onlogout} />
+        <Areas {overview} camera={route[1]} />
       {:else}
-        <Home {overview} {group} {onlogout} />
+        <Home {overview} {group} />
       {/if}
     </main>
   {/if}
@@ -171,6 +175,9 @@
     gap: 20px;
     min-height: 100dvh;
     padding: 24px 32px 32px;
+  }
+  .beside {
+    margin-left: var(--side);
   }
   .screen {
     display: flex;

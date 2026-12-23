@@ -2,7 +2,6 @@
   import type { Overview } from "./api.ts";
   import Cat from "./Cat.svelte";
   import Icon from "./Icon.svelte";
-  import Menu from "./Menu.svelte";
   import { time } from "./now.svelte.ts";
   import Picture from "./Picture.svelte";
   import Groups from "./Groups.svelte";
@@ -10,7 +9,7 @@
   import { inGroup, isOffline, present, summary, trouble } from "./status.ts";
   import { clock, wallColumns } from "./time.ts";
 
-  let { overview, group, onlogout }: { overview: Overview; group?: string; onlogout?: () => void } = $props();
+  let { overview, group }: { overview: Overview; group?: string } = $props();
   const cameras = $derived(inGroup(overview.cameras, group));
   const numbers = numberKeys(
     () => overview.cameras.length,
@@ -54,7 +53,6 @@
     <button class="button icon" type="button" aria-label="Full screen" title="Full screen" onclick={toggle}>
       <Icon name={full ? "leave" : "full"} />
     </button>
-    <Menu {onlogout} />
   </header>
   <div
     class="wall"

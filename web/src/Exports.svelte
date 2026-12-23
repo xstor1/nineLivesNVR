@@ -15,7 +15,7 @@
   import { time } from "./now.svelte.ts";
   import { size } from "./storage.ts";
 
-  let { overview, id, onlogout }: { overview: Overview; id?: string; onlogout?: () => void } = $props();
+  let { overview, id }: { overview: Overview; id?: string } = $props();
 
   let list = $state.raw<Export[]>();
   let failed = $state(false);
@@ -96,13 +96,9 @@
   <button class="button" type="button" onclick={() => ask(e, deleting)}>{isWaiting(e) ? "Cancel" : "Delete"}</button>
 {/snippet}
 
-<Header title={open ? titleOf(open) : "Exports"} {onlogout}>
+<Header title={open ? titleOf(open) : "Exports"} top={id === undefined}>
   {#snippet lead()}
-    {#if id === undefined}
-      <a class="button icon" href="#home" aria-label="Back to all cameras" title="Back to all cameras"><Icon name="back" /></a>
-    {:else}
-      <a class="button icon" href="#exports" aria-label="Back to all exports" title="Back to all exports"><Icon name="back" /></a>
-    {/if}
+    <a class="button icon" href="#exports" aria-label="Back to all exports" title="Back to all exports"><Icon name="back" /></a>
   {/snippet}
   {#snippet detail()}
     {#if open}{detailsOf(open, time.now)}{:else if count}{count === 1 ? "1 video" : `${count} videos`}, {size(bytes)}{:else}Videos kept

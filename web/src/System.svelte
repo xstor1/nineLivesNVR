@@ -6,7 +6,6 @@
   import Icon from "./Icon.svelte";
   import { bytes, ceiling, count, facts, megabits, percent, rate, skipped, speed } from "./system.ts";
 
-  let { onlogout }: { onlogout?: () => void } = $props();
 
   const WINDOWS = [
     [60, "1 hour"],
@@ -106,10 +105,7 @@
   }}
 />
 
-<Header title="System" {onlogout}>
-  {#snippet lead()}
-    <a class="button icon" href="#home" aria-label="Back to all cameras" title="Back to all cameras"><Icon name="back" /></a>
-  {/snippet}
+<Header title="System">
   {#snippet detail()}How busy the computer is{/snippet}
 </Header>
 

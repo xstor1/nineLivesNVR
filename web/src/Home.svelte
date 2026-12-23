@@ -1,7 +1,6 @@
 <script lang="ts">
   import type { Overview } from "./api.ts";
   import { detectionTrouble } from "./events.ts";
-  import Cat from "./Cat.svelte";
   import Header from "./Header.svelte";
   import Icon from "./Icon.svelte";
   import { time } from "./now.svelte.ts";
@@ -11,7 +10,7 @@
   import { history, inGroup, isOffline, present, summary, trouble } from "./status.ts";
   import { clock, gridColumns } from "./time.ts";
 
-  let { overview, group, onlogout }: { overview: Overview; group?: string; onlogout?: () => void } = $props();
+  let { overview, group }: { overview: Overview; group?: string } = $props();
   const cameras = $derived(inGroup(overview.cameras, group));
   let width = $state(1200);
   const columns = $derived(gridColumns(cameras.length, width, 300, 16));
@@ -32,8 +31,7 @@
   }}
 />
 
-<Header title={health.title} href={health.camera && `#camera/${health.camera.name}`} {onlogout}>
-  {#snippet lead()}<Cat size={44} />{/snippet}
+<Header title={health.title} href={health.camera && `#camera/${health.camera.name}`}>
   {#snippet detail()}
     <span class="phone digits">Live, {clock(now)}.</span>
     {health.detail}
@@ -41,7 +39,7 @@
   {/snippet}
   {#snippet actions()}
     <time class="desk digits"><span class="mute">Live</span> {clock(now)}</time>
-    {#if overview.analyzer?.seen_ms}<a class="button events" href="#events">Events</a>{/if}
+    {#if overview.analyzer?.seen_ms}<a class="button phone" href="#events">Events</a>{/if}
     <a class="button icon" href="#wall{group ? `?${new URLSearchParams({ group })}` : ''}" aria-label="Pictures only" title="Pictures only"><Icon name="full" /></a>
   {/snippet}
 </Header>
