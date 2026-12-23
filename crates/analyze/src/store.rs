@@ -221,6 +221,7 @@ impl Store {
     fn save_status(&mut self, failed: bool) {
         let mut analyzer = lock(&self.state.analyzer).clone();
         analyzer.heartbeat_ms = receive::now_ms();
+        analyzer.process = machine::Process::own();
         if failed {
             analyzer.error = Some("events cannot be stored".into());
         }

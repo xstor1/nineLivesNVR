@@ -18,6 +18,8 @@ events = { path = "../events" }
 gpu = { path = "../gpu" }
 index = { path = "../index" }
 jpeg-encoder = "0.7"
+machine = { path = "../machine" }
+nvml-wrapper = "0.11"
 receive = { path = "../receive" }
 rustix = { version = "1", features = ["event"] }
 search = { path = "../search" }

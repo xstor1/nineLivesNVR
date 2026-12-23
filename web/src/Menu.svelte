@@ -73,6 +73,7 @@
       </p>
       <a class="item" href="#exports" onclick={() => (open = false)}>Exports</a>
       <a class="item" href="#storage" onclick={() => (open = false)}>Storage</a>
+      <a class="item" href="#system" onclick={() => (open = false)}>System</a>
       <a class="item" href="#zones" onclick={() => (open = false)}>Zones</a>
       <button
         class="item"

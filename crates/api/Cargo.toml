@@ -21,6 +21,7 @@ futures = "0.3"
 getrandom = "0.4"
 index = { path = "../index" }
 jiff = "0.2"
+machine = { path = "../machine" }
 media = { path = "../media" }
 rustix = { version = "1", features = ["fs"] }
 serde = { version = "1", features = ["derive"] }

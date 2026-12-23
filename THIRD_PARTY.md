@@ -43,6 +43,7 @@ in `/usr/share/doc/nvr` of the image.
 | [rustix](https://github.com/bytecodealliance/rustix) | Apache-2.0 or MIT | waiting for a question |
 | [zune-jpeg](https://github.com/etemesi254/zune-image) | MIT, Apache-2.0 or Zlib | reading thumbnails for searching |
 | libloading | ISC | loading the libraries of the graphics card |
+| [nvml-wrapper](https://github.com/rust-nvml/nvml-wrapper) | MIT or Apache-2.0 | asking how busy the graphics card is |
 | [jpeg-encoder](https://github.com/vstroebel/jpeg-encoder) | (MIT or Apache-2.0) and IJG | thumbnails |
 | rusqlite with bundled SQLite | MIT; SQLite is in the public domain | index |
 | argon2, getrandom, base64 | MIT or Apache-2.0 | passwords and sessions |

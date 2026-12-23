@@ -205,6 +205,7 @@ fn commit_loop(shared: &Shared, index: &mut Index, path: &std::path::Path) {
                 error: lock(&shared.disk_error)
                     .clone()
                     .or_else(|| lock(&shared.index_error).clone()),
+                process: machine::Process::own(),
             };
             let cameras: Vec<_> = shared
                 .cameras

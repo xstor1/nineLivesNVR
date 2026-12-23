@@ -14,6 +14,7 @@ mod playlist;
 mod question;
 mod still;
 mod storage;
+mod system;
 
 use std::path::{Path as FilePath, PathBuf};
 use std::sync::Arc;
@@ -70,6 +71,7 @@ struct App {
     clips: Arc<Semaphore>,
     pace: clip::Pace,
     exports: exports::Exports,
+    system: system::System,
 }
 
 type Shared = Arc<App>;
@@ -406,7 +408,7 @@ async fn live_view(
         }))
 }
 
-fn router(config: Config, web: &FilePath) -> Result<Router> {
+fn router(config: Config, web: &FilePath) -> Result<(Router, Shared)> {
     let app = Arc::new(App {
         logins: Logins::new(config.api.user.clone(), config.api.https)?,
         login_queue: Arc::new(Semaphore::new(1)),
@@ -420,15 +422,17 @@ fn router(config: Config, web: &FilePath) -> Result<Router> {
         clips: Arc::new(Semaphore::new(1)),
         pace: clip::Pace::default(),
         exports: exports::Exports::new(config.storage.exports.clone()),
+        system: system::System::default(),
         config,
     });
     let pages = ServeDir::new(web);
-    Ok(Router::new()
+    let router = Router::new()
         .route("/api/session", get(session))
         .route("/api/login", post(log_in))
         .route("/api/logout", post(log_out))
         .route("/api/cameras", get(cameras))
         .route("/api/storage", get(storage::storage))
+        .route("/api/system", get(system::system))
         .route("/api/cameras/{camera}/areas", get(areas))
         .route("/api/cameras/{camera}/recordings", get(recordings))
         .route("/api/cameras/{camera}/playlist.m3u8", get(hls))
@@ -458,7 +462,8 @@ fn router(config: Config, web: &FilePath) -> Result<Router> {
         .fallback_service(pages)
         .layer(DefaultBodyLimit::max(16 << 10))
         .layer(middleware::from_fn_with_state(app.clone(), guard))
-        .with_state(app))
+        .with_state(app.clone());
+    Ok((router, app))
 }
 
 /// Where a camera looks for something and where not, to draw it over the picture.
@@ -481,7 +486,8 @@ pub async fn run(config: Config, web: PathBuf) -> Result<()> {
         warn!("{} has no web pages, only the API works", web.display());
     }
     let address = config.api.listen;
-    let router = router(config, &web)?;
+    let (router, app) = router(config, &web)?;
+    tokio::spawn(system::watch(app));
     let listener = tokio::net::TcpListener::bind(address)
         .await
         .with_context(|| format!("cannot listen on {address}"))?;
@@ -547,7 +553,7 @@ mod tests {
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();
             std::fs::write(file, vec![b'v'; 1000]).unwrap();
             Self {
-                router: router(config, &web).unwrap(),
+                router: router(config, &web).unwrap().0,
                 dir,
             }
         }
@@ -584,6 +590,30 @@ mod tests {
     fn with_user() -> String {
         let hash = hash_password("pw").unwrap();
         format!("[[api.user]]\nname='eva'\npassword_hash='{hash}'")
+    }
+
+    #[tokio::test]
+    async fn the_computer_is_measured_only_for_those_who_may() {
+        let f = Fixture::new("");
+        let empty = f.get("/api/system?minutes=60").await;
+        let found: serde_json::Value = serde_json::from_str(&empty.body).unwrap();
+        assert_eq!(found["series"]["cpu"].as_array().unwrap().len(), 240);
+        assert_eq!(found["step_ms"], 15_000);
+        assert_eq!(found["cameras"][0]["title"], "Gate");
+        assert!(found["now"]["cpu"].is_null() && found["card"].is_null());
+        assert!(!empty.body.contains("hunter2") && !empty.body.contains("10.9.8.7"));
+        for odd in ["", "?minutes=x"] {
+            let odd = f.get(&format!("/api/system{odd}")).await;
+            assert_eq!(odd.status, StatusCode::BAD_REQUEST);
+        }
+        for minutes in ["-9223372036854775808", "0", "9223372036854775807"] {
+            let much = f.get(&format!("/api/system?minutes={minutes}")).await;
+            assert_eq!(much.status, StatusCode::OK, "{minutes}");
+            assert!(much.body.len() < 100_000);
+        }
+        let closed = Fixture::new(&with_user());
+        let answer = closed.get("/api/system?minutes=60").await;
+        assert_eq!(answer.status, StatusCode::UNAUTHORIZED);
     }
 
     #[tokio::test]

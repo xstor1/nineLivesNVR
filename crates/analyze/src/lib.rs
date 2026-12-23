@@ -14,6 +14,7 @@
 
 mod assign;
 mod camera;
+mod card;
 mod describe;
 mod detect;
 mod learn;
@@ -134,6 +135,13 @@ pub async fn run(config: Config, every_picture: bool) -> Result<()> {
         },
     };
     let storing = thread("store".into(), move || store.run(&incoming))?;
+    let watched = state.clone();
+    // Nobody waits for its end.
+    thread("card".into(), move || {
+        if let Err(e) = card::watch(&watched) {
+            warn!("the graphics card does not tell how busy it is: {e:#}");
+        }
+    })?;
 
     let slate = Arc::new(Slate::new(cameras.len()));
     let mut queues = Vec::new();

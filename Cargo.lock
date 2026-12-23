@@ -22,6 +22,8 @@ dependencies = [
  "gpu",
  "index",
  "jpeg-encoder",
+ "machine",
+ "nvml-wrapper",
  "receive",
  "rustix",
  "search",
@@ -103,6 +105,7 @@ dependencies = [
  "getrandom 0.4.4",
  "index",
  "jiff",
+ "machine",
  "media",
  "rustix",
  "serde",
@@ -539,6 +542,7 @@ version = "0.1.0"
 dependencies = [
  "config",
  "index",
+ "machine",
  "rusqlite",
  "serde",
  "serde_json",
@@ -1011,6 +1015,7 @@ name = "index"
 version = "0.1.0"
 dependencies = [
  "jiff",
+ "machine",
  "rusqlite",
  "serde",
  "serde_json",
@@ -1158,6 +1163,15 @@ name = "log"
 version = "0.4.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
+
+[[package]]
+name = "machine"
+version = "0.1.0"
+dependencies = [
+ "rustix",
+ "serde",
+ "tempfile",
+]
 
 [[package]]
 name = "matchers"
@@ -1608,6 +1622,7 @@ dependencies = [
  "anyhow",
  "config",
  "index",
+ "machine",
  "media",
  "receive",
  "rustix",

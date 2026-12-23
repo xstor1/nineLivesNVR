@@ -144,6 +144,7 @@ pub struct RecorderStatus {
     pub free_bytes: u64,
     /// Problem that concerns all cameras, such as a full disk.
     pub error: Option<String>,
+    pub process: machine::Process,
 }
 
 /// Row name of [`RecorderStatus`]; cannot be the name of a camera.

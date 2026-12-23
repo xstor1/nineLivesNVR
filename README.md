@@ -103,6 +103,7 @@ single frames; `nvr` then marks the segment and continues.
 | `crates/gpu` | decoding, scaling and the model on the graphics card; the only place with `unsafe` |
 | `crates/analyze`, `crates/events` | motion, detection, following objects; database of events |
 | `crates/search` | pictures and questions as vectors that can be compared |
+| `crates/machine` | how busy the computer and its processes are |
 | `crates/api`, `web` | HTTP interface, pages |
 | `crates/testkit`, `testbed` | [simulated cameras, faults and measurements](testbed/README.md) |
 | `models` | export of the models and measuring of their accuracy |

@@ -163,6 +163,43 @@ export interface Storage {
 }
 export const getStorage = async (): Promise<Storage> => (await request("/api/storage")).json();
 
+/** One value for each part of the time, missing where nothing was measured. */
+export type Series = (number | null)[];
+/** Shares are from 0 to 1, amounts in bytes, `network` in bits per second. */
+type Measured = "cpu" | "temperature" | "memory" | "network" | "gpu" | "gpu_memory" | "decoder" | "gpu_temperature";
+type OfDisk = "busy" | "read" | "write";
+export interface System {
+  from_ms: number;
+  step_ms: number;
+  processors: number;
+  memory_bytes: number;
+  card: { name: string; memory_bytes: number | null; watts: number | null } | null;
+  now: Record<Measured, number | null>;
+  series: Record<Measured, Series>;
+  disks: {
+    /** What is on it. */
+    uses: ("recordings" | "data" | "exports")[];
+    total_bytes: number;
+    free_bytes: number;
+    now: Record<OfDisk, number | null>;
+    series: Record<OfDisk, Series>;
+  }[];
+  processes: { name: "record" | "analyze" | "api"; running: boolean; cpu: number | null; memory_bytes: number | null }[];
+  /** Averages of the last minute. */
+  cameras: {
+    name: string;
+    title: string;
+    fps: number | null;
+    bits_per_s: number | null;
+    lost_per_min: number | null;
+    /** Pictures chosen for the analysis, and how many of them the model has seen or nobody has. */
+    watched_fps: number | null;
+    model_fps: number | null;
+    dropped_fps: number | null;
+  }[];
+}
+export const getSystem = async (minutes: number): Promise<System> => (await request(`/api/system?minutes=${minutes}`)).json();
+
 /** Points from 0 to 1, measured from the left top corner of the picture. */
 export type Points = [x: number, y: number][];
 export interface Areas {

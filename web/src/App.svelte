@@ -13,6 +13,7 @@
   import { runClock, setServerTime, time } from "./now.svelte.ts";
   import { summary } from "./status.ts";
   import Storage from "./Storage.svelte";
+  import System from "./System.svelte";
   import { moment } from "./time.ts";
   import Wall from "./Wall.svelte";
 
@@ -30,7 +31,7 @@
   let origin = $state("#home");
 
   history.scrollRestoration = "manual";
-  const kind = (hash: string) => /^#(camera|events|wall|activity|storage|zones|exports)/.exec(hash)?.[1] ?? "home";
+  const kind = (hash: string) => /^#(camera|events|wall|activity|storage|system|zones|exports)/.exec(hash)?.[1] ?? "home";
   let left = { hash: "", y: 0 };
   /** Pages begin at the top, but who comes back from a camera continues where they were. */
   async function moved() {
@@ -147,6 +148,8 @@
         <Activity {overview} address={address[1] ?? ""} {onlogout} />
       {:else if route[0] === "storage"}
         <Storage {overview} {onlogout} />
+      {:else if route[0] === "system"}
+        <System {onlogout} />
       {:else if route[0] === "exports"}
         <Exports {overview} id={route[1]} {onlogout} />
       {:else if route[0] === "zones"}

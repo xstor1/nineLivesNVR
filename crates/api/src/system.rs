@@ -1,0 +1,486 @@
+//! How busy the computer is, now and during the last day.
+//!
+//! Measured here every few seconds and kept in memory only. The recorder and the
+//! analysis report their own share in the status that they store.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::path::PathBuf;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use axum::Json;
+use axum::extract::{Query, State};
+use events::{AnalyzerStatus, DetectStatus, Events};
+use index::{CameraStatus, Index, RecorderStatus};
+use machine::{Cpu, Disk, Memory, Process, Volume};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::{Failure, HEARTBEAT_MS, Shared, now_ms};
+
+const EVERY: Duration = Duration::from_secs(5);
+const EVERY_MS: i64 = 5000;
+const DAY_MIN: i64 = 24 * 60;
+/// A day.
+const KEEP: usize = (DAY_MIN * 60_000 / EVERY_MS) as usize;
+/// More would not be seen in a chart.
+const MOST_POINTS: i64 = 240;
+/// Rates of cameras and processes are those of the last minute.
+const STATUSES: usize = 13;
+
+/// Measured values in this order, then [`DISK`] for each disk.
+const NAMES: [&str; 8] = [
+    "cpu",
+    "temperature",
+    "memory",
+    "network",
+    "gpu",
+    "gpu_memory",
+    "decoder",
+    "gpu_temperature",
+];
+const DISK: [&str; 3] = ["busy", "read", "write"];
+
+/// `None` for what could not be measured.
+type Values = Vec<Option<f32>>;
+
+/// What the other processes have stored, all from about the same time.
+#[derive(Default)]
+struct Statuses {
+    recorder: RecorderStatus,
+    cameras: BTreeMap<String, CameraStatus>,
+    analyzer: AnalyzerStatus,
+    detects: BTreeMap<String, DetectStatus>,
+    own: Process,
+    at_ms: i64,
+}
+
+/// Directories that share one disk.
+struct Place {
+    uses: Vec<&'static str>,
+    path: PathBuf,
+    device: u64,
+    volume: Volume,
+    last: Option<(Instant, Disk)>,
+}
+
+#[derive(Default)]
+struct Known {
+    samples: VecDeque<(i64, Values)>,
+    statuses: VecDeque<Statuses>,
+    memory_bytes: u64,
+    disks: Vec<(Vec<&'static str>, Volume)>,
+}
+
+#[derive(Default)]
+pub struct System(Mutex<Known>);
+
+impl System {
+    fn lock(&self) -> MutexGuard<'_, Known> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Amount per second between two counts. `None` if the counter began again.
+fn rate(now: u64, before: u64, ms: i64) -> Option<f64> {
+    let more = now.checked_sub(before)?;
+    (ms > 0).then(|| more as f64 * 1000.0 / ms as f64)
+}
+
+fn places(directories: Vec<(&'static str, PathBuf)>) -> Vec<Place> {
+    let mut places: Vec<Place> = Vec::new();
+    for (name, path) in directories {
+        let Some(volume) = Volume::of(&path) else {
+            continue;
+        };
+        match places.iter_mut().find(|p| p.device == volume.device) {
+            Some(place) => place.uses.push(name),
+            None => places.push(Place {
+                uses: vec![name],
+                path,
+                device: volume.device,
+                volume,
+                last: None,
+            }),
+        }
+    }
+    places
+}
+
+/// Measures for ever.
+pub async fn watch(app: Shared) {
+    let storage = &app.config.storage;
+    let mut directories = vec![
+        ("recordings", storage.recordings.clone()),
+        ("data", storage.data.clone()),
+    ];
+    directories.extend(storage.exports.clone().map(|path| ("exports", path)));
+    let mut places = places(directories);
+    let mut cpu = Cpu::read();
+    let mut ticks = tokio::time::interval(EVERY);
+    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        ticks.tick().await;
+        let statuses = statuses(&app).await;
+        let network = {
+            let known = app.system.lock();
+            known
+                .statuses
+                .back()
+                .and_then(|before| received(&statuses, before))
+        };
+        let now = Cpu::read();
+        let busy = now.zip(cpu).and_then(|(now, before)| now.since(&before));
+        cpu = now;
+        let memory = Memory::read();
+        let alive = statuses.at_ms - statuses.analyzer.heartbeat_ms < HEARTBEAT_MS;
+        let card = if alive {
+            statuses.analyzer.usage
+        } else {
+            machine::Card::default()
+        };
+        let mut values = vec![
+            busy,
+            machine::temperature(),
+            memory.map(|m| m.used as f64),
+            network,
+            card.busy,
+            card.memory_used.map(|bytes| bytes as f64),
+            card.decoder,
+            card.temperature,
+        ];
+        for place in &mut places {
+            values.extend(place.measure());
+        }
+        let mut known = app.system.lock();
+        known.memory_bytes = memory.map_or(0, |m| m.total);
+        known.disks = places.iter().map(|p| (p.uses.clone(), p.volume)).collect();
+        let values = values.into_iter().map(|v| v.map(|v| v as f32)).collect();
+        known.add(statuses, values);
+    }
+}
+
+/// Bits per second from all cameras.
+fn received(now: &Statuses, before: &Statuses) -> Option<f64> {
+    let ms = now.recorder.heartbeat_ms - before.recorder.heartbeat_ms;
+    if now.recorder.started_ms != before.recorder.started_ms {
+        return None;
+    }
+    let sum = |s: &Statuses| s.cameras.values().map(|c| c.bytes).sum::<u64>();
+    rate(sum(now), sum(before), ms).map(|bytes| bytes * 8.0)
+}
+
+impl Place {
+    fn measure(&mut self) -> [Option<f64>; 3] {
+        self.volume = Volume::of(&self.path).unwrap_or(self.volume);
+        let now = Disk::read(self.device).map(|disk| (Instant::now(), disk));
+        let before = std::mem::replace(&mut self.last, now);
+        let Some(((at, now), (since, before))) = now.zip(before) else {
+            return [None; 3];
+        };
+        let ms = (at - since).as_millis() as i64;
+        [
+            rate(now.busy_ms, before.busy_ms, ms).map(|ms| (ms / 1000.0).min(1.0)),
+            rate(now.read_bytes, before.read_bytes, ms),
+            rate(now.written_bytes, before.written_bytes, ms),
+        ]
+    }
+}
+
+impl Known {
+    fn add(&mut self, statuses: Statuses, values: Values) {
+        if self.samples.len() == KEEP {
+            self.samples.pop_front();
+        }
+        if self.statuses.len() == STATUSES {
+            self.statuses.pop_front();
+        }
+        self.samples.push_back((statuses.at_ms, values));
+        self.statuses.push_back(statuses);
+    }
+
+    /// Averages of equal parts of time. Parts start at multiples of their
+    /// length, so that points stay in place when time goes on.
+    fn series(&self, column: usize, from_ms: i64, step_ms: i64, points: usize) -> Vec<Value> {
+        let mut sums = vec![(0.0, 0u32); points];
+        for (at, values) in self.samples.iter().rev() {
+            if *at < from_ms {
+                break;
+            }
+            let part = usize::try_from((at - from_ms) / step_ms).unwrap_or(usize::MAX);
+            let value = values.get(column).copied().flatten();
+            if let (Some((sum, count)), Some(value)) = (sums.get_mut(part), value) {
+                *sum += f64::from(value);
+                *count += 1;
+            }
+        }
+        let mean = |(sum, count): (f64, u32)| (count > 0).then(|| sum / f64::from(count));
+        sums.into_iter().map(|s| short(mean(s))).collect()
+    }
+
+    fn last(&self, column: usize) -> Value {
+        let values = self.samples.back().map(|(_, values)| values);
+        let value = values.and_then(|v| v.get(column).copied().flatten());
+        short(value.map(f64::from))
+    }
+
+    /// The newest report and the oldest one of the same run of the process.
+    fn span(&self, same: impl Fn(&Statuses, &Statuses) -> bool) -> Option<[&Statuses; 2]> {
+        let now = self.statuses.back()?;
+        let before = self.statuses.iter().find(|s| same(s, now))?;
+        Some([now, before])
+    }
+}
+
+/// No more digits than can be seen.
+fn short(value: Option<f64>) -> Value {
+    match value {
+        Some(v) if v < 1000.0 => json!((v * 1000.0).round() / 1000.0),
+        Some(v) => json!(v.round() as i64),
+        None => Value::Null,
+    }
+}
+
+async fn statuses(app: &Shared) -> Statuses {
+    let names: Vec<_> = app.config.cameras.iter().map(|c| c.name.clone()).collect();
+    let recorded = app.index.query(move |index: &Index| {
+        let cameras = names
+            .iter()
+            .map(|n| Ok((n.clone(), index.camera_status(n)?.unwrap_or_default())))
+            .collect::<index::Result<BTreeMap<_, _>>>()?;
+        Ok((index.recorder_status()?.unwrap_or_default(), cameras))
+    });
+    let (recorder, cameras) = recorded.await.unwrap_or_default();
+    let (analyzer, detects) = if app.config.detect.enabled {
+        app.events.query(Events::status).await.unwrap_or_default()
+    } else {
+        Default::default()
+    };
+    Statuses {
+        recorder,
+        cameras,
+        analyzer,
+        detects,
+        own: Process::own(),
+        at_ms: now_ms(),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct Window {
+    minutes: i64,
+}
+
+pub async fn system(
+    State(app): State<Shared>,
+    Query(window): Query<Window>,
+) -> Result<Json<Value>, Failure> {
+    let known = app.system.lock();
+    let window_ms = window.minutes.clamp(5, DAY_MIN) * 60_000;
+    let step_ms = (window_ms / MOST_POINTS).max(EVERY_MS);
+    let points = window_ms / step_ms;
+    let to_ms = (now_ms() / step_ms + 1) * step_ms;
+    let from_ms = to_ms - points * step_ms;
+    let series = |column| known.series(column, from_ms, step_ms, points as usize);
+    let pack = |names: &[&str], first: usize, value: &dyn Fn(usize) -> Value| -> Value {
+        let named = names.iter().enumerate();
+        named
+            .map(|(i, name)| ((*name).to_owned(), value(first + i)))
+            .collect::<serde_json::Map<_, _>>()
+            .into()
+    };
+    let disks: Vec<_> = known
+        .disks
+        .iter()
+        .enumerate()
+        .map(|(i, (uses, volume))| {
+            let first = NAMES.len() + i * DISK.len();
+            json!({
+                "uses": uses,
+                "total_bytes": volume.total,
+                "free_bytes": volume.free,
+                "now": pack(&DISK, first, &|c| known.last(c)),
+                "series": pack(&DISK, first, &|c| json!(series(c))),
+            })
+        })
+        .collect();
+    let analyzer = known.statuses.back().map(|s| &s.analyzer);
+    let card = analyzer.filter(|a| !a.card.is_empty()).map(|a| {
+        json!({
+            "name": a.card,
+            "memory_bytes": a.usage.memory_total,
+            "watts": short(a.usage.watts),
+        })
+    });
+    Ok(Json(json!({
+        "from_ms": from_ms,
+        "step_ms": step_ms,
+        "processors": machine::processors(),
+        "memory_bytes": known.memory_bytes,
+        "card": card,
+        "now": pack(&NAMES, 0, &|c| known.last(c)),
+        "series": pack(&NAMES, 0, &|c| json!(series(c))),
+        "disks": disks,
+        "processes": processes(&known, app.config.detect.enabled),
+        "cameras": cameras(&known, &app),
+    })))
+}
+
+fn processes(known: &Known, analysed: bool) -> Vec<Value> {
+    /// With when it started and when that was reported.
+    type Report = fn(&Statuses) -> (Process, i64, i64);
+    let kinds: [(&str, Report); 3] = [
+        ("record", |s| {
+            let r = &s.recorder;
+            (r.process, r.started_ms, r.heartbeat_ms)
+        }),
+        ("analyze", |s| {
+            let a = &s.analyzer;
+            (a.process, a.started_ms, a.heartbeat_ms)
+        }),
+        ("api", |s| (s.own, 0, s.at_ms)),
+    ];
+    kinds
+        .iter()
+        .filter(|(name, _)| analysed || *name != "analyze")
+        .filter_map(|(name, report)| {
+            let [now, before] = known.span(|a, b| report(a).1 == report(b).1)?;
+            let ((process, _, at), (old, _, since)) = (report(now), report(before));
+            let running = now.at_ms - at < HEARTBEAT_MS;
+            // Of the whole computer, as in the chart.
+            let share = rate(process.cpu_ms, old.cpu_ms, at - since)
+                .map(|ms| ms / 1000.0 / machine::processors() as f64);
+            Some(json!({
+                "name": name,
+                "running": running,
+                "cpu": short(share.filter(|_| running)),
+                "memory_bytes": running.then_some(process.memory_bytes),
+            }))
+        })
+        .collect()
+}
+
+fn cameras(known: &Known, app: &Shared) -> Vec<Value> {
+    let recorder = known.span(|a, b| a.recorder.started_ms == b.recorder.started_ms);
+    let analyzer = known.span(|a, b| a.analyzer.started_ms == b.analyzer.started_ms);
+    let recorder = recorder.filter(|[now, _]| now.at_ms - now.recorder.heartbeat_ms < HEARTBEAT_MS);
+    let analyzer = analyzer.filter(|[now, _]| now.at_ms - now.analyzer.heartbeat_ms < HEARTBEAT_MS);
+    let cameras = app.config.cameras.iter();
+    cameras
+        .map(|camera| {
+            let recorded = |value: fn(&CameraStatus) -> u64| {
+                let [now, before] = recorder?;
+                let of = |s: &Statuses| s.cameras.get(&camera.name).map(value);
+                let ms = now.recorder.heartbeat_ms - before.recorder.heartbeat_ms;
+                rate(of(now)?, of(before)?, ms)
+            };
+            let analysed = |value: fn(&DetectStatus) -> u64| {
+                camera.detect.as_ref()?;
+                let [now, before] = analyzer?;
+                let of = |s: &Statuses| s.detects.get(&camera.name).map(value);
+                let ms = now.analyzer.heartbeat_ms - before.analyzer.heartbeat_ms;
+                rate(of(now)?, of(before)?, ms)
+            };
+            json!({
+                "name": camera.name,
+                "title": camera.title,
+                "fps": short(recorded(|c| c.frames)),
+                "bits_per_s": short(recorded(|c| c.bytes).map(|b| b * 8.0)),
+                "lost_per_min": short(recorded(|c| c.lost_packets).map(|l| l * 60.0)),
+                "watched_fps": short(analysed(|d| d.selected)),
+                "model_fps": short(analysed(|d| d.detected)),
+                "dropped_fps": short(analysed(|d| {
+                    d.dropped_queue + d.dropped_memory + d.dropped_late + d.dropped_error
+                })),
+            })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn statuses(at_ms: i64, started_ms: i64, frames: u64, cpu_ms: u64) -> Statuses {
+        let camera = CameraStatus {
+            frames,
+            bytes: frames * 1000,
+            ..CameraStatus::default()
+        };
+        Statuses {
+            recorder: RecorderStatus {
+                started_ms,
+                heartbeat_ms: at_ms,
+                process: Process {
+                    cpu_ms,
+                    memory_bytes: 5,
+                },
+                ..RecorderStatus::default()
+            },
+            cameras: [("cam".to_owned(), camera)].into(),
+            at_ms,
+            ..Statuses::default()
+        }
+    }
+
+    #[test]
+    fn points_are_averages_and_gaps_stay_empty() {
+        let mut known = Known::default();
+        for (at, value) in [(1000, 9.0), (10_000, 1.0), (15_000, 2.0), (30_000, 4.0)] {
+            known.add(statuses(at, 1, 0, 0), vec![Some(value), None]);
+        }
+        let points = known.series(0, 10_000, 10_000, 3);
+        assert_eq!(json!(points), json!([1.5, null, 4.0]));
+        assert_eq!(json!(known.series(1, 10_000, 10_000, 1)), json!([null]));
+        assert_eq!(known.last(0), json!(4.0));
+        assert_eq!(known.last(1), Value::Null);
+        assert_eq!(known.last(9), Value::Null);
+    }
+
+    #[test]
+    fn memory_is_bounded() {
+        let mut known = Known::default();
+        for at in 0..KEEP as i64 + 5 {
+            known.add(statuses(at, 1, 0, 0), vec![]);
+        }
+        assert_eq!(
+            (known.samples.len(), known.statuses.len()),
+            (KEEP, STATUSES)
+        );
+        assert_eq!(known.samples[0].0, 5);
+    }
+
+    #[test]
+    fn a_process_that_started_again_counts_from_then() {
+        let mut known = Known::default();
+        known.add(statuses(0, 1, 500, 90_000), vec![]);
+        known.add(statuses(5000, 2, 10, 1000), vec![]);
+        known.add(statuses(15_000, 2, 160, 2000), vec![]);
+        let [now, before] = known
+            .span(|a, b| a.recorder.started_ms == b.recorder.started_ms)
+            .unwrap();
+        assert_eq!((now.at_ms, before.at_ms), (15_000, 5000));
+        // 150 frames of 1000 bytes in ten seconds.
+        assert_eq!(received(now, before), Some(120_000.0));
+        assert_eq!(received(now, &known.statuses[0]), None);
+        let list = processes(&known, false);
+        let share = 0.1 / machine::processors() as f64;
+        assert_eq!(list[0]["cpu"], short(Some(share)));
+        assert_eq!(list[0]["memory_bytes"], 5);
+        assert_eq!(list.len(), 2, "the analysis is switched off");
+    }
+
+    #[test]
+    fn directories_on_one_disk_are_one_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_owned();
+        let missing = dir.path().join("none");
+        let places = places(vec![
+            ("recordings", path.clone()),
+            ("data", missing),
+            ("exports", path),
+        ]);
+        assert_eq!(places.len(), 1);
+        assert_eq!(places[0].uses, ["recordings", "exports"]);
+    }
+}

@@ -94,6 +94,8 @@ pub struct AnalyzerStatus {
     /// Problem that concerns all cameras, such as a missing graphics card.
     pub error: Option<String>,
     pub card: String,
+    pub usage: machine::Card,
+    pub process: machine::Process,
     pub model: String,
     /// Pictures the model has looked at and how many runs that took.
     pub inferences: u64,

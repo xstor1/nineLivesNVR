@@ -14,6 +14,7 @@ workspace = true
 anyhow = "1"
 config = { path = "../config" }
 index = { path = "../index" }
+machine = { path = "../machine" }
 media = { path = "../media" }
 receive = { path = "../receive" }
 rustix = { version = "1", features = ["fs"] }

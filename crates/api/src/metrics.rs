@@ -65,6 +65,52 @@ impl Page {
         self.line(&format!("{name}_sum"), &[], h.sum_s);
         self.line(&format!("{name}_count"), &[], h.count());
     }
+
+    /// Those that run, from what they report themselves.
+    fn processes(&mut self, list: &[(&str, machine::Process)]) {
+        let name = "process_cpu_seconds_total";
+        self.head(name, COUNTER, "Processor time of a process.");
+        for (process, p) in list {
+            self.line(name, &[("process", process)], p.cpu_ms as f64 / 1000.0);
+        }
+        let name = "process_memory_bytes";
+        self.head(name, GAUGE, "Memory of a process.");
+        for (process, p) in list {
+            self.line(name, &[("process", process)], p.memory_bytes);
+        }
+    }
+
+    fn card(&mut self, card: &machine::Card) {
+        let bytes = |b: Option<u64>| b.map(|b| b as f64);
+        for (name, help, value) in [
+            ("gpu_busy_ratio", "Share of time the card works.", card.busy),
+            (
+                "gpu_decoder_busy_ratio",
+                "Share of time it decodes.",
+                card.decoder,
+            ),
+            (
+                "gpu_memory_used_bytes",
+                "Memory in use on the card.",
+                bytes(card.memory_used),
+            ),
+            (
+                "gpu_memory_bytes",
+                "Memory of the card.",
+                bytes(card.memory_total),
+            ),
+            (
+                "gpu_temperature_celsius",
+                "Temperature of the card.",
+                card.temperature,
+            ),
+            ("gpu_power_watts", "Power the card takes.", card.watts),
+        ] {
+            if let Some(value) = value {
+                self.single(name, GAUGE, help, value);
+            }
+        }
+    }
 }
 
 const COUNTER: &str = "counter";
@@ -338,10 +384,19 @@ pub async fn metrics(State(app): State<Shared>, headers: HeaderMap) -> Response 
     // A process that never ran is reported as one that does not run.
     let (recorder, cameras) = app.index.query(run).await.unwrap_or_default();
     recording(&mut page, now, &recorder, &cameras);
+    let mut processes = vec![("api", machine::Process::own())];
+    if now - recorder.heartbeat_ms < HEARTBEAT_MS {
+        processes.push(("record", recorder.process));
+    }
     if app.config.detect.enabled {
         let (analyzer, cameras) = app.events.query(Events::status).await.unwrap_or_default();
         analysis(&mut page, now, &analyzer, &cameras);
+        if now - analyzer.heartbeat_ms < HEARTBEAT_MS {
+            page.card(&analyzer.usage);
+            processes.push(("analyze", analyzer.process));
+        }
     }
+    page.processes(&processes);
     let kind = [(header::CONTENT_TYPE, "text/plain; version=0.0.4")];
     (kind, page.text).into_response()
 }

@@ -11,6 +11,7 @@ publish = false
 workspace = true
 
 [dependencies]
+machine = { path = "../machine" }
 jiff = "0.2"
 rusqlite = { version = "0.44", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
