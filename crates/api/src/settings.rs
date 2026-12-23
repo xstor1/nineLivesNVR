@@ -480,7 +480,21 @@ pub async fn edit_general(
     headers: HeaderMap,
     Json(patch): Json<Patch>,
 ) -> Result<Json<Value>, Refusal> {
-    let edit = |g: &mut General| Ok(g.change(patch)?);
+    let recordings = app.config().storage.recordings.clone();
+    let edit = move |g: &mut General| {
+        g.change(patch)?;
+        let wanted = g.values()["storage"]["min_free_gb"].as_f64();
+        // The disk may be gone just now; then nobody knows.
+        if let (Some(wanted), Ok(disk)) = (wanted, rustix::fs::statvfs(&recordings)) {
+            let half = (disk.f_blocks * disk.f_frsize) as f64 / 2e9;
+            if wanted > half {
+                let problem =
+                    format!("no more than half of the disk can be kept free, that is {half:.0} GB");
+                return Err(Problems(vec![problem]).into());
+            }
+        }
+        Ok(())
+    };
     change_general(&app, &headers, "the settings were changed", edit).await
 }
 

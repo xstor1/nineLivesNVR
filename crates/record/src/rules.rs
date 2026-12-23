@@ -41,9 +41,14 @@ impl Rules {
             let keep = storage.keeping(Some(c));
             (c.name.clone(), rule(keep, c.detect.is_some()))
         });
+        // What is recorded counts, should a name occur twice.
+        let others = config
+            .others
+            .iter()
+            .map(|o| (o.name.clone(), rule(storage.keeping_by(o.keep), o.detects)));
         Self {
-            cameras: cameras.collect(),
-            // Of cameras that were removed.
+            cameras: others.chain(cameras).collect(),
+            // Of cameras that nobody knows any more.
             other: rule(storage.keeping(None), true),
             storage: storage.clone(),
         }
@@ -93,14 +98,16 @@ impl Rule {
         (s.start_ms - self.after_ms, s.end_ms() + self.before_ms)
     }
 
-    /// Worth more than others of the same age.
-    pub fn protects(&self, s: &Segment, known: &Known, now: i64) -> bool {
+    /// Worth more than others of the same age. Without knowing what happened it
+    /// may be anything.
+    pub fn protects(&self, s: &Segment, known: Option<&Known>, now: i64) -> bool {
         let age = (now - s.end_ms()) as f64 / DAY_MS;
         let wanted = |days: Option<f64>| days.is_some_and(|d| age < d);
         let (motion, events) = (wanted(self.keep.motion), wanted(self.keep.events));
         if !motion && !events {
             return false;
         }
+        let Some(known) = known else { return true };
         let (from, to) = self.around(s);
         let within = |times: &[(i64, i64)]| times.iter().any(|(a, b)| *a < to && *b >= from);
         motion && within(&known.motion)
@@ -152,6 +159,13 @@ mod tests {
     }
 
     #[test]
+    fn a_camera_that_is_off_keeps_its_rules() {
+        let rules = rules("keep_days=7", "enabled=false\nkeep_days=90");
+        assert_eq!(rules.of("a").limits(), [90 * DAY]);
+        assert_eq!(rules.of("unknown").limits(), [7 * DAY]);
+    }
+
+    #[test]
     fn motion_and_events_protect_for_a_time() {
         let rules = rules("keep_events_days=30\nkeep_motion_days=2", "");
         assert!(rules.differ());
@@ -161,7 +175,8 @@ mod tests {
             motion: vec![(100_000, 101_000)],
             events: vec![(200_000, 215_000)],
         };
-        let protects = |start, days| rule.protects(&segment(start), &known, start + days * DAY);
+        let protects =
+            |start, days| rule.protects(&segment(start), Some(&known), start + days * DAY);
         assert!(!protects(50_000, 1), "nothing but a short gap");
         assert!(protects(95_000, 1) && !protects(95_000, 3), "motion");
         assert!(protects(205_000, 3) && !protects(205_000, 31), "an event");
@@ -176,11 +191,13 @@ mod tests {
     fn without_detection_only_events_count() {
         let rules = rules("keep_events_days=30", "[camera.detect]\nenabled=false");
         let rule = rules.of("a");
-        assert!(!rule.protects(&segment(0), &Known::default(), DAY));
+        assert!(!rule.protects(&segment(0), Some(&Known::default()), DAY));
+        assert!(rule.protects(&segment(0), None, DAY), "nobody can tell");
+        assert!(!rule.protects(&segment(0), None, 31 * DAY));
         let known = Known {
             events: vec![(0, 5000)],
             ..Known::default()
         };
-        assert!(rule.protects(&segment(0), &known, DAY));
+        assert!(rule.protects(&segment(0), Some(&known), DAY));
     }
 }

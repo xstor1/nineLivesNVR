@@ -59,7 +59,8 @@ enum Command {
 fn start_logging() {
     // Libraries stay silent: their messages may contain camera addresses.
     // What matters is reported by this program in its own words.
-    let own = "off,nvr=info,receive=info,record=info,analyze=info,api=info";
+    let own = "off,nvr=info,receive=info,record=info,analyze=info,api=info,\
+               config=info,notify=info,index=info,events=info,media=info";
     let level = std::env::var("NVR_LOG").unwrap_or_else(|_| "info".into());
     let filter = match level.as_str() {
         "debug" | "warn" | "error" => own.replace("info", &level),
@@ -101,9 +102,13 @@ fn execute(cli: Cli) -> Result<()> {
         println!("{}", api::hash_password(password)?);
         return Ok(());
     }
+    if let Command::Record = cli.command {
+        // A slip in a file must not cost recordings.
+        let (config, watch, problems) = Watch::start_anyway(&cli.config)?;
+        return block_on(2, record::run(config, watch, problems));
+    }
     let (config, watch) = Watch::start(&cli.config)?;
     match cli.command {
-        Command::Record => block_on(2, record::run(config, watch)),
         Command::Analyze { every_picture } => {
             block_on(2, analyze::run(config, watch, every_picture))
         }
@@ -126,6 +131,6 @@ fn execute(cli: Cli) -> Result<()> {
             config::write_private(&output, &text)
                 .with_context(|| format!("cannot write {}", output.display()))
         }
-        Command::HashPassword => Ok(()),
+        Command::Record | Command::HashPassword => Ok(()),
     }
 }

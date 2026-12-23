@@ -297,6 +297,8 @@ export interface Export {
   error: string | null;
   /** So many times faster than it was, for fast motion. */
   speed: number | null;
+  /** So much was already deleted or damaged when it was saved. */
+  missing_ms: number;
 }
 const JSON_BODY = { "Content-Type": "application/json" };
 const exportUrl = (id: string): string => `/api/exports/${id}`;

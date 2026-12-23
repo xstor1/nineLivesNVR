@@ -116,7 +116,12 @@ impl Keeping {
 impl Storage {
     /// Rules for a camera, or for one that is no longer configured.
     pub fn keeping(&self, camera: Option<&Camera>) -> Keeping {
-        Keeping::new(camera.map(|c| c.keep).unwrap_or_default(), self.keep())
+        self.keeping_by(camera.map(|c| c.keep).unwrap_or_default())
+    }
+
+    /// The same for one that says this.
+    pub fn keeping_by(&self, own: KeepRules) -> Keeping {
+        Keeping::new(own, self.keep())
     }
 
     fn keep(&self) -> KeepRules {

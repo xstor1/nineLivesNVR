@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use events::{Events, Known};
 use index::{Index, Segment};
 use receive::now_ms;
@@ -17,22 +17,43 @@ use crate::rules::Rules;
 use crate::shared::{Shared, lock};
 use media::mp4;
 
-/// Opens the index for writing. A damaged one is put aside and built again.
-pub fn open_index(path: &Path) -> Result<Index> {
-    match Index::open(path) {
-        Err(e) if Index::is_corrupt(&e) => {
-            error!("the index is damaged and will be rebuilt from the recordings: {e}");
-            for suffix in ["", "-wal", "-shm"] {
-                let from = PathBuf::from(format!("{}{suffix}", path.display()));
-                let to = PathBuf::from(format!("{}.damaged{suffix}", path.display()));
-                if from.exists() {
-                    fs::rename(&from, &to).context("cannot put the damaged index aside")?;
-                }
-            }
-            Ok(Index::open(path)?)
+/// Whether the index is damaged, not just unavailable.
+pub fn is_damage(error: &anyhow::Error) -> bool {
+    let mut causes = error.chain();
+    causes.any(|e| e.downcast_ref().is_some_and(Index::is_corrupt))
+}
+
+/// Opens the index for writing and finds what an earlier process left behind. A
+/// damaged one is put aside and built again.
+pub fn open_index(path: &Path, root: &Path) -> Result<(Index, Vec<Segment>)> {
+    let open = || {
+        let index = Index::open(path).with_context(|| format!("cannot open {}", path.display()))?;
+        let found = suspects(&index, root)?;
+        Ok((index, found))
+    };
+    match open() {
+        Err(e) if is_damage(&e) => {
+            error!("the index is damaged and will be rebuilt from the recordings: {e:#}");
+            put_aside(path)?;
+            open()
         }
-        other => other.with_context(|| format!("cannot open {}", path.display())),
+        other => other,
     }
+}
+
+/// Makes room for a new index. Whoever still has the old one open keeps it.
+pub fn put_aside(path: &Path) -> Result<()> {
+    for suffix in ["", "-wal", "-shm"] {
+        let from = PathBuf::from(format!("{}{suffix}", path.display()));
+        let to = PathBuf::from(format!("{}.damaged{suffix}", path.display()));
+        match fs::rename(&from, &to) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                return Err(e).context("cannot put the damaged index aside");
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 fn entries(dir: &Path) -> io::Result<Vec<PathBuf>> {
@@ -95,7 +116,7 @@ fn recover(
 
 /// Segments an earlier process may have left in a wrong state. Has to be called
 /// before recording starts.
-pub fn suspects(index: &Index, root: &Path) -> Result<Vec<Segment>> {
+fn suspects(index: &Index, root: &Path) -> Result<Vec<Segment>> {
     let mut list = index.unfinished()?;
     for camera in recorded_cameras(root)? {
         // After a power failure even finished files may be incomplete.
@@ -106,15 +127,26 @@ pub fn suspects(index: &Index, root: &Path) -> Result<Vec<Segment>> {
     Ok(list)
 }
 
-/// Makes the index agree with the files. Runs while recording goes on.
-pub fn reconcile(shared: &Shared, index: &mut Index, suspects: &[Segment]) -> Result<()> {
+/// Makes the index agree with the files. Runs while recording goes on. Returns
+/// how many files or directories could not be read.
+pub fn reconcile(shared: &Shared, index: &mut Index, suspects: &[Segment]) -> Result<usize> {
     let started = Instant::now();
-    let (mut added, mut removed) = (0, 0);
+    let (mut added, mut removed, mut unread) = (0, 0, 0);
     for s in suspects {
-        match recover(&shared.root, &s.camera, s.start_ms, s.lost_packets)? {
+        // One bad place on the disk must not hide everything else.
+        let found = match recover(&shared.root, &s.camera, s.start_ms, s.lost_packets) {
+            Ok(found) => found,
+            Err(e) => {
+                warn!("cannot read {}: {e}", s.path(&shared.root).display());
+                unread += 1;
+                continue;
+            }
+        };
+        match found {
             Some(found) if found != *s => index.save([&found])?,
             Some(_) => {}
             None => {
+                shared.check_disk()?;
                 index.remove(std::slice::from_ref(s))?;
                 removed += 1;
             }
@@ -130,20 +162,34 @@ pub fn reconcile(shared: &Shared, index: &mut Index, suspects: &[Segment]) -> Re
             let mut gone = rows;
             gone.retain(|s| {
                 let path = s.path(&shared.root);
-                !shared.owns(&path) && !path.exists()
+                !shared.owns(&path) && matches!(path.try_exists(), Ok(false))
             });
+            // Without the disk no file exists.
+            shared.check_disk()?;
             index.remove(&gone)?;
             removed += gone.len();
             if shared.stopping() {
-                return Ok(());
+                return Ok(0);
             }
         }
-        for day in entries(&shared.root.join(&camera))? {
-            for hour in entries(&day).unwrap_or_default() {
-                added += adopt(shared, index, &camera, &hour)?;
-                if shared.stopping() {
-                    return Ok(());
+        let mut list = |dir: &Path| {
+            entries(dir).unwrap_or_else(|e| {
+                // Files that do not belong here are nobody's business.
+                if dir.is_dir() {
+                    warn!("cannot read {}: {e}", dir.display());
+                    unread += 1;
                 }
+                Vec::new()
+            })
+        };
+        let days = list(&shared.root.join(&camera));
+        let hours: Vec<_> = days.iter().map(|day| list(day)).collect();
+        for hour in hours.into_iter().flatten() {
+            let (new, bad) = adopt(shared, index, &camera, &hour)?;
+            added += new;
+            unread += bad;
+            if shared.stopping() {
+                return Ok(0);
             }
         }
     }
@@ -153,13 +199,27 @@ pub fn reconcile(shared: &Shared, index: &mut Index, suspects: &[Segment]) -> Re
         "index compared with the disk in {:.1} s",
         started.elapsed().as_secs_f64()
     );
-    Ok(())
+    Ok(unread)
 }
 
-/// Adds files of one directory that are missing in the index.
-fn adopt(shared: &Shared, index: &mut Index, camera: &str, dir: &Path) -> Result<usize> {
+/// Adds files of one directory that are missing in the index. Returns how many,
+/// and how many could not be read.
+fn adopt(shared: &Shared, index: &mut Index, camera: &str, dir: &Path) -> Result<(usize, usize)> {
+    let mut unread = 0;
+    let mut bad = |path: &Path, e: &io::Error| {
+        warn!("cannot read {}: {e}", path.display());
+        unread += 1;
+    };
     let mut files = Vec::new();
-    for path in entries(dir).unwrap_or_default() {
+    let inside = match entries(dir) {
+        Ok(inside) => inside,
+        Err(e) if dir.is_dir() => {
+            bad(dir, &e);
+            Vec::new()
+        }
+        Err(_) => Vec::new(),
+    };
+    for path in inside {
         if let Some(start) = index::start_from_path(&path)
             && index::path(&shared.root, camera, start) == path
         {
@@ -170,7 +230,7 @@ fn adopt(shared: &Shared, index: &mut Index, camera: &str, dir: &Path) -> Result
         files.iter().map(|f| f.0).min(),
         files.iter().map(|f| f.0).max(),
     ) else {
-        return Ok(0);
+        return Ok((0, unread));
     };
     // The order matters: a file is given up by its writer only after it is in
     // the index, so the index has to be read last.
@@ -181,18 +241,30 @@ fn adopt(shared: &Shared, index: &mut Index, camera: &str, dir: &Path) -> Result
         .map(|s| s.start_ms)
         .collect();
     let mut found = Vec::new();
-    for (start, _) in files.iter().filter(|(start, _)| !known.contains(start)) {
-        found.extend(recover(&shared.root, camera, *start, 0)?);
+    for (start, path) in files.iter().filter(|(start, _)| !known.contains(start)) {
+        match recover(&shared.root, camera, *start, 0) {
+            Ok(segment) => found.extend(segment),
+            Err(e) => bad(path, &e),
+        }
     }
     index.save(&found)?;
-    Ok(found.len())
+    Ok((found.len(), unread))
 }
 
 const GB: f64 = 1e9;
 
-pub fn free_bytes(root: &Path) -> io::Result<u64> {
+#[derive(Debug, Clone, Copy)]
+pub struct Space {
+    pub free: u64,
+    pub all: u64,
+}
+
+pub fn space(root: &Path) -> io::Result<Space> {
     let s = rustix::fs::statvfs(root)?;
-    Ok(s.f_bavail * s.f_frsize)
+    Ok(Space {
+        free: s.f_bavail * s.f_frsize,
+        all: s.f_blocks * s.f_frsize,
+    })
 }
 
 /// So much is always left of what nothing protects, or a full disk would hold
@@ -201,6 +273,12 @@ const LATEST_MS: i64 = 86_400_000;
 /// What was passed over may have lost its protection since then.
 const LOOK_AGAIN: Duration = Duration::from_secs(3600);
 const PAGE: u32 = 500;
+/// If the clock jumps by more than this, somebody set it, perhaps wrongly.
+const CLOCK_JUMP_MS: i64 = 3_600_000;
+/// After this long a new time is taken for the truth.
+const CLOCK_TRUSTED: Duration = Duration::from_secs(86_400);
+/// More files than this that cannot be deleted are not single accidents.
+const MOST_STUCK: usize = 10_000;
 
 /// Deletes recordings that are too old or take too much space.
 pub struct Retention {
@@ -211,10 +289,20 @@ pub struct Retention {
     /// Up to where everything that is left is protected, and since when.
     passed: (i64, Instant),
     unknown: bool,
+    /// Files that could not be deleted, so others have to go instead. Tried again
+    /// after a while.
+    stuck: HashSet<(String, i64)>,
+    stuck_since: Instant,
+    stuck_why: String,
+    /// What the clock showed when it was looked at last.
+    clock: Option<(i64, Instant)>,
+    /// Since when the clock is not trusted.
+    doubt: Option<Instant>,
 }
 
 impl Retention {
-    pub fn new(shared: Arc<Shared>) -> Self {
+    /// `newest_ms` is when the last recording ended before the start.
+    pub fn new(shared: Arc<Shared>, newest_ms: Option<i64>) -> Self {
         let rules = lock(&shared.rules).clone();
         Self {
             rules,
@@ -222,6 +310,11 @@ impl Retention {
             judged: HashMap::new(),
             passed: (i64::MIN, Instant::now()),
             unknown: false,
+            stuck: HashSet::new(),
+            stuck_since: Instant::now(),
+            stuck_why: String::new(),
+            clock: newest_ms.map(|ms| (ms, Instant::now())),
+            doubt: None,
         }
     }
 
@@ -230,6 +323,10 @@ impl Retention {
         let mut first = true;
         while !self.shared.stopping() {
             let changed = self.renew_rules();
+            if self.stuck_since.elapsed() >= LOOK_AGAIN {
+                self.stuck.clear();
+                self.stuck_since = Instant::now();
+            }
             let full = first || changed || full_check.elapsed() >= Duration::from_secs(60);
             let result = Index::open(&self.rules.storage.recorder_db())
                 .map_err(anyhow::Error::from)
@@ -240,13 +337,17 @@ impl Retention {
                         self.by_size(&mut index, now_ms())?;
                     }
                     let root = self.shared.root.clone();
-                    self.by_free_space(&mut index, now_ms(), || Ok(free_bytes(&root)?))
+                    self.by_free_space(&mut index, now_ms(), || Ok(space(&root)?))
                 });
             first = false;
             let error = match result {
-                Ok(None) => None,
+                Ok(None) if self.stuck.is_empty() => None,
+                Ok(None) => Some(format!("some old recordings {}", self.stuck_why)),
                 Ok(Some(problem)) => Some(problem),
-                Err(e) => Some(format!("cannot free space: {e:#}")),
+                Err(e) => {
+                    self.shared.report_index(&e);
+                    Some(format!("cannot free space: {e:#}"))
+                }
             };
             let mut shown = lock(&self.shared.disk_error);
             if let Some(e) = &error
@@ -272,26 +373,46 @@ impl Retention {
         changed
     }
 
+    /// Whether the clock can be used to tell how old something is. A computer
+    /// whose clock runs years ahead must not delete everything at once.
+    fn trusts_clock(&mut self, now: i64, at: Instant) -> bool {
+        if let Some((before, then)) = self.clock.replace((now, at)) {
+            let passed = i64::try_from((at - then).as_millis()).unwrap_or(i64::MAX);
+            let jump = now - before - passed;
+            if jump > CLOCK_JUMP_MS {
+                warn!(
+                    "the clock went forward by {} h, for a day nothing is deleted because of its age",
+                    jump / 3_600_000
+                );
+                self.doubt = Some(at);
+            }
+        }
+        self.doubt = self.doubt.filter(|since| at - *since < CLOCK_TRUSTED);
+        self.doubt.is_none()
+    }
+
     /// Leaves only what nothing protects. If the events cannot be read, nobody
-    /// knows what is in the recordings, and all of them are protected.
+    /// knows what is in the recordings, and all of them are protected for as long
+    /// as something in them could be.
     fn unprotected(&mut self, segments: Vec<Segment>, now: i64) -> Vec<Segment> {
         let known = match self.known(&segments) {
             Ok(known) => {
                 self.unknown = false;
-                known
+                Some(known)
             }
             Err(e) => {
                 if !self.unknown {
                     warn!("cannot read events, recordings are kept without them: {e}");
                 }
                 self.unknown = true;
-                HashMap::new()
+                None
             }
         };
         let nothing = Known::default();
         let mut left = segments;
         left.retain(|s| {
-            let known = known.get(&s.camera).unwrap_or(&nothing);
+            let known = known.as_ref();
+            let known = known.map(|k| k.get(&s.camera).unwrap_or(&nothing));
             !self.rules.of(&s.camera).protects(s, known, now)
         });
         left
@@ -300,7 +421,8 @@ impl Retention {
     /// What happened while these were recorded, by camera.
     fn known(&self, segments: &[Segment]) -> events::Result<HashMap<String, Known>> {
         let path = self.rules.storage.events_db();
-        if !path.exists() {
+        // The analysis may never have run.
+        if matches!(path.try_exists(), Ok(false)) {
             return Ok(HashMap::new());
         }
         let mut times: HashMap<&str, (i64, i64)> = HashMap::new();
@@ -329,6 +451,7 @@ impl Retention {
                     break;
                 };
                 let mut found = self.unprotected(page, now);
+                self.leave_stuck(&mut found);
                 if let Some(first) = found.first() {
                     self.passed.0 = first.start_ms;
                     found.truncate(20);
@@ -337,18 +460,44 @@ impl Retention {
                 self.passed.0 = last + 1;
             }
         }
-        Ok(index.oldest(None, None, 20)?)
+        let mut from = i64::MIN;
+        loop {
+            let mut found = index.oldest_since(None, from, i64::MAX, PAGE)?;
+            let Some(last) = found.last().map(|s| s.start_ms) else {
+                return Ok(found);
+            };
+            self.leave_stuck(&mut found);
+            if !found.is_empty() {
+                found.truncate(20);
+                return Ok(found);
+            }
+            from = last + 1;
+        }
     }
 
-    fn delete(&self, index: &mut Index, segments: &[Segment]) -> Result<()> {
+    fn leave_stuck(&self, segments: &mut Vec<Segment>) {
+        if !self.stuck.is_empty() {
+            segments.retain(|s| !self.stuck.contains(&(s.camera.clone(), s.start_ms)));
+        }
+    }
+
+    /// Returns how many bytes that freed. What cannot be deleted is remembered,
+    /// so that others can go instead.
+    fn delete(&mut self, index: &mut Index, mut segments: Vec<Segment>) -> Result<i64> {
         self.shared.check_disk()?;
-        for s in segments {
+        self.leave_stuck(&mut segments);
+        ensure!(self.stuck.len() < MOST_STUCK, "{}", self.stuck_why);
+        segments.retain(|s| {
             let path = s.path(&self.shared.root);
-            match fs::remove_file(&path) {
-                Err(e) if e.kind() != io::ErrorKind::NotFound => {
-                    return Err(e).with_context(|| format!("cannot delete {}", path.display()));
+            if let Err(e) = fs::remove_file(&path)
+                && e.kind() != io::ErrorKind::NotFound
+            {
+                if self.stuck.is_empty() {
+                    warn!("cannot delete {}: {e}", path.display());
                 }
-                _ => {}
+                self.stuck_why = format!("cannot be deleted: {e}");
+                self.stuck.insert((s.camera.clone(), s.start_ms));
+                return false;
             }
             // Both fail, as they should, while something is left inside.
             for dir in path.ancestors().skip(1).take(2) {
@@ -356,23 +505,28 @@ impl Retention {
                     break;
                 }
             }
-        }
-        index.remove(segments)?;
-        Ok(())
+            true
+        });
+        index.remove(&segments)?;
+        Ok(segments.iter().map(|s| s.bytes).sum())
     }
 
     pub fn by_age(&mut self, index: &mut Index, now: i64) -> Result<()> {
+        if !self.trusts_clock(now, Instant::now()) {
+            return Ok(());
+        }
         for name in recorded_cameras(&self.shared.root)? {
             let limits = self.rules.of(&name).limits();
             for (place, limit) in limits.iter().enumerate() {
                 let last = place + 1 == limits.len();
                 let before = now - limit;
                 let key = (name.clone(), *limit);
+                let mut reached = i64::MIN;
                 loop {
                     // At the last one all go, whatever was judged before.
                     let from = match self.judged.get(&key) {
                         Some(judged) if !last => *judged,
-                        _ => i64::MIN,
+                        _ => reached,
                     };
                     let mut old = index.oldest_since(Some(&name), from, before, PAGE)?;
                     old.retain(|s| s.end_ms() <= before);
@@ -385,7 +539,12 @@ impl Retention {
                     if !last {
                         old = self.unprotected(old, now);
                     }
-                    self.delete(index, &old)?;
+                    self.delete(index, old)?;
+                    reached = newest + 1;
+                    if !last && self.unknown {
+                        // To be judged when the events can be read again.
+                        break;
+                    }
                     if !last {
                         self.judged.insert(key.clone(), newest + 1);
                     }
@@ -402,17 +561,16 @@ impl Retention {
         let mut excess = index.total_bytes()? - (max * GB) as i64;
         while excess > 0 && !self.shared.stopping() {
             let mut old = self.least(index, now)?;
-            let mut freed = 0;
+            let mut sum = 0;
             old.retain(|s| {
-                let needed = freed < excess;
-                freed += if needed { s.bytes } else { 0 };
+                let needed = sum < excess;
+                sum += if needed { s.bytes } else { 0 };
                 needed
             });
             if old.is_empty() {
                 break;
             }
-            self.delete(index, &old)?;
-            excess -= freed;
+            excess -= self.delete(index, old)?;
         }
         Ok(())
     }
@@ -422,11 +580,13 @@ impl Retention {
         &mut self,
         index: &mut Index,
         now: i64,
-        free: impl Fn() -> Result<u64>,
+        space: impl Fn() -> Result<Space>,
     ) -> Result<Option<String>> {
+        // More than there is could never be reached, however much is deleted.
         let wanted = (self.rules.storage.min_free_gb * GB) as u64;
+        let wanted = wanted.min(space()?.all / 2);
         let mut deleted = 0;
-        while free()? < wanted {
+        while space()?.free < wanted {
             if self.shared.stopping() {
                 return Ok(None);
             }
@@ -434,11 +594,11 @@ impl Retention {
             if old.is_empty() {
                 return Ok(Some(format!(
                     "only {:.1} GB free on the recording disk and there are no recordings left to delete",
-                    free()? as f64 / GB
+                    space()?.free as f64 / GB
                 )));
             }
-            self.delete(index, &old)?;
             deleted += old.len();
+            self.delete(index, old)?;
         }
         if deleted > 0 {
             info!("deleted {deleted} segments to free space");
@@ -496,7 +656,7 @@ mod tests {
             );
             let config = Config::parse(&text, |_| None).unwrap();
             *lock(&self.shared.rules) = Arc::new(Rules::new(&config));
-            Retention::new(self.shared.clone())
+            Retention::new(self.shared.clone(), None)
         }
         /// The analysis saw all of camera a and events at these seconds.
         fn analysed(&self, seconds: &[i64]) {
@@ -598,8 +758,106 @@ mod tests {
         let f = Fixture::new();
         let path = f.dir.path().join("broken.db");
         fs::write(&path, vec![0x55; 8192]).unwrap();
-        assert_eq!(open_index(&path).unwrap().total_bytes().unwrap(), 0);
+        let (index, found) = open_index(&path, &f.shared.root).unwrap();
+        assert_eq!((index.total_bytes().unwrap(), found.len()), (0, 0));
         assert!(f.dir.path().join("broken.db.damaged").exists());
+    }
+
+    #[test]
+    fn damage_inside_the_index_is_found_when_it_is_read() {
+        let mut f = Fixture::new();
+        for s in 0..200 {
+            f.file("a", T0 + s * 10_000, b"");
+        }
+        reconcile(&f.shared, &mut f.index, &[]).unwrap();
+        let path = f.dir.path().join("recorder.db");
+        drop(std::mem::replace(
+            &mut f.index,
+            Index::open(&f.dir.path().join("other.db")).unwrap(),
+        ));
+        // The first page stays as it is, so the file can still be opened.
+        let mut bytes = fs::read(&path).unwrap();
+        bytes[4096..].fill(0x55);
+        fs::write(&path, bytes).unwrap();
+        assert!(suspects(&Index::open(&path).unwrap(), &f.shared.root).is_err());
+        let (mut index, found) = open_index(&path, &f.shared.root).unwrap();
+        assert!(found.is_empty());
+        assert_eq!(reconcile(&f.shared, &mut index, &[]).unwrap(), 0);
+        assert_eq!(
+            index.starting_between("a", 0, i64::MAX, 999).unwrap().len(),
+            200
+        );
+    }
+
+    #[test]
+    fn one_bad_file_does_not_hide_the_others() {
+        let mut f = Fixture::new();
+        f.file("a", T0 + 10_000, b"");
+        // Can be opened by nobody as a file, whoever runs this.
+        let bad = index::path(&f.shared.root, "a", T0);
+        fs::create_dir(&bad).unwrap();
+        let row = Segment {
+            camera: "a".into(),
+            start_ms: T0,
+            ..Segment::default()
+        };
+        f.index.save([&row]).unwrap();
+        let list = suspects(&f.index, &f.shared.root).unwrap();
+        assert_eq!(reconcile(&f.shared, &mut f.index, &list).unwrap(), 1);
+        assert_eq!(f.starts("a"), [0, 10]);
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_deleted_does_not_stop_the_rest() {
+        let mut f = Fixture::new();
+        for s in 0..60 {
+            f.file("a", T0 + s * 10_000, b"");
+        }
+        reconcile(&f.shared, &mut f.index, &[]).unwrap();
+        // Directories cannot be deleted like files, whoever runs this.
+        for s in 0..25 {
+            let path = index::path(&f.shared.root, "a", T0 + s * 10_000);
+            fs::remove_file(&path).unwrap();
+            fs::create_dir(&path).unwrap();
+        }
+        let mut r = f.retention("min_free_gb=1");
+        let left = Cell::new(4);
+        let space = || {
+            left.set(left.get() - 1);
+            Ok(Space {
+                free: if left.get() > 0 { 0 } else { 2_000_000_000 },
+                all: 9_000_000_000,
+            })
+        };
+        assert_eq!(r.by_free_space(&mut f.index, T0, space).unwrap(), None);
+        assert_eq!(f.starts("a").len(), 45, "25 stuck, but 15 others gone");
+        assert_eq!(r.stuck.len(), 25);
+        assert!(r.stuck_why.contains("cannot be deleted"));
+        // By age all of the others go, and it comes to an end.
+        let mut r = f.retention("keep_days=1");
+        r.by_age(&mut f.index, T0 + 9 * DAY_S * 1000).unwrap();
+        assert_eq!((f.starts("a").len(), r.stuck.len()), (25, 25));
+    }
+
+    #[test]
+    fn a_clock_that_runs_ahead_deletes_nothing_for_a_day() {
+        let mut f = Fixture::new();
+        f.file("a", T0, b"");
+        reconcile(&f.shared, &mut f.index, &[]).unwrap();
+        let mut r = f.retention("keep_days=1");
+        r.by_age(&mut f.index, T0 + 60_000).unwrap();
+        let later = T0 + 3000 * DAY_S * 1000;
+        r.by_age(&mut f.index, later).unwrap();
+        r.by_age(&mut f.index, later + 60_000).unwrap();
+        assert_eq!(f.starts("a"), [0]);
+        // Whoever set it has had time to notice.
+        let day = CLOCK_TRUSTED + Duration::from_secs(1);
+        let now = later + 86_401_000;
+        assert!(r.trusts_clock(now, Instant::now() + day));
+        // The same after a start, compared with the last recording.
+        let mut r = Retention::new(f.shared.clone(), Some(T0));
+        r.by_age(&mut f.index, later).unwrap();
+        assert_eq!(f.starts("a"), [0]);
     }
 
     #[test]
@@ -644,6 +902,7 @@ mod tests {
         let left = [-20 * DAY_S + 10, -5 * DAY_S + 10, 0, 10, 20, 30];
         assert_eq!(f.starts("a"), left);
         // Nothing is judged twice, but everything goes at the last limit.
+        r.clock = None;
         r.by_age(&mut f.index, now + 11 * DAY_S * 1000).unwrap();
         assert_eq!(f.starts("a"), [-5 * DAY_S + 10, 10]);
 
@@ -723,11 +982,29 @@ mod tests {
         let checks = Cell::new(0);
         let recovers = || {
             checks.set(checks.get() + 1);
-            Ok(if checks.get() > 1 { 2_000_000_000 } else { 0 })
+            Ok(Space {
+                free: if checks.get() > 2 { 2_000_000_000 } else { 0 },
+                all: 9_000_000_000,
+            })
         };
         assert_eq!(r.by_free_space(&mut f.index, T0, recovers).unwrap(), None);
         assert_eq!(f.starts("a").len(), 10);
-        let problem = r.by_free_space(&mut f.index, T0, || Ok(0)).unwrap();
+        // A limit larger than the disk does not cost all recordings.
+        let small = || {
+            Ok(Space {
+                free: 300_000_000,
+                all: 500_000_000,
+            })
+        };
+        assert_eq!(r.by_free_space(&mut f.index, T0, small).unwrap(), None);
+        assert_eq!(f.starts("a").len(), 10);
+        let full = || {
+            Ok(Space {
+                free: 0,
+                all: 9_000_000_000,
+            })
+        };
+        let problem = r.by_free_space(&mut f.index, T0, full).unwrap();
         assert!(problem.unwrap().contains("no recordings left"));
         assert_eq!(f.starts("a").len(), 0);
     }

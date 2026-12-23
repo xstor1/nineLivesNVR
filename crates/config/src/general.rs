@@ -5,6 +5,7 @@
 //! Addresses and directories can only be set there.
 
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value as Json, json};
@@ -79,14 +80,16 @@ pub(crate) struct Files {
 
 impl Files {
     pub fn read(path: &Path) -> Result<Self, Problems> {
-        let read = |path: &Path| {
-            fs::read_to_string(path)
-                .map_err(|e| wrong(format!("cannot read {}: {e}", path.display())))
-        };
-        let main = read(path)?;
+        let failed = |path: &Path, e| wrong(format!("cannot read {}: {e}", path.display()));
+        let main = fs::read_to_string(path).map_err(|e| failed(path, e))?;
         let storage = read_toml::<RawConfig>(&main, "")?.storage;
         let (cameras_path, settings_path) = (storage.cameras_file(), storage.settings_file());
-        let if_there = |path: &Path| path.exists().then(|| read(path)).transpose();
+        // Any other error than this one says nothing about what is in the file.
+        let if_there = |path: &Path| match fs::read_to_string(path) {
+            Ok(text) => Ok(Some(text)),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(failed(path, e)),
+        };
         Ok(Self {
             main,
             cameras: if_there(&cameras_path)?,

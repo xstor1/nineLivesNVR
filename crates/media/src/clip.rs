@@ -66,6 +66,8 @@ pub struct Clip {
     pub sources: Vec<Source>,
     pub start_ms: i64,
     pub end_ms: i64,
+    /// So much was recorded, but its files are gone or damaged.
+    pub missing_ms: i64,
 }
 
 impl Clip {
@@ -81,10 +83,11 @@ impl Clip {
         from_ms: i64,
         to_ms: i64,
     ) -> io::Result<Option<Self>> {
-        let (entries, mut chunks) = gather(segments, from_ms, to_ms)?;
+        let (entries, mut chunks, missing_ms) = gather(segments, from_ms, to_ms)?;
         fill_pauses(chunks.iter_mut());
         fit_sound(&mut chunks);
-        Ok(Self::of(segments, &entries, &chunks).filter(|c| c.end_ms > from_ms))
+        let clip = Self::of(segments, &entries, &chunks).filter(|c| c.end_ms > from_ms);
+        Ok(clip.map(|clip| Self { missing_ms, ..clip }))
     }
 
     /// The same time in fast motion, made of whole pictures only. Nothing is
@@ -95,10 +98,14 @@ impl Clip {
         to_ms: i64,
         speed: u32,
     ) -> io::Result<Option<Self>> {
-        let (entries, chunks) = gather(segments, from_ms, to_ms)?;
+        let (entries, chunks, missing_ms) = gather(segments, from_ms, to_ms)?;
         let end = chunks.last().and_then(|c| c.frames.last()).map(end_of);
         let clip = Self::of(segments, &entries, &hurry(&chunks, speed));
-        Ok(clip.zip(end).map(|(clip, end_ms)| Self { end_ms, ..clip }))
+        Ok(clip.zip(end).map(|(clip, end_ms)| Self {
+            end_ms,
+            missing_ms,
+            ..clip
+        }))
     }
 
     fn of(segments: &[(PathBuf, Segment)], entries: &[Entry], chunks: &[Chunk]) -> Option<Self> {
@@ -116,6 +123,7 @@ impl Clip {
             header: header(entries, chunks, first.ms),
             start_ms: first.ms,
             end_ms: end_of(last),
+            missing_ms: 0,
         })
     }
 }
@@ -193,21 +201,25 @@ fn hurry(chunks: &[Chunk], speed: u32) -> Vec<Chunk> {
     found
 }
 
-/// All frames that are needed for this time, and what is said about them.
+/// All frames that are needed for this time, what is said about them, and how
+/// much of the time is missing although it was recorded.
 fn gather(
     segments: &[(PathBuf, Segment)],
     from_ms: i64,
     to_ms: i64,
-) -> io::Result<(Vec<Entry>, Vec<Chunk>)> {
+) -> io::Result<(Vec<Entry>, Vec<Chunk>, i64)> {
     let mut entries: Vec<Entry> = Vec::new();
     let mut chunks = Vec::new();
     let mut previous: Option<&Segment> = None;
+    let mut missing_ms = 0;
     for (file, (path, segment)) in segments.iter().enumerate() {
+        let wanted_ms = segment.end_ms().min(to_ms) - segment.start_ms.max(from_ms);
         let opened = match File::open(path) {
             Ok(opened) => opened,
             // Deleted in the meantime because the disk was full.
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 previous = None;
+                missing_ms += wanted_ms.max(0);
                 continue;
             }
             Err(e) => return Err(e),
@@ -215,6 +227,7 @@ fn gather(
         let connected = previous.is_some_and(|p| p.continues_in(segment));
         let Some(found) = frames(&opened, segment, file)? else {
             previous = None;
+            missing_ms += wanted_ms.max(0);
             continue;
         };
         let mut place = |entry: Entry| {
@@ -245,14 +258,14 @@ fn gather(
         previous = (!waits).then_some(segment);
     }
     limit(&mut chunks, from_ms, to_ms);
-    Ok((entries, chunks))
+    Ok((entries, chunks, missing_ms))
 }
 
 impl Run {
     /// What leads to the picture of this moment. The segments are those of
     /// `Index::playable`. `None` if nothing was recorded then.
     pub fn to(segments: &[(PathBuf, Segment)], ms: i64) -> io::Result<Option<Self>> {
-        let (entries, chunks) = gather(segments, ms, ms + 1)?;
+        let (entries, chunks, _) = gather(segments, ms, ms + 1)?;
         let entry = chunks.first().and_then(|c| entries.get(c.entry));
         let Some((h265, parameters)) = entry.and_then(|e| parameters(&e.bytes)) else {
             return Ok(None);
@@ -848,6 +861,9 @@ mod tests {
         std::fs::write(&list[2].0, b"nonsense").unwrap();
         let clip = Clip::cut(&list, 0, 100_000).unwrap().unwrap();
         assert_eq!((clip.start_ms, clip.end_ms), (2000, 3000));
+        let gone = list[0].1.duration_ms + list[2].1.duration_ms;
+        assert_eq!(clip.missing_ms, gone);
+        assert!(gone > 0);
         assert!(Clip::cut(&list, 50_000, 60_000).unwrap().is_none());
         assert!(Clip::cut(&[], 0, 1).unwrap().is_none());
         std::fs::write(&list[1].0, []).unwrap();

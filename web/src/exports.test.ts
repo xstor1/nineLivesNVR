@@ -17,6 +17,7 @@ const one = (change: Partial<Export> = {}): Export => ({
   done: 1,
   error: null,
   speed: null,
+  missing_ms: 0,
   ...change,
 });
 
@@ -27,6 +28,7 @@ test("an export says what it is", () => {
   assert.equal(titleOf(named), "Lost: harvester");
   assert.equal(detailsOf(named, NOW), "Front gate · July 1, 09:12 · 14 h 40 min · 51 GB");
   assert.equal(nameOfFile(named), "Lost harvester 2026-07-01 09.12.00.mp4");
+  assert.match(detailsOf(one({ missing_ms: 120_000 }), NOW), / · 2 min of it could not be saved$/);
   const later = new Date(2027, 2, 1).getTime();
   assert.match(detailsOf(one(), later), /^July 1, 09:12 2026 · |^July 1, 2026, 09:12 · /);
 });

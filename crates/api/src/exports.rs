@@ -62,6 +62,14 @@ pub struct Kept {
     /// So many times faster than it was, for fast motion.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     speed: Option<u32>,
+    /// So much could not be saved, because it was already deleted or damaged.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    missing_ms: i64,
+}
+
+#[expect(clippy::trivially_copy_pass_by_ref, reason = "serde wants it so")]
+fn is_zero(ms: &i64) -> bool {
+    *ms == 0
 }
 
 /// An export that is not finished.
@@ -142,6 +150,7 @@ fn describe(directory: &FilePath, id: &str, kept: &Kept, bytes: u64) -> Value {
         "end_ms": kept.end_ms,
         "created_ms": kept.created_ms,
         "speed": kept.speed,
+        "missing_ms": kept.missing_ms,
         "bytes": bytes,
         "picture": picture(directory, id).is_some(),
         "done": 1.0,
@@ -301,6 +310,7 @@ pub async fn create(
             created_ms: now,
             speed,
             camera,
+            missing_ms: 0,
         },
         bytes: AtomicU64::new(0),
         done: AtomicU64::new(0),
@@ -379,6 +389,7 @@ async fn make(
     let kept = Kept {
         start_ms: clip.start_ms,
         end_ms: clip.end_ms,
+        missing_ms: clip.missing_ms,
         ..job.kept.clone()
     };
 

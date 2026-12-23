@@ -22,6 +22,9 @@ use media::mp4::{self, Sample, StreamInfo};
 const SEGMENT_MS: i64 = 10_000;
 const FRAGMENT_TICKS: i64 = TICKS_PER_S;
 const FRAGMENT_BYTES: usize = 8 << 20;
+/// If less than a second of video comes in this time, the timestamps are wrong.
+/// It is written nevertheless.
+const STANDSTILL_MS: i64 = 5000;
 const RETRY: Duration = Duration::from_secs(1);
 /// After this many failures a new file is tried; the old one may be the problem.
 const RETRIES_PER_FILE: u32 = 5;
@@ -81,6 +84,11 @@ pub struct Writer {
     fragments: u32,
     lost_packets: i64,
     sound: Track,
+    /// Times of a clock that nobody sets, for cameras whose own one stands still:
+    /// now, and when the current fragment and segment began.
+    now_ms: i64,
+    fragment_ms: i64,
+    segment_ms: i64,
 }
 
 impl Writer {
@@ -103,6 +111,9 @@ impl Writer {
             fragments: 0,
             lost_packets: 0,
             sound: Track::default(),
+            now_ms: 0,
+            fragment_ms: 0,
+            segment_ms: 0,
         }
     }
 
@@ -128,6 +139,7 @@ impl Writer {
 
     pub fn frame(&mut self, mut frame: Frame) {
         drop(frame.space.take());
+        self.now_ms = frame.arrival.mono_ms;
         if let Some(info) = frame.info.take()
             && self.info.as_ref() != Some(&info)
         {
@@ -169,8 +181,12 @@ impl Writer {
             }
             self.last_key = Some(decode);
         }
+        if self.segment_start().is_none() {
+            self.segment_ms = self.now_ms;
+        }
         if self.samples.is_empty() {
             self.samples_start = decode;
+            self.fragment_ms = self.now_ms;
         }
         self.lost_packets += i64::from(frame.lost_packets);
         self.pending = Some(Pending {
@@ -202,7 +218,9 @@ impl Writer {
 
     /// `age_ms` is the length of the segment before the current frame.
     fn should_split(&self, age_ms: i64, key: bool) -> bool {
-        age_ms >= MAX_SEGMENT_MS || (key && age_ms + to_ms(self.key_distance) > SEGMENT_MS)
+        age_ms >= MAX_SEGMENT_MS
+            || self.now_ms - self.segment_ms >= MAX_SEGMENT_MS + STANDSTILL_MS
+            || (key && age_ms + to_ms(self.key_distance) > SEGMENT_MS)
     }
 
     fn complete_pending(&mut self, next_decode: i64) {
@@ -217,6 +235,7 @@ impl Writer {
         });
         if next_decode - self.samples_start >= FRAGMENT_TICKS
             || self.samples_bytes >= FRAGMENT_BYTES
+            || self.now_ms - self.fragment_ms >= STANDSTILL_MS
         {
             self.flush();
         }
@@ -312,6 +331,7 @@ impl Writer {
         let mut failures = 0;
         while let Err(e) = self.store(&data, duration, samples[0].key) {
             failures += 1;
+            self.shared.wrote(false);
             self.camera.update(|s| {
                 s.write_errors += 1;
                 s.error = Some(format!("cannot write the recording: {e}"));
@@ -353,6 +373,7 @@ impl Writer {
         s.duration_ms = to_ms(s.media_duration);
         s.lost_packets += std::mem::take(&mut self.lost_packets);
         self.shared.change(s.clone());
+        self.shared.wrote(true);
         self.camera.update(|c| c.bytes += data.len() as u64);
         Ok(())
     }
@@ -629,6 +650,24 @@ pub(crate) mod tests {
         assert_eq!(times(&list), [(0, 300_000), (300_000, 10_000)]);
         assert_eq!((list[0].key, list[1].key), (true, false));
         assert!(list[0].continues_in(&list[1]));
+        f.check(&list);
+    }
+
+    #[test]
+    fn a_camera_whose_clock_stands_still_is_recorded() {
+        let mut f = Fixture::new();
+        for i in 0..4000 {
+            let frame = f.message(i % 10 == 0);
+            f.writer.frame(frame);
+            f.wait(100);
+            if i == 100 {
+                let list = f.segments();
+                assert!(list[0].bytes > 50 * 80, "{list:?}");
+            }
+        }
+        f.writer.end_run();
+        let list = f.segments();
+        assert!(list.len() > 1, "files do not grow without end");
         f.check(&list);
     }
 

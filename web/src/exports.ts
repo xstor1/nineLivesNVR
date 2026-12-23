@@ -20,6 +20,8 @@ export function detailsOf(e: Export, now: number): string {
     year === new Date(now).getFullYear() || when.includes(String(year)) ? when : `${when} ${year}`,
     e.speed ? `Time-lapse ${e.speed}× of ${lasts(e.end_ms - e.start_ms)}` : lasts(e.end_ms - e.start_ms),
     e.bytes ? size(e.bytes) : "",
+    // Clocks are never quite exact, so less is no news.
+    e.missing_ms >= 1000 ? `${lasts(e.missing_ms)} of it could not be saved` : "",
   ];
   return parts.filter(Boolean).join(" · ");
 }

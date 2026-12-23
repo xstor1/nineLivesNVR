@@ -6,7 +6,7 @@
 
 use std::fs::{self, File};
 use std::io::Write;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -79,47 +79,6 @@ pub fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
     }
 }
 
-/// Changes whenever the file is replaced.
-type Stamp = Option<(u64, i64, i64, u64)>;
-
-fn stamp(file: &Path) -> Stamp {
-    let meta = fs::metadata(file).ok()?;
-    Some((meta.ino(), meta.mtime(), meta.mtime_nsec(), meta.len()))
-}
-
-/// Notices when cameras or settings are changed while a process runs.
-pub struct Watch {
-    config: PathBuf,
-    files: [PathBuf; 2],
-    seen: [Stamp; 2],
-}
-
-impl Watch {
-    /// Loads the configuration, too, so that no change can slip in between.
-    pub fn start(path: &Path) -> Result<(Config, Self), Problems> {
-        let found = Files::read(path)?;
-        let files = [found.cameras_path, found.settings_path];
-        let seen = files.each_ref().map(|f| stamp(f));
-        let config = Config::load(path)?;
-        let watch = Self {
-            config: path.to_owned(),
-            files,
-            seen,
-        };
-        Ok((config, watch))
-    }
-
-    /// The new configuration, if something changed since the last call.
-    pub fn changed(&mut self) -> Option<Result<Config, Problems>> {
-        let now = self.files.each_ref().map(|f| stamp(f));
-        if now == self.seen {
-            return None;
-        }
-        self.seen = now;
-        Some(Config::load(&self.config))
-    }
-}
-
 /// A camera as the web may see it.
 #[derive(Debug, Serialize)]
 pub struct View {
@@ -147,6 +106,8 @@ pub struct View {
 pub struct Settings {
     files: Files,
     cameras: Vec<Table>,
+    /// What is left of removed ones: how long their recordings are to stay.
+    removed: Vec<Table>,
 }
 
 impl Settings {
@@ -154,7 +115,7 @@ impl Settings {
         let files = Files::read(path)?;
         let text = files.cameras.as_ref().unwrap_or(&files.main);
         let mut table: Table = crate::read_toml(text, "")?;
-        let cameras = match table.remove("camera") {
+        let mut list = |name: &str| match table.remove(name) {
             Some(Value::Array(list)) => list
                 .into_iter()
                 .filter_map(|c| match c {
@@ -164,7 +125,12 @@ impl Settings {
                 .collect(),
             _ => Vec::new(),
         };
-        Ok(Self { files, cameras })
+        let (cameras, removed) = (list("camera"), list("removed"));
+        Ok(Self {
+            files,
+            cameras,
+            removed,
+        })
     }
 
     /// Whether cameras are already managed on the web.
@@ -172,23 +138,26 @@ impl Settings {
         self.files.cameras.is_some()
     }
 
-    fn text(cameras: &[Table]) -> Result<String, Problems> {
-        let list = cameras.iter().cloned().map(Value::Table).collect();
-        let table = Table::from_iter([("camera".to_owned(), Value::Array(list))]);
+    fn text(&self, cameras: &[Table]) -> Result<String, Problems> {
+        let list = |of: &[Table]| Value::Array(of.iter().cloned().map(Value::Table).collect());
+        let mut table = Table::from_iter([("camera".to_owned(), list(cameras))]);
+        if !self.removed.is_empty() {
+            table.insert("removed".to_owned(), list(&self.removed));
+        }
         let text = toml::to_string(&table).map_err(|_| wrong("this cannot be saved"))?;
         Ok(format!("{HEADER}\n{text}"))
     }
 
     fn check(&self, cameras: &[Table]) -> Result<Config, Problems> {
         let mut files = self.files.clone();
-        files.cameras = Some(Self::text(cameras)?);
+        files.cameras = Some(self.text(cameras)?);
         files.parse()
     }
 
     /// Checks everything and replaces the file. Other processes notice.
     pub fn save(&mut self) -> Result<Config, Problems> {
         let config = self.check(&self.cameras)?;
-        let text = Self::text(&self.cameras)?;
+        let text = self.text(&self.cameras)?;
         write_private(&self.files.cameras_path, &text)
             .map_err(|e| wrong(format!("the cameras cannot be saved: {e}")))?;
         self.files.cameras = Some(text);
@@ -241,7 +210,11 @@ impl Settings {
         let (place, camera) = self.changed(name, patch)?;
         match place {
             Some(place) => self.cameras[place] = camera,
-            None => self.cameras.push(camera),
+            None => {
+                let name = camera.get("name").cloned();
+                self.removed.retain(|c| c.get("name") != name.as_ref());
+                self.cameras.push(camera);
+            }
         }
         Ok(())
     }
@@ -356,11 +329,15 @@ impl Settings {
         Ok((place, camera))
     }
 
-    /// Recordings stay until they are old enough to be deleted.
+    /// Recordings stay for as long as the camera said.
     pub fn remove(&mut self, name: &str) -> bool {
         let place = self.place(name);
         if let Some(place) = place {
-            self.cameras.remove(place);
+            let mut camera = self.cameras.remove(place);
+            camera.retain(|key, _| key == "name" || key.starts_with("keep_"));
+            if camera.len() > 1 {
+                self.removed.push(camera);
+            }
         }
         place.is_some()
     }
@@ -560,7 +537,10 @@ fn restored(new: &str, old: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::MetadataExt;
+
     use super::*;
+    use crate::Watch;
     use serde_json::json;
 
     fn patch(value: Json) -> Map<String, Json> {
@@ -578,6 +558,29 @@ mod tests {
 
     const GATE: &str = "[[camera]]\nname='gate'\nmain='rtsp://me:hunter2@10.0.0.1/main?channel=1'\n\
          sub='rtsp://me:hunter2@10.0.0.1/sub'\n[camera.detect]\nmin_score=0.7\n";
+
+    #[test]
+    fn recordings_of_a_removed_camera_keep_their_time() {
+        let (_dir, path) = start(&format!(
+            "{GATE}[[camera]]\nname='yard'\nmain='rtsp://10.0.0.2/'\nkeep_days=90\n"
+        ));
+        let mut settings = Settings::open(&path).unwrap();
+        assert!(settings.remove("yard") && settings.remove("gate"));
+        let config = settings.save().unwrap();
+        assert!(config.cameras.is_empty());
+        let others = |c: &Config| -> Vec<_> {
+            let days = |o: &crate::Other| c.storage.keeping_by(o.keep).all;
+            c.others.iter().map(|o| (o.name.clone(), days(o))).collect()
+        };
+        // The other one had no wishes of its own.
+        assert_eq!(others(&config), [("yard".to_owned(), Some(90.0))]);
+        assert_eq!(others(&Config::load(&path).unwrap()).len(), 1);
+
+        let mut settings = Settings::open(&path).unwrap();
+        let again = json!({"name": "yard", "main": "rtsp://10.0.0.2/"});
+        settings.change(None, patch(again)).unwrap();
+        assert!(others(&settings.save().unwrap()).is_empty());
+    }
 
     #[test]
     fn the_first_change_takes_all_cameras_over() {

@@ -1797,7 +1797,7 @@ mod tests {
         assert_eq!(before["users"], json!([]));
 
         let patch = json!({
-            "storage": { "keep_days": 14, "keep_events_days": 60, "min_free_gb": 100 },
+            "storage": { "keep_days": 14, "keep_events_days": 60, "min_free_gb": 2 },
             "describe": { "server": "http://127.0.0.1:8081" },
         });
         let (status, after) = ask(&f, "PATCH", uri, patch).await;
@@ -1805,13 +1805,17 @@ mod tests {
         assert_eq!(after["values"]["storage"]["keep_events_days"], 60);
         // It counts at once.
         let (_, storage) = ask(&f, "GET", "/api/storage", json!(null)).await;
-        assert_eq!(storage["min_free_bytes"], 100_000_000_000_u64);
+        assert_eq!(storage["min_free_bytes"], 2_000_000_000_u64);
         assert_eq!(storage["cameras"][0]["keep_days"], 14.0);
         let (_, cameras) = ask(&f, "GET", "/api/settings/cameras", json!(null)).await;
         assert_eq!(cameras["defaults"]["keep_events_days"], 60.0);
 
         let (status, wrong) = ask(&f, "PATCH", uri, json!({"storage": {"keep_days": -4}})).await;
         assert!(status == 400 && wrong["error"].as_str().unwrap().contains("keep_days"));
+
+        let much = json!({"storage": {"min_free_gb": 1e9}});
+        let (status, wrong) = ask(&f, "PATCH", uri, much).await;
+        assert!(status == 400 && wrong["error"].as_str().unwrap().contains("half"));
 
         // Whoever adds the first person has to log in from then on.
         let user = |name: &str| format!("/api/settings/users/{name}");

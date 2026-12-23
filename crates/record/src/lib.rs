@@ -7,19 +7,21 @@
 mod camera;
 mod cameras;
 mod disk;
+mod place;
 mod rules;
 mod shared;
 mod sound;
 mod writer;
 
 use std::fs::File;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
-use config::{Config, Watch};
-use index::{Index, RecorderStatus};
+use config::{Config, Problems, Watch};
+use index::{Index, RecorderStatus, Segment};
 use receive::now_ms;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::oneshot;
@@ -32,6 +34,11 @@ use crate::shared::{Shared, lock};
 
 const COMMIT_EVERY: Duration = Duration::from_secs(1);
 const SYNC_EVERY: Duration = Duration::from_secs(5);
+/// A disk that came back is seen only by a process that starts anew.
+const UNWRITTEN_MAX: Duration = Duration::from_secs(300);
+/// Rebuilding the index again and again would only wear out a broken disk.
+const RENEW_EVERY: Duration = Duration::from_secs(600);
+const REPAIR_AGAIN: Duration = Duration::from_secs(6 * 3600);
 
 fn thread(name: &str, run: impl FnOnce() + Send + 'static) -> Result<JoinHandle<()>> {
     std::thread::Builder::new()
@@ -69,8 +76,9 @@ fn on_own_thread(
 }
 
 /// Records until SIGTERM or SIGINT. Returns an error if something essential
-/// broke; the process is then expected to be started again.
-pub async fn run(config: Config, mut watch: Watch) -> Result<()> {
+/// broke; the process is then expected to be started again. `problems` are those
+/// of the files, if they are not what is used.
+pub async fn run(config: Config, mut watch: Watch, problems: Option<Problems>) -> Result<()> {
     let root = &config.storage.recordings;
     ensure!(
         root.is_dir(),
@@ -79,6 +87,7 @@ pub async fn run(config: Config, mut watch: Watch) -> Result<()> {
     );
     std::fs::create_dir_all(&config.storage.data)
         .with_context(|| format!("cannot create {}", config.storage.data.display()))?;
+    place::check(root, &config.storage.data)?;
     // Two recorders on the same files would destroy each other's work.
     let lock_file = File::create(config.storage.data.join("recorder.lock"))
         .context("cannot create the lock file")?;
@@ -89,12 +98,20 @@ pub async fn run(config: Config, mut watch: Watch) -> Result<()> {
     );
 
     let index_path = config.storage.recorder_db();
-    let mut index = disk::open_index(&index_path)?;
-    let suspects = disk::suspects(&index, root)?;
+    let (mut index, suspects) = disk::open_index(&index_path, root)?;
+    let newest_ms = suspects.iter().map(Segment::end_ms).max();
     let shared = Arc::new(
         Shared::new(root, Rules::new(&config))
             .with_context(|| format!("cannot use {}", root.display()))?,
     );
+
+    let tell = |shared: &Shared, problems: &Problems| {
+        error!("the settings stay as they were, {problems}");
+        *lock(&shared.settings_error) = Some(format!("the new settings do not count: {problems}"));
+    };
+    if let Some(problems) = &problems {
+        tell(&shared, problems);
+    }
 
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
@@ -113,18 +130,11 @@ pub async fn run(config: Config, mut watch: Watch) -> Result<()> {
         let shared = shared.clone();
         thread("sync", move || sync_loop(&shared))?
     };
-    let retention = Retention::new(shared.clone());
+    let retention = Retention::new(shared.clone(), newest_ms);
     let retention = thread("retention", move || retention.run())?;
     let repair = {
         let shared = shared.clone();
-        thread("repair", move || {
-            let result = Index::open(&index_path)
-                .map_err(anyhow::Error::from)
-                .and_then(|mut index| disk::reconcile(&shared, &mut index, &suspects));
-            if let Err(e) = result {
-                error!("cannot compare the index with the disk: {e:#}");
-            }
-        })?
+        thread("repair", move || repair(&shared, &index_path, &suspects))?
     };
 
     let mut check = tokio::time::interval(Duration::from_secs(2));
@@ -137,13 +147,20 @@ pub async fn run(config: Config, mut watch: Watch) -> Result<()> {
                 if [&keep_index, &syncing, &retention].iter().any(|t| t.is_finished()) {
                     break Err(anyhow::anyhow!("a thread of the recorder died"));
                 }
+                if shared.unwritten().is_some_and(|t| t > UNWRITTEN_MAX) {
+                    break Err(anyhow::anyhow!("nothing can be written any more, starting anew"));
+                }
                 match watch.changed() {
-                    Some(Ok(new)) => {
+                    Some(Ok(mut new)) => {
+                        // These need a start, what runs goes on where it is.
+                        new.storage.recordings.clone_from(&config.storage.recordings);
+                        new.storage.data.clone_from(&config.storage.data);
+                        *lock(&shared.settings_error) = None;
                         *lock(&shared.rules) = Arc::new(Rules::new(&new));
                         cameras.want(new.cameras);
                     }
                     // What runs is worth more than what somebody just broke.
-                    Some(Err(e)) => error!("the settings stay as they were, {e}"),
+                    Some(Err(e)) => tell(&shared, &e),
                     None => {}
                 }
                 if let Err(e) = cameras.adjust() {
@@ -181,8 +198,9 @@ pub async fn run(config: Config, mut watch: Watch) -> Result<()> {
 }
 
 /// Commits changes of segments and the status. Never blocks the writers.
-fn commit_loop(shared: &Shared, index: &mut Index, path: &std::path::Path) {
+fn commit_loop(shared: &Arc<Shared>, index: &mut Index, path: &Path) {
     let started_ms = now_ms();
+    let mut renewed: Option<Instant> = None;
     loop {
         // Read before the last commit, so that nothing can be missed.
         let last = shared.index_may_finish();
@@ -193,10 +211,11 @@ fn commit_loop(shared: &Shared, index: &mut Index, path: &std::path::Path) {
             let recorder = RecorderStatus {
                 started_ms,
                 heartbeat_ms: now_ms(),
-                free_bytes: disk::free_bytes(&shared.root).unwrap_or(0),
+                free_bytes: disk::space(&shared.root).map_or(0, |s| s.free),
                 error: lock(&shared.disk_error)
                     .clone()
-                    .or_else(|| lock(&shared.index_error).clone()),
+                    .or_else(|| lock(&shared.index_error).clone())
+                    .or_else(|| lock(&shared.settings_error).clone()),
                 process: machine::Process::own(),
             };
             let cameras: Vec<_> = lock(&shared.cameras)
@@ -222,9 +241,13 @@ fn commit_loop(shared: &Shared, index: &mut Index, path: &std::path::Path) {
                 }
                 *shown = Some(text);
                 drop(shown);
-                if Index::is_corrupt(&e) {
-                    renew(shared, index, path);
-                }
+                shared.report_index(&e.into());
+            }
+        }
+        if renewed.is_none_or(|t| t.elapsed() > RENEW_EVERY) && shared.index_was_damaged() {
+            renewed = Some(Instant::now());
+            if let Err(e) = renew(shared, index, path) {
+                error!("cannot rebuild the index: {e:#}");
             }
         }
         if last {
@@ -234,14 +257,42 @@ fn commit_loop(shared: &Shared, index: &mut Index, path: &std::path::Path) {
     }
 }
 
-/// Replaces a damaged index while recording goes on.
-fn renew(shared: &Shared, index: &mut Index, path: &std::path::Path) {
-    let result = disk::open_index(path).and_then(|fresh| {
-        *index = fresh;
-        disk::reconcile(shared, index, &[])
-    });
-    if let Err(e) = result {
-        error!("cannot rebuild the index: {e:#}");
+/// Replaces a damaged index while recording goes on. It fills again on a thread
+/// of its own, because what is recorded now has to be saved meanwhile.
+fn renew(shared: &Arc<Shared>, index: &mut Index, path: &Path) -> Result<()> {
+    error!("the index is damaged and will be rebuilt from the recordings");
+    disk::put_aside(path)?;
+    *index = Index::open(path)?;
+    let (shared, path): (_, PathBuf) = (shared.clone(), path.to_owned());
+    thread("repair", move || repair(&shared, &path, &[]))?;
+    Ok(())
+}
+
+/// Compares the index with the disk, again after a while if something could not
+/// be read.
+fn repair(shared: &Shared, path: &Path, suspects: &[Segment]) {
+    loop {
+        let result = Index::open(path)
+            .map_err(anyhow::Error::from)
+            .and_then(|mut index| disk::reconcile(shared, &mut index, suspects));
+        match result {
+            Ok(0) => return,
+            Ok(unread) => warn!("{unread} recordings could not be read"),
+            Err(e) => {
+                error!("cannot compare the index with the disk: {e:#}");
+                if disk::is_damage(&e) {
+                    // Whoever rebuilds it compares it again.
+                    return shared.report_index(&e);
+                }
+            }
+        }
+        let start = Instant::now();
+        while start.elapsed() < REPAIR_AGAIN {
+            if shared.stopping() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
     }
 }
 
@@ -272,6 +323,36 @@ fn sync_loop(shared: &Shared) {
 mod tests {
     use super::*;
     use tokio::sync::mpsc;
+
+    #[test]
+    fn a_damaged_index_is_replaced_while_recording() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("rec");
+        std::fs::create_dir(&root).unwrap();
+        let shared = Arc::new(Shared::plain(&root));
+        let path = dir.path().join("recorder.db");
+        let mut index = Index::open(&path).unwrap();
+        // Another process still reads the old one when it is replaced.
+        let reader = Index::open(&path).unwrap();
+        reader.total_bytes().unwrap();
+        let segment = |start_ms| Segment {
+            camera: "a".into(),
+            start_ms,
+            bytes: 5,
+            ..Segment::default()
+        };
+        index.save([&segment(1)]).unwrap();
+        renew(&shared, &mut index, &path).unwrap();
+        index.save([&segment(2)]).unwrap();
+        drop(reader);
+        index.save([&segment(3)]).unwrap();
+        let fresh = Index::open_read_only(&path).unwrap();
+        // Unfinished ones, so the comparison with the disk may remove them.
+        assert!(fresh.get("a", 1).unwrap().is_none());
+        assert!(dir.path().join("recorder.db.damaged").exists());
+        drop(index);
+        Index::open(&path).unwrap().total_bytes().unwrap();
+    }
 
     #[tokio::test]
     async fn own_thread_ends_with_its_future() {

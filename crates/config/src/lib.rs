@@ -8,6 +8,7 @@ mod detect;
 mod general;
 mod keep;
 mod notify;
+mod watch;
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -18,11 +19,12 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-pub use cameras::{Settings, View, Watch, write_private};
+pub use cameras::{Settings, View, write_private};
 pub use detect::{CameraDetect, Detect, Object, Polygon, Zone};
 pub use general::General;
 pub use keep::{Keep, KeepRules, Keeping};
 pub use notify::{Format, Mqtt, Notify};
+pub use watch::Watch;
 
 use general::{Files, laid_over};
 
@@ -70,6 +72,15 @@ pub struct Config {
     pub notify: Vec<Notify>,
     pub mqtt: Option<Mqtt>,
     pub cameras: Arc<[Camera]>,
+    pub others: Vec<Other>,
+}
+
+/// A camera that is switched off or was removed, but may still have recordings.
+#[derive(Debug, Clone)]
+pub struct Other {
+    pub name: String,
+    pub keep: KeepRules,
+    pub detects: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -412,6 +423,17 @@ struct RawConfig {
 struct RawCameras {
     #[serde(default)]
     camera: Vec<RawCamera>,
+    #[serde(default)]
+    removed: Vec<RawRemoved>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawRemoved {
+    name: String,
+    keep_days: Option<Keep>,
+    keep_motion_days: Option<Keep>,
+    keep_events_days: Option<Keep>,
 }
 
 #[derive(Deserialize)]
@@ -493,7 +515,9 @@ impl Config {
     /// because of them.
     pub fn event_days(&self) -> f64 {
         let own = self.cameras.iter().map(|c| self.storage.keeping(Some(c)));
-        own.chain([self.storage.keeping(None)])
+        let others = self.others.iter().map(|o| self.storage.keeping_by(o.keep));
+        own.chain(others)
+            .chain([self.storage.keeping(None)])
             .flat_map(|k| [k.motion, k.events])
             .flatten()
             .fold(self.detect.keep_days, f64::max)
@@ -520,8 +544,10 @@ impl Config {
         if let Some(settings) = settings {
             raw = laid_over(text, settings)?;
         }
+        let mut removed = Vec::new();
         if let Some(cameras) = cameras {
-            raw.camera = read_toml::<RawCameras>(cameras, "cameras.toml, ")?.camera;
+            let cameras: RawCameras = read_toml(cameras, "cameras.toml, ")?;
+            (raw.camera, removed) = (cameras.camera, cameras.removed);
         }
         let mut problems = Vec::new();
         check_storage(&raw.storage, &mut problems);
@@ -543,6 +569,18 @@ impl Config {
 
         let mut names = BTreeSet::new();
         let mut cameras = Vec::new();
+        let mut others: Vec<_> = removed
+            .into_iter()
+            .map(|c| Other {
+                name: c.name,
+                keep: KeepRules {
+                    all: c.keep_days,
+                    motion: c.keep_motion_days,
+                    events: c.keep_events_days,
+                },
+                detects: true,
+            })
+            .collect();
         for c in raw.camera {
             let who = format!("camera {:?}", c.name);
             if !valid_name(&c.name) {
@@ -556,9 +594,15 @@ impl Config {
                 problems.push(format!("{who}: the name is used twice"));
             }
             let enabled = c.enabled;
-            if let Some(camera) = camera(c, &raw.api, &raw.detect, &who, &env, &mut problems)
-                && enabled
-            {
+            if let Some(camera) = camera(c, &raw.api, &raw.detect, &who, &env, &mut problems) {
+                if !enabled {
+                    others.push(Other {
+                        name: camera.name,
+                        keep: camera.keep,
+                        detects: camera.detect.is_some(),
+                    });
+                    continue;
+                }
                 let keep = raw.storage.keeping(Some(&camera));
                 if camera.keep != KeepRules::default() {
                     keep.check(&who, &mut problems);
@@ -572,6 +616,18 @@ impl Config {
                 cameras.push(camera);
             }
         }
+        // Nobody looks at these any more, so mistakes there must not cost anything.
+        for other in &mut others {
+            let mut wrong = Vec::new();
+            raw.storage.keeping_by(other.keep).check("", &mut wrong);
+            if !wrong.is_empty() {
+                other.keep = KeepRules {
+                    all: Some(Keep::Auto),
+                    motion: Some(Keep::Auto),
+                    events: Some(Keep::Auto),
+                };
+            }
+        }
         if problems.is_empty() {
             Ok(Self {
                 storage: raw.storage,
@@ -583,6 +639,7 @@ impl Config {
                 notify: raw.notify,
                 mqtt: raw.mqtt.filter(|m| m.enabled),
                 cameras: cameras.into(),
+                others,
             })
         } else {
             Err(Problems(problems))

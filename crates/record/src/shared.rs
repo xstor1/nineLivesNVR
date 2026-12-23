@@ -7,7 +7,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use index::{CameraStatus, Segment, State};
 use receive::now_ms;
@@ -111,6 +111,12 @@ pub struct Shared {
     /// Problem with the disk or the index that concerns all cameras.
     pub disk_error: Mutex<Option<String>>,
     pub index_error: Mutex<Option<String>>,
+    /// Why what is recorded is not what the settings say.
+    pub settings_error: Mutex<Option<String>>,
+    /// Since when nothing at all could be written.
+    unwritten_since: Mutex<Option<Instant>>,
+    /// Somebody found damage in the index.
+    index_damaged: AtomicBool,
     /// Asks retention to look for space at once.
     pub need_space: Signal,
     stop: AtomicBool,
@@ -129,6 +135,9 @@ impl Shared {
             rules: Mutex::new(Arc::new(rules)),
             disk_error: Mutex::default(),
             index_error: Mutex::default(),
+            settings_error: Mutex::default(),
+            unwritten_since: Mutex::default(),
+            index_damaged: AtomicBool::new(false),
             need_space: Signal::default(),
             stop: AtomicBool::new(false),
             index_may_finish: AtomicBool::new(false),
@@ -151,6 +160,29 @@ impl Shared {
     }
     pub fn stopping(&self) -> bool {
         self.stop.load(Ordering::SeqCst)
+    }
+
+    /// Whether a camera could just write its video.
+    pub fn wrote(&self, worked: bool) {
+        let mut since = lock(&self.unwritten_since);
+        if worked {
+            *since = None;
+        } else {
+            since.get_or_insert_with(Instant::now);
+        }
+    }
+    /// For how long no camera could write anything although some tried.
+    pub fn unwritten(&self) -> Option<Duration> {
+        lock(&self.unwritten_since).map(|t| t.elapsed())
+    }
+
+    pub fn report_index(&self, error: &anyhow::Error) {
+        if crate::disk::is_damage(error) {
+            self.index_damaged.store(true, Ordering::SeqCst);
+        }
+    }
+    pub fn index_was_damaged(&self) -> bool {
+        self.index_damaged.swap(false, Ordering::SeqCst)
     }
 
     /// All writers are done, the index needs only one more commit.

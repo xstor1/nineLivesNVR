@@ -38,7 +38,11 @@ pub async fn storage(State(app): State<Shared>) -> Result<Json<Value>, Failure> 
         .iter()
         .map(|used| {
             let camera = present.iter().find(|c| c.name == used.camera);
-            let keep = settings.keeping(camera);
+            let other = config.others.iter().find(|o| o.name == used.camera);
+            let keep = match (camera, other) {
+                (None, Some(other)) => settings.keeping_by(other.keep),
+                _ => settings.keeping(camera),
+            };
             json!({
                 "name": used.camera,
                 "title": camera.map(|c| &c.title),
