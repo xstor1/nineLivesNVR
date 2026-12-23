@@ -39,9 +39,19 @@ const GONE_MS: i64 = 3_000;
 const GONE_STILL_MS: i64 = 60_000;
 /// Without a noticeable move for this long an object stands still.
 const STILL_MS: i64 = 10_000;
-/// An event ends when its object stands still for this long. If it moves
-/// again, that is a new event.
+/// An event ends when its object stands still for this long.
 const END_STILL_MS: i64 = 60_000;
+/// People and animals that move again this soon continue their event. A vehicle
+/// that leaves is a new one.
+const RESTED_MS: i64 = 600_000;
+/// An event this long is not continued. Otherwise an evening at a table would be
+/// one event that began hours ago.
+const LONGEST_MS: i64 = 1_800_000;
+/// Who was never seen moving has to be this much more certain than the settings
+/// say, because most of what the model finds then are things.
+const SURER: f32 = 0.15;
+/// ... but not more than this, which the model reaches for somebody well visible.
+const SUREST: f32 = 0.9;
 /// Who comes back to the same place this soon continues the event. In a door or
 /// behind a table people disappear again and again.
 const AGAIN_MS: i64 = 30_000;
@@ -93,11 +103,13 @@ pub struct Update {
     pub started: u32,
 }
 
+const VEHICLE: u8 = 1;
+
 /// Classes that are often confused for more than a moment.
 fn kind(object: Object) -> u8 {
     match object {
         Object::Person => 0,
-        Object::Car | Object::Bicycle | Object::Motorcycle => 1,
+        Object::Car | Object::Bicycle | Object::Motorcycle => VEHICLE,
         Object::Dog | Object::Cat => 2,
     }
 }
@@ -192,7 +204,7 @@ struct Open {
     sights: u32,
 }
 
-/// An event that has just ended because its object is not seen any more.
+/// An event that has just ended and may go on.
 struct Left {
     open: Open,
     votes: [f32; Object::ALL.len()],
@@ -202,6 +214,12 @@ struct Left {
     kind: u8,
     area: Area,
     last_ms: i64,
+}
+
+impl Left {
+    fn short(&self) -> bool {
+        self.open.event.last_ms - self.open.event.start_ms < LONGEST_MS
+    }
 }
 
 /// Where an event ended.
@@ -232,6 +250,8 @@ struct Track {
     zones: Vec<String>,
     history: VecDeque<Point>,
     open: Option<Open>,
+    /// Its event that ended because it stood still.
+    rested: Option<Left>,
 }
 
 impl Track {
@@ -257,6 +277,7 @@ impl Track {
             zones: Vec::new(),
             history: VecDeque::new(),
             open: None,
+            rested: None,
         }
     }
 
@@ -272,6 +293,7 @@ impl Track {
     fn continues(&self, left: &Left) -> bool {
         let first = self.history.front().map_or(self.area, |p| p.area);
         kind(self.object()) == left.kind
+            && left.short()
             && (1..=AGAIN_MS).contains(&(self.first.mono_ms - left.last_ms))
             && overlap(&first, &left.area) >= SAME_AGAIN
     }
@@ -329,16 +351,16 @@ impl Track {
     /// Whether an event should begin now.
     fn notable(&self, settings: &CameraDetect) -> bool {
         let object = self.object();
-        let certain = settings
-            .objects
-            .get(&object)
-            .is_some_and(|score| self.best.score >= *score);
+        let certain = settings.objects.get(&object).is_some_and(|score| {
+            let still = (score + SURER).min(SUREST).max(*score);
+            self.best.score >= if self.has_moved { *score } else { still }
+        });
         let all: f32 = self.votes.iter().sum();
         let votes = Object::ALL.into_iter().zip(self.votes);
         let agreed = votes
             .filter(|(o, _)| *o == object)
             .any(|(_, v)| v >= AGREED * all);
-        let stayed = kind(object) != 1
+        let stayed = kind(object) != VEHICLE
             && !self.had_event
             && self.last.mono_ms - self.first.mono_ms >= NOTICED_MS;
         certain
@@ -501,6 +523,15 @@ impl Tracker {
             if doubled {
                 continue;
             }
+            let rested = self.tracks[i]
+                .rested
+                .take()
+                .filter(|r| r.kind != VEHICLE && r.short() && at.mono_ms - r.last_ms <= RESTED_MS);
+            if let Some(rested) = rested {
+                resume(&mut self.tracks[i], rested, at, result);
+                continue;
+            }
+            let track = &self.tracks[i];
             if let Some(l) = self.left.iter().position(|l| track.continues(l)) {
                 let left = self.left.swap_remove(l);
                 resume(&mut self.tracks[i], left, at, result);
@@ -575,17 +606,22 @@ impl Tracker {
             if gone || at.mono_ms - track.moved_ms > END_STILL_MS {
                 if let Some(open) = end(track, result) {
                     remember(places, track, at);
+                    let mut ended = Left {
+                        open,
+                        votes: track.votes,
+                        best: track.best,
+                        thumbnail_quality: track.thumbnail_quality,
+                        zones: std::mem::take(&mut track.zones),
+                        kind: kind(track.object()),
+                        area: track.area,
+                        last_ms: track.last.mono_ms,
+                    };
                     if gone {
-                        left.push(Left {
-                            open,
-                            votes: track.votes,
-                            best: track.best,
-                            thumbnail_quality: track.thumbnail_quality,
-                            zones: std::mem::take(&mut track.zones),
-                            kind: kind(track.object()),
-                            area: track.area,
-                            last_ms: track.last.mono_ms,
-                        });
+                        left.push(ended);
+                    } else {
+                        // The track itself goes on and keeps its votes.
+                        ended.votes = Default::default();
+                        track.rested = Some(ended);
                     }
                 }
                 track.rest();
@@ -958,10 +994,55 @@ mod tests {
     fn a_standing_person_is_noticed_once() {
         let mut b = Bench::new(settings());
         for _ in 0..500 {
-            b.step(&[see(Object::Person, 0.7, 0.4, 0.4)]);
+            b.step(&[see(Object::Person, 0.8, 0.4, 0.4)]);
         }
         assert_eq!(b.events.len(), 1);
         assert!(b.events[&1].end_ms.is_some());
+    }
+
+    #[test]
+    fn what_was_never_seen_moving_has_to_be_surer() {
+        let mut b = Bench::new(settings());
+        let score = 0.7; // enough for somebody who moves
+        for _ in 0..100 {
+            b.step(&[see(Object::Person, score, 0.4, 0.4)]);
+        }
+        assert!(b.events.is_empty());
+        for i in 0..5 {
+            b.step(&[see(Object::Person, score, 0.4 + i as f32 * 0.02, 0.4)]);
+        }
+        assert_eq!(b.events.len(), 1);
+    }
+
+    #[test]
+    fn who_moves_after_a_rest_continues_the_event_but_a_parked_car_does_not() {
+        for (object, events) in [(Object::Person, 1), (Object::Car, 2)] {
+            let mut b = Bench::new(settings());
+            let mut x = 0.1;
+            for _ in 0..2 {
+                for _ in 0..10 {
+                    x += 0.02;
+                    b.step(&[see(object, 0.8, x, 0.4)]);
+                }
+                for _ in 0..90 * 5 {
+                    b.step(&[see(object, 0.8, x, 0.4)]);
+                }
+                assert!(b.events.values().all(|e| e.end_ms.is_some()));
+            }
+            assert_eq!(b.events.len(), events, "{object:?}");
+        }
+    }
+
+    #[test]
+    fn a_long_evening_is_not_one_event() {
+        let mut b = Bench::new(settings());
+        for part in 0..40 {
+            let x = 0.4 + (part % 2) as f32 * 0.05;
+            for _ in 0..90 * 5 {
+                b.step(&[see(Object::Person, 0.8, x, 0.4)]);
+            }
+        }
+        assert_eq!(b.events.len(), 2);
     }
 
     #[test]
@@ -1125,7 +1206,7 @@ mod tests {
     #[test]
     fn a_coat_is_taken_for_a_person_only_once() {
         let mut b = Bench::new(settings());
-        let coat = see(Object::Person, 0.7, 0.4, 0.4);
+        let coat = see(Object::Person, 0.8, 0.4, 0.4);
         for _ in 0..12 {
             for _ in 0..30 {
                 b.step(std::slice::from_ref(&coat));
