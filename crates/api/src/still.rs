@@ -15,7 +15,7 @@ fn number(bytes: &[u8], place: usize) -> Option<u32> {
 }
 
 /// Boxes of MP4 one after another: name and content.
-fn boxes(mut rest: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
+pub fn boxes(mut rest: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
     std::iter::from_fn(move || {
         let size = usize::try_from(number(rest, 0)?).ok()?;
         let (one, more) = rest.split_at_checked(size)?;
@@ -45,7 +45,7 @@ fn flags(traf: &[u8]) -> Option<u32> {
 
 /// Whether decoding can begin with this piece. go2rtc sends one picture in each.
 /// Unknown pieces count as if it could, then nothing is left out.
-fn is_key(piece: &[u8]) -> bool {
+pub fn is_key(piece: &[u8]) -> bool {
     let moof = boxes(piece).find(|(name, _)| name == b"moof");
     let traf = moof.and_then(|(_, moof)| boxes(moof).find(|(name, _)| name == b"traf"));
     let flags = traf.and_then(|(_, traf)| flags(traf));

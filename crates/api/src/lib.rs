@@ -10,6 +10,7 @@ mod found;
 mod live;
 mod login;
 mod metrics;
+mod order;
 mod playlist;
 mod question;
 mod still;

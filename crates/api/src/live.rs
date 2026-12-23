@@ -14,6 +14,7 @@ use tokio::time::timeout;
 use tokio_tungstenite::tungstenite;
 use url::Url;
 
+use crate::order::Order;
 use crate::still::Still;
 
 const PATIENCE: Duration = Duration::from_secs(15);
@@ -112,6 +113,7 @@ async fn stream(browser: &mut WebSocket, go2rtc: &Url, source: &str) -> Result<(
     };
     let request = request(&text).ok_or(())?;
     let mut still = Still::new(stillness(&text) == Some(true));
+    let mut order = Order::default();
     let connecting = tokio_tungstenite::connect_async(address(go2rtc, source));
     let (mut server, _) = timeout(PATIENCE, connecting)
         .await
@@ -127,7 +129,7 @@ async fn stream(browser: &mut WebSocket, go2rtc: &Url, source: &str) -> Result<(
                 let message = match message.map_err(drop)?.ok_or(())?.map_err(drop)? {
                     tungstenite::Message::Binary(data) => {
                         let before = still.is_rare();
-                        let pieces = still.next(data);
+                        let pieces = still.next(order.pass(data));
                         if still.is_rare() && !before {
                             let text = json!({ "type": "moving" }).to_string();
                             if !sent(browser, Message::Text(text.into())).await {
