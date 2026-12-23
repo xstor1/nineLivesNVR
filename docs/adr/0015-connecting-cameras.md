@@ -11,7 +11,7 @@ read with roxmltree, which refuses the tricks known from XML.
 - *Find streams* asks the usual ports, fills in the largest stream for recording and the one closest to 640 pixels for
   detection. Nobody has to look for addresses in manuals.
 - A camera answers with addresses of its services. Only their paths are used, with the host that the person entered. The
-  password never travels as plain text.
+  password never travels as plain text: a camera that wants it so is refused.
 - **A camera that turns has to be told again every second.** ONVIF knows a time limit, but not every camera keeps to it, so
   the server stops a camera two seconds after the last order, too. A closed page or a broken Wi-Fi cannot leave it turning.
 - Following people automatically, as Frigate can, is left out: it needs calibration for each camera, and while the camera
@@ -23,6 +23,10 @@ that run programs stay off, and addresses are accepted only with these protocols
 
 RTSP cameras are still recorded directly. For the others, recording depends on go2rtc: it restarts when cameras are changed
 on the web, which costs them some seconds. MJPEG cannot be recorded, because that would need encoding.
+
+**HLS is for recording, not for detection.** It sends a second or more of video at once. The model takes the newest picture of
+each camera, so in a trial two thirds of the chosen pictures were replaced before their turn. RTMP and FLV do not have this
+problem.
 
 ## Tested
 

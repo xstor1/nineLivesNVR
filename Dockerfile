@@ -1,4 +1,4 @@
-# Which language model describes events, see README.md.
+# Which language model describes events, see docs/guide.md.
 ARG DESCRIBER=small
 
 FROM node:22-trixie-slim AS web

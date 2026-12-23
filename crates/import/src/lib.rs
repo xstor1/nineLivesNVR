@@ -505,7 +505,7 @@ cameras:
             .iter()
             .map(|c| c.settings.as_ref().unwrap()["title"].as_str().unwrap())
             .collect();
-        assert_eq!(titles, ["Obyvak od kuchyne", "Front door", "Cam2", "TV"]);
+        assert_eq!(titles, ["Yard by kitchen", "Front door", "Cam2", "TV"]);
     }
 
     #[test]

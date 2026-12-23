@@ -3,7 +3,7 @@
 **Milestones:** M0 is approved. M1, recording, M2, detection, M3, searching, and M4, descriptions, are developed and
 tested in runs of minutes; all wait for the owner's approval. The tests over 24 and 72 hours have been postponed by the
 owner, so **neither M1 nor M2 is finished by its own definition**. M5, the same person or car on several cameras, has
-not been started: it has to be preceded by an assessment of the GDPR.
+not been started.
 
 Beyond the assignment, on the owner's wish: settings on the web ([0013](adr/0013-settings.md)), notifications
 ([0014](adr/0014-notifications.md)), cameras that turn and cameras without RTSP ([0015](adr/0015-connecting-cameras.md)),
@@ -142,9 +142,8 @@ other recorders can do and this one cannot. These were language models, not peop
 - 32 live cameras in one tab need 14 % of a processor core instead of 67 % while nothing happens:
   [report](reports/2026-12-23-browser.md).
 
-Considered and left for the owner to decide: messages to a phone, MQTT or Home Assistant, protecting events from being
-deleted, marking events as right or wrong, playing several cameras at the same moment, a record of past outages. Left
-for later: a line between seen and new events.
+Considered and left for the owner to decide: protecting events from being deleted, marking events as right or wrong,
+playing several cameras at the same moment, a record of past outages.
 
 An independent look at the code, by a language model, found ten mistakes in the new parts, all corrected. The ones that
 mattered: all downloads together now read at most 40 MB/s, because the recorder writes to the same disk (two clips of
@@ -155,6 +154,20 @@ was no event at all.
 A second look at these corrections found six more, also corrected. The worst: the page about storage would have stopped
 working after hours or days, because SQLite sorts larger results in a temporary file and the container is read-only.
 With an index of four million recordings the old image failed and the new one answers in 0.75 s.
+
+### A review of everything
+
+Three language models read the code for recording, detection and the web on 23 December 2026, each looking for what could
+go wrong in a home. What they found was corrected, each with a test where one was possible. What mattered most:
+
+- **Recording:** a damaged index, a disk that is not mounted, a file that cannot be deleted, a clock that jumps, and a
+  mistake in the settings no longer stop it. A damaged index was tried live: rebuilt in 2.4 s with all 2,666 entries.
+  The others were tried in tests of the program only.
+- **Names:** a face or a plate of somebody else in the same picture could give an event a wrong name.
+- **Installing again** after a failure used a new directory each time, and could overwrite settings written by hand.
+- **Passwords:** a hidden password could be sent to another device by whoever may change cameras, and a camera could ask
+  for the ONVIF password in plain text. Neither works any more.
+- **The page** lost what had been typed when somebody left it, and a picture of the open camera stayed grey.
 
 ## Results of M2
 

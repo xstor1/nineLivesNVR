@@ -1,150 +1,104 @@
-# nvr
+# Ninelives
 
-A local-first network video recorder with on-device object detection, written in Rust.
-`nvr` is a working title.
+A video recorder for security cameras that runs on your own computer: it records without interruption, finds people,
+vehicles, cats and dogs on a graphics card, and lets you search what happened. Written in Rust, licensed under Apache-2.0.
 
-Status: in development. It records, plays back, shows live video, finds people, vehicles, dogs and cats, and
-searches and describes what it has found.
-It has seen a real camera only for minutes, and tests longer than minutes are still to be done. See [docs/STATUS.md](docs/STATUS.md).
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/home-dark.jpg">
+  <img alt="Live view of the cameras" src="docs/images/home.jpg">
+</picture>
 
-- **Recording comes first.** `nvr record` is a process of its own. Nothing the web or the detection
-  does can interrupt it. Video is stored as the camera sends it, H.264 or H.265, with sound if you want it.
-- **Power cuts cost seconds.** Files are written in one-second fragments that stay playable. The index is
-  rebuilt from the files if it is lost.
-- **Detection stays on the graphics card.** Pictures are decoded, scaled and analysed there, in batches over all
-  cameras. Sixteen cameras need about 0.7 GB of its memory and less than half of one CPU thread.
-- **Everything is local.** No cloud, no account, no external scripts or fonts.
+> **Early software.** It has recorded 16 real cameras in one home since 23 December 2026, and tests over several days are
+> still to be done. Do not make it your only recorder yet. What was tested, and what was not, is in
+> [docs/STATUS.md](docs/STATUS.md). The program itself is still called `nvr`.
 
-## The web
+## Install
 
-- Live view of many cameras. Pictures move where something happens, so 32 of them do not wear out the computer.
-- A time bar over the recordings with marks for events, playback from a quarter of the speed to eight times, and steps
-  from event to event.
-- Saving a part of a recording as an MP4 file or one picture.
-- Events filtered by kind, camera, zone, days, hours and length, and an overview of which hour was busy.
-- What the recordings take and for how many days the disk is enough.
-- Adding, changing, trying and removing cameras. Each has its own detection, objects, days to keep and order. The other
-  cameras are recorded without a gap meanwhile.
-- Import of cameras from the configuration of Frigate, with groups, zones, masks and objects.
-- Zones and ignored areas drawn on the live picture.
-- Groups such as Inside and Outside, to look at some of the cameras only.
-
-## Try it
-
-You need Linux with Docker Compose and cameras with RTSP.
+You need a Linux computer and cameras with RTSP, ONVIF, RTMP or HTTP. One command does the rest:
 
 ```bash
-mkdir -p data exports && cp nvr.example.toml nvr.toml && chmod 600 nvr.toml   # cameras can be added later on the web
-export NVR_RECORDINGS=/path/to/a/big/disk
-docker compose build
-docker compose run --rm record check                   # explains mistakes in the file
-docker compose up -d
+curl -fsSL https://raw.githubusercontent.com/xstor1/nvr/main/install.sh | bash
 ```
 
-The web is at <http://localhost:8080>. It listens on this computer only. To open it to others, add a user:
-[nvr.example.toml](nvr.example.toml) shows how.
+It looks for a graphics card and the largest disk, asks where recordings should go and for a login, builds everything
+and prints the address of the web page. If Docker or the NVIDIA Container Toolkit is missing, it asks before it installs
+them. Cameras are added on the page: enter the address and the login, and *Find streams* asks the camera for the rest.
+**Coming from Frigate?** Give the page your `config.yml`.
 
-### Detection
+- **To update**, run the same command again. Settings and recordings stay.
+- **Without questions:** `./install.sh --yes --user me --recordings /mnt/disk`, `./install.sh --help` lists the rest.
+- **By hand**, with Docker Compose only: [docs/by-hand.md](docs/by-hand.md).
 
-You need an NVIDIA card, driver 550 or newer and the
-[NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html).
-So far it has been run on an RTX 2060 Super only.
+| | needed | |
+|---|---|---|
+| Recording, live view, playback | Linux with Docker 24 or newer | 16 cameras took a quarter of one processor thread; ARM has not been tried |
+| Detection | an NVIDIA card with driver 550 or newer, x86-64 | 0.7 GB of its memory; tried on an RTX 2060 Super only |
+| Descriptions in sentences | 4 GB of memory on that card, better 8 GB | optional |
 
-```bash
-echo COMPOSE_PROFILES=analyze >> .env
-docker compose build                                   # downloads about 4 GB
-docker compose up -d
-```
+## What it does
 
-The models can be [chosen for your card](#models-for-your-card).
+![Events with descriptions](docs/images/events.jpg)
 
-Cameras with a second stream (`sub`) are analysed. Objects, scores, zones and masks are set in `nvr.toml`,
-[nvr.example.toml](nvr.example.toml) shows them all. Events are at <http://localhost:8080/#events>.
+- **Records what the camera sends**, unchanged, H.264 or H.265, with sound if you want it. Recordings stay as long as
+  there is space, and those with events can stay longer.
+- **Finds people, cars, bicycles, motorcycles, dogs and cats**, in zones and with ignored areas you draw on the picture.
+- **Searches by a description**, such as "person with a red backpack", in English.
+- **Describes events in a sentence** with a language model that runs on your card, and has it doubt wrong detections.
+- **Reads number plates and recognises people** you have added. Both are off until you switch them on.
+- **Tells you** on your phone through [ntfy](https://ntfy.sh), by a webhook, or through MQTT, where Home Assistant finds the
+  cameras by itself. It also tells you when a camera has stopped working.
+- **Plays back with a time bar** that shows pictures while you move over it, up to eight times faster, and shows what the
+  other cameras saw at that moment. Any part can be saved as MP4, faster as well.
+- **Shows many cameras at once** without wearing out the browser: a picture moves where something happens.
+- **Is set up in the browser**: cameras, groups, detection, storage, messages and people who may only watch.
+- **Turns cameras** that can turn, over ONVIF, with their saved positions.
 
-### Searching
+![Playback with the time bar](docs/images/playback.jpg)
 
-The page of events finds pictures by a description in English, such as "man with a red backpack". It is a part of
-the detection image, needs no settings, runs on the processor and can be switched off in `[search]`. New events can
-be searched after a few seconds. The best matches come first; there are always some, even if nothing really fits.
+How to use and set all of it: [docs/guide.md](docs/guide.md).
 
-### Descriptions
+## Why another one
 
-A small language model can describe every event in a sentence or two and give a second opinion on what the detector
-reported. It is off by default and needs about 2.3 GB of memory on the card:
+It began with a home of 16 cameras in 4K, recorded by [Frigate](https://frigate.video) on a computer that also had other
+work to do. Frigate is a good program, and this one would not exist without its ideas. Two things were wanted differently:
 
-```bash
-echo COMPOSE_PROFILES=analyze,describe >> .env         # instead of the line above
-docker compose build                                   # downloads about 2.5 GB more
-docker compose up -d
-```
+**Nothing may stop the recording.** Recording is a process of its own that needs neither the web, nor the detection, nor
+the graphics card. In a test with 16 simulated cameras the recorder and the detection were killed twice each, and thirteen
+other things went wrong, from cameras that vanished to a clock that jumped. Each time the recorder was killed, one second
+of video was lost. When the detection was killed, nothing was. ([Report](docs/reports/2026-12-23-nvr-detect-final.md))
 
-and in `nvr.toml`
+**A small computer should be enough.** Pictures are decoded, scaled, compared and analysed on the card without a detour
+through main memory. The same 16 simulated cameras on the same computer needed:
 
-```toml
-[describe]
-server = "http://127.0.0.1:8081"
-```
-
-Everything runs on your computer. Any other server that speaks the protocol of OpenAI and understands pictures should
-work as well. The model gets pictures cut out of the recording, so it sees more than the detector. Events where it does
-not see the object are marked with a question mark, never deleted.
-
-### Models for your card
-
-A stronger card can use better models. Two lines in `.env` choose them before `docker compose build`:
-
-| Memory of the card | `DETECTOR=` | `DESCRIBER=` | Together they take |
+| | Frigate 0.16.3 | Ninelives | with searching on |
 |---|---|---|---|
-| 4 GB | `dfine-s` (default) | `small` (default) | 3.0 GB |
-| 6 GB | `rfdetr-m` | `small` | 3.2 GB |
-| 8 GB and more | `rfdetr-m` | `medium` | 5.3 GB |
+| graphics memory | 1.95 GB | **0.68 GB** | 0.68 GB |
+| memory | 4.5 GB | **1.1 GB** | 1.8 GB |
+| processor, in threads | 2.2 | **0.53** | 0.98 |
 
-To save more, leave `describe` out of `COMPOSE_PROFILES`: detection alone takes 0.7 to 1 GB. The memory was measured on
-an RTX 2060 Super with 8 GB, the only card tried so far.
-There is no larger choice for descriptions on purpose: models of twice the size were slower and made more mistakes.
-`DETECTOR` can also be `dfine-n`, `dfine-m`, `dfine-l` or `rfdetr-s`. Each model knows how sure it has to be, so
-`min_score` need not be changed. RF-DETR is more precise, but read [why it is not the default](docs/adr/0003-detection-model.md)
-first. What was measured: [detection](docs/reports/2026-12-23-models.md),
-[descriptions](docs/reports/2026-12-23-second-opinion.md).
+The two did not do exactly the same: they used different models and choose for themselves which pictures to look at.
+Searching was off in Frigate, and 0.16.3 is no longer its newest version.
+([Frigate](docs/reports/2026-12-22-frigate-0.16.3.md), [Ninelives](docs/reports/2026-12-22-nvr-detect.md),
+[with searching](docs/reports/2026-12-23-nvr-detect-final.md))
 
-### Metrics
+**Frigate can do things this program cannot.** It runs on far more kinds of hardware, has years of use behind it, hears
+sounds and talks through cameras. [An honest comparison](docs/comparison.md) tells when it is the better choice.
 
-`http://localhost:8080/metrics` has measurements for Prometheus. If a user is set, it asks for the name and
-password (`basic_auth` in the configuration of Prometheus).
+## Privacy
 
-### Cameras
+Nothing leaves your computer unless you ask for it. There is no account, no cloud and no statistics, and the page loads
+nothing from elsewhere. The page opens on the same computer only until you set a login. Passwords of cameras are never
+shown again, neither on the page nor in logs. Messages go only where you send them.
 
-Add them on the page Camera setup or write them into `nvr.toml`. The first change on the web copies all cameras into
-`cameras.toml` in the data directory, and from then on that file counts instead of the `[[camera]]` sections. Deleting
-it returns to `nvr.toml`. It contains passwords and only its owner may read it; the web never shows them.
-Every user who can log in can change cameras.
+Whether and what you may record, and how you have to tell people, depends on where you live.
 
-To come from Frigate, open Import from Frigate and choose its `config.yml`. You see what was found, and what works
-differently here, before anything is saved. Recordings and events of Frigate are not taken over.
+## Help and development
 
-TCP is the default and the recommended way to receive cameras. With UDP a busy network or computer can lose
-single frames; `nvr` then marks the segment and continues.
+- Questions and mistakes: [issues](https://github.com/xstor1/nvr/issues). Weak spots in security:
+  [SECURITY.md](SECURITY.md).
+- How it is built and how to change it: [CONTRIBUTING.md](CONTRIBUTING.md). Why it is built like this:
+  [decisions](docs/adr). What was measured: [reports](docs/reports).
 
-## Development
-
-| Path | |
-|---|---|
-| `crates/import` | cameras from the configuration of Frigate |
-| `crates/config`, `crates/index` | configuration, database of segments |
-| `crates/media` | video files: writing, checking, cutting clips |
-| `crates/receive`, `crates/record` | receiving; writing, retention, recovery |
-| `crates/gpu` | decoding, scaling and the model on the graphics card; the only place with `unsafe` |
-| `crates/analyze`, `crates/events` | motion, detection, following objects; database of events |
-| `crates/search` | pictures and questions as vectors that can be compared |
-| `crates/machine` | how busy the computer and its processes are |
-| `crates/api`, `web` | HTTP interface, pages |
-| `crates/testkit`, `testbed` | [simulated cameras, faults and measurements](testbed/README.md) |
-| `models` | export of the models and measuring of their accuracy |
-| `docs/adr` | decisions and their reasons |
-
-```bash
-cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
-cd web && npm ci && npm run build && npm test
-```
-
-Licensed under [Apache-2.0](LICENSE). Third-party components: [THIRD_PARTY.md](THIRD_PARTY.md).
+[Apache-2.0](LICENSE). Components of others: [THIRD_PARTY.md](THIRD_PARTY.md). The pictures on this page show simulated
+cameras that play clips of the [MEVA dataset](https://mevadata.org) by Kitware Inc. and IARPA,
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), scaled and overlaid with the interface.

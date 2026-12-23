@@ -16,9 +16,14 @@ and again after its end. The price is that a name comes some seconds late.
 the detection, and graphics cards with little memory are no obstacle.
 
 - A plate counts when two pictures give the same text or one is very sure. Plates are compared without the difference
-  between O and 0, or I and 1, and a known plate is also recognised with one wrong letter if it has at least six.
+  between O and 0, or I and 1, and a known plate is also recognised with one wrong letter if it has at least six
+  and no other known plate fits as well.
 - A face belongs to the most similar person, if it is similar enough and clearly more so than to anybody else. Otherwise
   it has no name. A stranger who is called Anna is worse than Anna without a name.
+- **The name belongs to the one in the event.** A picture often shows two people. Only a face at the place of a head
+  within the object counts, others who were seen at that moment are left out, and two similar faces give no name. The same
+  holds for plates of cars that stand behind.
+- An event that goes on is looked at again, but only at moments not seen yet.
 - **Names are kept apart from events**, in `known.db`, which only the web server writes. It holds pictures, not numbers,
   so another model needs no new ones. When a name is given or taken away, all faces of the past are compared again.
 

@@ -11,6 +11,7 @@
 
 MEVA attribution: "Multiview Extended Video with Activities" (MEVA) dataset by Kitware Inc. and the
 Intelligence Advanced Research Projects Activity (IARPA), CC BY 4.0. Clips are cut, rescaled and re-encoded.
+The pictures in `docs/images` show them, too.
 
 ## Shipped programs
 

@@ -1,4 +1,4 @@
-# Recording, web interface, live view and detection. See README.md.
+# Recording, web interface, live view and detection. See docs/by-hand.md.
 #
 # Each process is a container of its own: whatever happens to the web, to the
 # live view or to the graphics card, recording goes on.
@@ -75,7 +75,7 @@ services:
     build:
       context: .
       target: describe
-      # small or medium, see README.md.
+      # small or medium, see docs/guide.md.
       args: { DESCRIBER: "${DESCRIBER:-small}" }
     profiles: [describe]
     restart: unless-stopped

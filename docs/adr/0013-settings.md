@@ -42,8 +42,12 @@ empty helps nobody, and how many days fit is on the page Storage.
 | a mark in the index for each file | it would have to be right at the time of writing, and events are known only later |
 | copying events elsewhere | writes twice, and the time bar would have two sources |
 
+**A missing disk is noticed.** If recordings have a disk of their own, it gets a mark (`.recordings-disk`), and the data
+directory remembers it. When the directory is there but the mark is not, the disk is not mounted, and nothing is recorded
+into the system disk.
+
 ## Consequences
 
 - With `auto` the disk is always nearly full. That is the point, but another program on the same disk needs `max_gb`
   or enough `min_free_gb`.
-- Every person who can log in can change everything. There are no roles.
+- A person is an *admin*, or a *viewer* who can watch everything and change nothing.

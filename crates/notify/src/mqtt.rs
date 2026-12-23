@@ -3,7 +3,7 @@
 //! | topic below `[mqtt] topic` | |
 //! |---|---|
 //! | `status` | `online` or `offline`, also after a crash |
-//! | `events` | JSON for each event that began, ended or was described |
+//! | `events` | JSON for each event that began, ended, goes on, was described or recognised |
 //! | `CAMERA/recording` | `ON` or `OFF` |
 //! | `CAMERA/OBJECT` | how many are there now |
 //! | `CAMERA/picture` | JPEG of the last event |

@@ -37,6 +37,9 @@ each object. Home Assistant finds the cameras by itself. Switching detection ove
 until somebody needs it: it would be a way around the login. The connection is not encrypted, so the broker belongs into
 the local network.
 
+**An event can go on.** Somebody who comes back within ten minutes continues the event. Over MQTT that is `resumed`, and
+rules count it as the same event, so nobody is told twice.
+
 ## Consequences
 
 - New libraries: rumqttc (Apache-2.0), rustls with aws-lc-rs for HTTPS, and Mozilla's list of certificates

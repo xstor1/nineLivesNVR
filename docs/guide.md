@@ -1,0 +1,141 @@
+# Guide
+
+Everything here can be set on the page, unless it says otherwise. [nvr.example.toml](../nvr.example.toml) has the same
+settings for those who prefer a file. What the page saves replaces the same part of `nvr.toml`; see
+[what is where](by-hand.md#what-is-where).
+
+[Cameras](#cameras) · [Recordings](#recordings) · [Detection](#detection) · [Searching](#searching) ·
+[Descriptions](#descriptions) · [Models for your card](#models-for-your-card) · [Number plates and faces](#number-plates-and-faces) ·
+[Messages](#messages-to-your-phone) · [Home Assistant and MQTT](#home-assistant-and-mqtt) · [Measurements](#measurements) ·
+[When something does not work](#when-something-does-not-work)
+
+## Cameras
+
+**Camera setup → Add camera.** Enter its address and login and press *Find streams*: the camera is asked over ONVIF. The
+largest stream is recorded, a small one is used for the live view and detection. *Try it* shows a picture before anything
+is saved. Other cameras are recorded without a gap meanwhile.
+
+- A small stream of about 640 × 480 or 704 × 576 with 5 to 15 pictures per second is right. **Without it there is no
+  detection** on that camera.
+- One key frame every one to four seconds makes playback jump faster. Many cameras call it the I-frame interval.
+- RTSP over TCP is the best choice. With UDP a busy network can lose single pictures; the recording is then marked.
+- RTSPS, RTMP, HTTP (FLV, MPEG-TS, HLS), DVRIP and Bubble work through go2rtc. HLS sends video in portions of a second or
+  more, and of each portion only the last picture gets to the model, so do not use it for the small stream. MJPEG cannot
+  be recorded.
+- **Sound** is switched on for each camera. The camera has to send AAC to have it recorded.
+- **Cameras that turn** show arrows and their saved positions over the live picture if ONVIF was found.
+- **Zones and ignored areas** are drawn on the live picture. A zone can ask that somebody stays there for some seconds.
+
+**From Frigate:** Camera setup → Import from Frigate reads its `config.yml` and shows what it found, and what works differently
+here, before it saves anything. Recordings and events are not taken over.
+
+## Recordings
+
+Recordings stay as long as there is space, then the oldest are overwritten. *Settings → Recordings* can limit days, for
+all cameras or one, and keep recordings with events or motion longer than the rest. The page *Storage* tells for how
+many days the disk is enough. A 4K camera needs about 80 GB a day.
+
+A part of a recording can be downloaded, or kept under *Exports*, where nothing deletes it. Both also work as a
+time-lapse.
+
+If recordings have a disk of their own and it is missing, recording stops with a message instead of filling the system
+disk.
+
+## Detection
+
+People, cars, bicycles, motorcycles, dogs and cats are found on all cameras with a small stream. The model looks only at
+pictures with motion, and while it follows something. For all cameras or one you can choose what to look for, how sure the
+model has to be, and the smallest size.
+
+If something is reported by mistake again and again, ignore the area, or raise the certainty for that object. Descriptions
+also catch many mistakes.
+
+## Searching
+
+The page of events finds pictures by a description in English, such as "man with a red backpack". It runs on the
+processor, and new events can be searched after some seconds. The best matches come first; the page says when nothing
+seems to fit.
+
+## Descriptions
+
+A small language model describes every event in a sentence or two and gives a second opinion on what was detected. Events
+where it does not see the object get a question mark and are never deleted. With descriptions on, messages to your phone
+wait up to a minute for that opinion.
+
+`install.sh` offers it on cards with 4 GB or more. Any other server that speaks the protocol of OpenAI and understands
+pictures should work as well. Pictures of events are sent there without encryption, so use one of your own.
+
+## Models for your card
+
+Two lines in `.env` choose the models. `./install.sh --detector rfdetr-m --describer medium` writes them and builds anew.
+
+| Memory of the card | `DETECTOR=` | `DESCRIBER=` | Together they take |
+|---|---|---|---|
+| 4 GB | `dfine-s` (default) | `small` (default) | 3.0 GB |
+| 6 GB | `rfdetr-m` | `small` | 3.2 GB |
+| 8 GB and more | `rfdetr-m` | `medium` | 5.3 GB |
+
+Detection alone takes 0.7 to 1 GB. The memory was measured on an RTX 2060 Super with 8 GB, the only card tried so far.
+There is no larger choice for descriptions on purpose: models of twice the size were slower and made more mistakes.
+`DETECTOR` can also be `dfine-n`, `dfine-m`, `dfine-l` or `rfdetr-s`. RF-DETR is more precise, but read
+[why it is not the default](adr/0003-detection-model.md) first. What was measured:
+[detection](reports/2026-12-23-models.md), [descriptions](reports/2026-12-23-second-opinion.md).
+
+## Number plates and faces
+
+Both are off until you switch them on in *Settings → Detection*, and each camera can be left out. Everything runs on this
+computer, and only people you add on the page *People* get a name.
+
+- The recording in full size is looked at, soon after an event begins and again after it ended. The name comes some
+  seconds late.
+- A plate needs to be readable for you, too, when you stop the recording. A face should be 30 pixels high or more, mostly
+  from the front. A camera under the roof sees the top of a head.
+- If somebody is not recognised, open an event with their face and give it the name. Several pictures help.
+- [What was measured](reports/2026-12-23-plates-and-faces.md): photographs only, no pictures of security cameras.
+
+## Messages to your phone
+
+*Settings → Notifications* sends a message with a picture through [ntfy](https://ntfy.sh). Install its app, press *Add*,
+and the page makes up a topic to subscribe to. Whoever knows the topic can read the messages, so keep it to yourself; ntfy
+can also run on a server of your own.
+
+Each rule has its own objects, cameras, zones and hours, and can tell you when a camera or the recording has not worked for
+two minutes. A rule can also send JSON to any address instead:
+
+```json
+{ "title": "…", "text": "…", "link": "…", "picture": "JPEG in Base64 or null", "event": { }, "trouble": null }
+```
+
+## Home Assistant and MQTT
+
+Enter your broker in *Settings → Notifications → MQTT*. Home Assistant with the MQTT integration then finds every camera:
+whether it records, whether somebody is there, and the picture of the last event. For other programs, below the topic you
+have chosen:
+
+| topic | |
+|---|---|
+| `status` | `online` or `offline`, also after a crash |
+| `events` | JSON, see below |
+| `CAMERA/recording` | `ON` or `OFF` |
+| `CAMERA/person`, `CAMERA/car`, … | how many are there now |
+| `CAMERA/picture` | JPEG of the last event |
+
+An event is `{ "type": "…", "camera_title": "…", "event": { "id": 7, "camera": "gate", "object": "person", … } }`. The types
+are `new`, `end`, `resumed` (somebody came back within ten minutes and the same event goes on), `described` and
+`recognised`. Nothing can be switched over MQTT, and the connection is not encrypted. It has been tried with a broker, not
+yet with a running Home Assistant.
+
+## Measurements
+
+The page *System* shows processor, memory, disks, graphics card and every camera over the last day.
+`http://localhost:8080/metrics` has the same for Prometheus; if there is a login, use it as `basic_auth`.
+
+## When something does not work
+
+| | |
+|---|---|
+| The page says a camera is not recorded | *Camera setup*, the camera, *Try*. The message says whether the address, the login or the video is wrong |
+| Recordings have gaps | *System* counts lost packets for each camera. If there are many, the network is at fault, or the camera sends more than it can |
+| Nothing is detected | Does the camera have a small stream? Is detection on? *System* tells whether the analysis runs |
+| No picture in the live view | Some browsers cannot show H.265. Let the small stream be H.264 |
+| Anything else | `docker compose logs --tail 50 record` (or `api`, `analyze`). Passwords do not appear there |

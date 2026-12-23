@@ -23,7 +23,7 @@ Installs Ninelives, or brings an installation up to date.
   --port N           port of the web, 8080 unless it is taken
   --no-detection     only record, also with an NVIDIA card
   --no-descriptions  no language model
-  --detector NAME    another model, see "Models for your card" in README.md
+  --detector NAME    another model, see "Models for your card" in docs/guide.md
   --describer NAME   small or medium
   --prepare          write the settings, but do not build or start anything
   --yes              ask nothing

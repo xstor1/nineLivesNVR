@@ -1,6 +1,6 @@
 # ADR 0012: Cameras that are changed on the web
 
-Status: built, waits for the owner's consent
+Status: proposed, 2026-12-23
 
 The owner wants to add and change cameras on the web, switch detection off for one of them, sort them into groups and take
 them over from Frigate. So far everything was in `nvr.toml`, written by hand and mounted read-only.
@@ -27,7 +27,8 @@ not pass the same checks as `nvr.toml` is not saved.
 - `api` uses the new list at once. If streams changed, it writes the configuration of go2rtc and asks it to restart.
   Live views stop for a moment.
 
-A mistake in a file written by hand is logged and the old cameras stay.
+A mistake in a file written by hand is logged and the old cameras stay. The last good settings are also kept in
+`<data>/last-good.toml`, so a restart with a broken file records what it did before.
 
 **Passwords only go in.** The page shows that there is one, never which. Parts of addresses that look like a login or a
 secret are replaced by `[hidden]`. If an address is changed to another device, the password has to be entered again;
@@ -40,7 +41,8 @@ recorded, not only motion. Values that Frigate takes from its environment are as
 
 ## Consequences
 
-- Every user who can log in can change cameras and make the server connect to any address over RTSP. There are no roles.
-- Recordings of a removed camera stay until they are old. It cannot be renamed, because its directory has its name;
+- Everybody with the role *admin* can change cameras and make the server connect to any address. A *viewer* cannot.
+- Recordings of a removed camera stay until they are old. Its own days to keep are remembered in `cameras.toml` under
+  `[[removed]]`, or a camera that was to be kept for a year would lose its recordings when it is taken down. It cannot be renamed, because its directory has its name;
   only its title can change.
 - Settings other than cameras followed in [ADR 0013](0013-settings.md).
