@@ -96,8 +96,8 @@ Whether and what you may record, and how you have to tell people, depends on whe
 
 - Questions and mistakes: [issues](https://github.com/xstor1/nvr/issues). Weak spots in security:
   [SECURITY.md](SECURITY.md).
-- How it is built and how to change it: [CONTRIBUTING.md](CONTRIBUTING.md). Why it is built like this:
-  [decisions](docs/adr). What was measured: [reports](docs/reports).
+- How it is built and how to change it: [CONTRIBUTING.md](CONTRIBUTING.md), and [AGENTS.md](AGENTS.md) for coding agents.
+  Why it is built like this: [decisions](docs/adr). What was measured: [reports](docs/reports).
 
 [Apache-2.0](LICENSE). Components of others: [THIRD_PARTY.md](THIRD_PARTY.md). The pictures on this page show simulated
 cameras that play clips of the [MEVA dataset](https://mevadata.org) by Kitware Inc. and IARPA,
