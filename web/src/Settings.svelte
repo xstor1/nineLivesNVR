@@ -5,8 +5,10 @@
   import Days from "./Days.svelte";
   import { type ObjectName, OBJECTS } from "./events.ts";
   import Header from "./Header.svelte";
+  import { KEYS } from "./keys.ts";
   import Messages from "./Messages.svelte";
   import { mayLeave, menu, nothing } from "./menu.svelte.ts";
+  import { SETTINGS as PARTS } from "./pages.ts";
   import { choosePreviews, previews } from "./previews.svelte.ts";
   import { PREVIEWS } from "./previews.ts";
   import { formOfGeneral, type General, type GeneralForm, meaning, patchOfGeneral, wrongIn } from "./settings.ts";
@@ -24,15 +26,6 @@
   }
   let { overview, part, watches = false, onsaved }: Props = $props();
 
-  const PARTS = [
-    ["recordings", "Recordings"],
-    ["detection", "Detection"],
-    ["search", "Search and descriptions"],
-    ["notifications", "Notifications"],
-    ["people", "Accounts"],
-    ["browser", "This browser"],
-    ["installation", "Installation"],
-  ] as const;
   const open = $derived(PARTS.find(([name]) => name === part)?.[0] ?? "recordings");
 
   let general = $state.raw<General>();
@@ -151,21 +144,6 @@
   let theme = $state(getTheme());
   const NAMES = { system: "Auto", light: "Light", dark: "Dark" };
   const MOVING = { auto: "Auto", all: "All", still: "Still" };
-  const KEYS = [
-    ["Space", "Pause or play"],
-    ["← →", "10 seconds back or forward"],
-    [", .", "One picture back or forward"],
-    ["G", "Go to a day and time"],
-    ["L", "Go to live"],
-    ["E", "All events of this camera"],
-    ["P N", "Previous and next event"],
-    ["S", "Save video or picture"],
-    ["I O", "Start and end of what is saved"],
-    ["M", "Sound on or off"],
-    ["F", "Full screen"],
-    ["1 to 99", "Show the camera with this number"],
-    ["Esc", "Back to the page before"],
-  ];
 </script>
 
 <svelte:window
@@ -228,7 +206,7 @@
   <section class="card desk">
     <h2>Keyboard shortcuts</h2>
     <dl>
-      {#each KEYS as [name, what] (name)}
+      {#each KEYS.flatMap(([, keys]) => keys) as [name, what] (name)}
         <dt>{name}</dt>
         <dd>{what}</dd>
       {/each}
@@ -694,7 +672,7 @@
   }
   .save {
     position: sticky;
-    bottom: 16px;
+    bottom: calc(var(--tabs) + 16px);
     display: flex;
     align-items: center;
     gap: 8px;

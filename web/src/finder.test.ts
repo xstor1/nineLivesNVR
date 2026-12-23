@@ -1,0 +1,65 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { Camera } from "./api.ts";
+import { type Around, eventsIn, matching, momentIn, suggestions } from "./finder.ts";
+
+const at = (day: number, h: number, m = 0) => new Date(2026, 11, day, h, m).getTime();
+const now = at(22, 12);
+const camera = (name: string, title: string, ...groups: string[]) => ({ name, title, groups }) as Camera;
+const around: Around = {
+  cameras: [camera("gate", "Main gate", "Outside"), camera("yard", "Dvůr", "Outside"), camera("hall", "Hallway", "Inside")],
+  pages: [
+    { title: "Storage", kind: "Page", href: "#storage" },
+    { title: "Notifications", kind: "Settings", href: "#settings/notifications", words: "mqtt messages" },
+  ],
+  now,
+  search: true,
+  detected: true,
+};
+const hrefs = (text: string, more: Partial<Around> = {}) => suggestions(text, { ...around, ...more }).map((e) => e.href);
+
+test("cameras are found by the beginning of a word, their group or number, and without accents", () => {
+  assert.equal(hrefs("gate")[0], "#camera/gate");
+  assert.equal(hrefs("dvur")[0], "#camera/yard");
+  assert.deepEqual(hrefs("inside", { search: false }), ["#camera/hall"]);
+  assert.deepEqual(hrefs("3", { search: false }), ["#camera/hall"]);
+});
+
+test("pages are found by their name and by what is on them", () => {
+  assert.equal(hrefs("stor")[0], "#storage");
+  assert.equal(hrefs("mqtt")[0], "#settings/notifications");
+  assert.deepEqual(matching(around.pages, "nothing like that"), []);
+});
+
+test("a time leads to the recording, today or yesterday", () => {
+  assert.deepEqual(momentIn("9:05", now), { ms: at(22, 9, 5), rest: "" });
+  assert.deepEqual(momentIn("14.30", now), { ms: at(21, 14, 30), rest: "" });
+  assert.deepEqual(momentIn("Main gate yesterday at 9:05", now), { ms: at(21, 9, 5), rest: "main gate" });
+  // Nobody has recorded the future, and a number alone is not a time.
+  assert.equal(momentIn("today 14:30", now), undefined);
+  assert.equal(momentIn("1430", now), undefined);
+  assert.equal(momentIn("99:99", now), undefined);
+});
+
+test("the open camera is the first one that a time is offered for", () => {
+  assert.equal(hrefs("9:05", { camera: "hall" })[0], `#camera/hall/${at(22, 9, 5)}`);
+  assert.deepEqual(hrefs("hall 9:05"), [`#camera/hall/${at(22, 9, 5)}`]);
+});
+
+test("plain words choose events", () => {
+  assert.deepEqual(eventsIn("people and dogs", now)?.objects, ["person", "dog"]);
+  assert.equal(hrefs("people last night")[0], "#events?object=person&day=2026-12-21&hours=22:00-06:00");
+  assert.equal(hrefs("yesterday")[0], "#events?day=2026-12-21");
+  assert.equal(eventsIn("people with hats", now), undefined);
+  assert.equal(eventsIn("events", now), undefined);
+});
+
+test("everything else is searched in the pictures, if that is possible", () => {
+  assert.deepEqual(hrefs("man with a red bag"), ["#events?text=man+with+a+red+bag"]);
+  assert.deepEqual(hrefs("man with a red bag", { search: false }), []);
+  assert.deepEqual(hrefs("cats", { detected: false }), []);
+});
+
+test("without words there is a list of everything", () => {
+  assert.equal(hrefs("  ").length, 5);
+});

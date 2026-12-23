@@ -3,6 +3,7 @@
   import Cat from "./Cat.svelte";
   import Icon, { type IconName } from "./Icon.svelte";
   import { mayLeave, menu } from "./menu.svelte.ts";
+  import { type Item, menuOf } from "./pages.ts";
   import { percent } from "./system.ts";
 
   interface Props {
@@ -18,23 +19,7 @@
 
   let drawer = $state<HTMLDialogElement>();
 
-  const detected = $derived(Boolean(overview.analyzer?.seen_ms));
-  const faces = $derived(overview.analyzer?.faces ?? false);
-  const plates = $derived(overview.analyzer?.plates ?? false);
-  const pages = $derived<[name: string, title: string, shown: boolean][]>([
-    ["home", "Cameras", true],
-    ["events", "Events", detected],
-    ["activity", "Activity", detected],
-    ["people", faces && plates ? "People and plates" : plates ? "Number plates" : "People", faces || plates],
-    ["exports", "Exports", overview.exports],
-  ]);
-  const tools = $derived<[name: string, title: string, shown: boolean][]>([
-    ["setup", "Camera setup", !watches],
-    ["zones", "Zones", !watches],
-    ["storage", "Storage", true],
-    ["system", "System", true],
-    ["settings", "Settings", true],
-  ]);
+  const items = $derived(menuOf(overview, watches));
   const news = $derived(overview.new?.count ?? 0);
   /** The processor, the graphics card if there is one, and the disk with the recordings. */
   const loads = $derived(
@@ -46,6 +31,9 @@
       ] as const
     ).filter(([name, , share]) => name !== "gpu" || share !== null),
   );
+  /** A phone has room for a few beside the way to the others. */
+  const tabs = $derived(items.look.filter(([name]) => name !== "people"));
+  const keys = /Mac/.test(navigator.platform) ? "⌘K" : "Ctrl K";
   const icon = (name: string) => (name === "home" ? "cameras" : name) as IconName;
 
   $effect(() => {
@@ -67,8 +55,8 @@
 <!-- The back button of a phone leads elsewhere, and a turned phone may have room for the whole menu. -->
 <svelte:window onhashchange={() => (menu.open = false)} onresize={() => innerWidth > 760 && (menu.open = false)} />
 
-{#snippet links(list: [string, string, boolean][])}
-  {#each list.filter(([, , shown]) => shown) as [name, title] (name)}
+{#snippet links(list: Item[])}
+  {#each list as [name, title] (name)}
     <a class="item" href="#{name}" aria-current={page === name ? "page" : undefined} onclick={go}>
       <Icon name={icon(name)} size={20} /><span>{title}</span>
       {#if name === "events" && news}
@@ -91,9 +79,18 @@
       {/each}
     </a>
   {/if}
-  {@render links(pages)}
+  <button
+    class="item"
+    type="button"
+    title="Find a camera, page, time or event"
+    onclick={() => {
+      menu.open = false;
+      menu.finder = true;
+    }}><Icon name="search" size={20} /><span>Find</span><kbd class="small">{keys}</kbd></button
+  >
+  {@render links(items.look)}
   <hr />
-  {@render links(tools)}
+  {@render links(items.setup)}
   <div class="end">
     {#if onlogout}
       <button class="item" type="button" onclick={onlogout}><Icon name="logout" size={20} /><span>Log out</span></button>
@@ -103,9 +100,23 @@
 
 <nav class="side" aria-label="Menu">{@render content()}</nav>
 
+<nav class="tabs" aria-label="Pages">
+  {#each tabs as [name, title] (name)}
+    <a href="#{name}" aria-current={page === name ? "page" : undefined} onclick={go}>
+      <Icon name={icon(name)} size={22} /><span>{title}</span>
+      {#if name === "events" && news}<span class="news digits">{news > 99 ? "99+" : news}</span>{/if}
+    </a>
+  {/each}
+  <button type="button" aria-expanded={menu.open} aria-current={tabs.some(([name]) => name === page) ? undefined : "page"} onclick={() => (menu.open = true)}>
+    <Icon name="menu" size={22} /><span>More</span>
+  </button>
+</nav>
+
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
 <dialog class="drawer" aria-label="Menu" bind:this={drawer} onclose={() => (menu.open = false)} onclick={outside}>
-  <nav>{@render content()}</nav>
+  <!-- Otherwise the first line would look chosen. -->
+  <!-- svelte-ignore a11y_autofocus -->
+  <nav tabindex="-1" autofocus>{@render content()}</nav>
 </dialog>
 
 <style>
@@ -121,7 +132,7 @@
   }
   .side {
     position: fixed;
-    inset: 0 auto 0 0;
+    inset: 0 auto 0 env(safe-area-inset-left);
     z-index: 3;
     width: var(--side);
   }
@@ -200,6 +211,57 @@
   [aria-current] .news {
     background: var(--card);
   }
+  kbd {
+    margin-left: auto;
+    font-family: inherit;
+  }
+  .drawer kbd {
+    display: none;
+  }
+  .tabs {
+    position: fixed;
+    inset: auto 0 0;
+    z-index: 3;
+    display: none;
+    flex-direction: row;
+    gap: 0;
+    height: var(--tabs);
+    padding: 0 6px env(safe-area-inset-bottom);
+    border: 0;
+    border-top: 1px solid var(--line);
+  }
+  .tabs > * {
+    position: relative;
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--mute);
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 14px;
+    cursor: pointer;
+  }
+  .tabs > [aria-current] {
+    color: var(--ink);
+  }
+  .tabs .news {
+    position: absolute;
+    top: 4px;
+    left: calc(50% + 4px);
+    min-width: 18px;
+    padding: 0 5px;
+    background: var(--ink);
+    color: var(--on);
+    font-size: 11px;
+    line-height: 17px;
+  }
   hr {
     flex: none;
     width: calc(100% - 28px);
@@ -218,11 +280,16 @@
   dialog::backdrop {
     background: rgb(0 0 0 / 0.4);
   }
+  .drawer nav {
+    border: 0;
+    outline: 0;
+  }
   .drawer {
     width: min(280px, 100% - 56px);
     height: 100dvh;
     max-height: none;
-    margin: 0;
+    /* On the side of the button that opens it, where the thumb is. */
+    margin: 0 0 0 auto;
     padding: 0;
     border: 0;
     background: none;
@@ -254,12 +321,15 @@
       font-size: 11px;
       line-height: 18px;
     }
+    .side kbd {
+      display: none;
+    }
     .side .item {
       position: relative;
       flex-direction: column;
       justify-content: center;
       gap: 5px;
-      min-height: 56px;
+      min-height: 50px;
       padding: 6px 0;
       font-size: 12px;
       line-height: 15px;
@@ -269,6 +339,9 @@
   @media (max-width: 760px) {
     .side {
       display: none;
+    }
+    .tabs {
+      display: flex;
     }
   }
 </style>

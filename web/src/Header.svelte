@@ -1,7 +1,5 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
-  import Icon from "./Icon.svelte";
-  import { menu } from "./menu.svelte.ts";
 
   interface Props {
     title: string;
@@ -17,11 +15,7 @@
 </script>
 
 <header>
-  {#if top}
-    <button class="button icon phone" type="button" aria-label="Menu" title="Menu" onclick={() => (menu.open = true)}>
-      <Icon name="menu" />
-    </button>
-  {:else}{@render lead?.()}{/if}
+  {#if !top}{@render lead?.()}{/if}
   <div class="text">
     <h1>{#if href}<a {href}>{title}</a>{:else}{title}{/if}</h1>
     <p class="mute">{@render detail()}</p>
@@ -54,11 +48,6 @@
     display: flex;
     align-items: center;
     gap: 8px;
-  }
-  @media (min-width: 761px) {
-    .phone {
-      display: none;
-    }
   }
   @media (max-width: 760px) {
     header {

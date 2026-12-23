@@ -6,6 +6,9 @@
   import CameraView from "./CameraView.svelte";
   import Cat from "./Cat.svelte";
   import EventList from "./EventList.svelte";
+  import Finder from "./Finder.svelte";
+  import Keys from "./Keys.svelte";
+  import { pagesOf } from "./pages.ts";
   import Exports from "./Exports.svelte";
   import Home from "./Home.svelte";
   import { parseChoice } from "./events.ts";
@@ -113,7 +116,19 @@
   }
 </script>
 
-<svelte:window onhashchange={moved} onbeforeunload={(e) => menu.unsaved("") && e.preventDefault()} />
+<svelte:window
+  onhashchange={moved}
+  onkeydown={(e) => {
+    if (!overview || !inside || document.querySelector("dialog[open]")) return;
+    const typing = e.target instanceof HTMLElement && e.target.closest("input, select, textarea");
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") menu.finder = true;
+    else if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
+    else if (e.key === "/") menu.finder = true;
+    else if (e.key === "?") menu.keys = true;
+    else return;
+    e.preventDefault();
+  }}
+  onbeforeunload={(e) => menu.unsaved("") && e.preventDefault()} />
 
 {#snippet alarm(title: string, text: string)}
   <section class="alarm" role="alert">
@@ -151,6 +166,8 @@
 {#if session && !inside}
   <Login app={session.app} onsuccess={entered} />
 {:else if session && overview}
+  <Finder {overview} pages={pagesOf(overview, session.watches)} camera={camera?.name} />
+  <Keys />
   {#if route[0] === "wall"}
     <div class="screen">
       {@render alarms()}
@@ -175,7 +192,7 @@
       {:else if route[0] === "exports"}
         <Exports {overview} id={route[1]} watches={session.watches} />
       {:else if session.watches && ["setup", "settings", "zones"].includes(route[0] ?? "")}
-        {#if route[0] === "settings"}<Settings {overview} part="browser" watches onsaved={refresh} />{:else}<Home {overview} {groups} watches={session.watches} />{/if}
+        {#if route[0] === "settings"}<Settings {overview} part="browser" watches onsaved={refresh} />{:else}<Home {overview} {groups} watches={session.watches} onseen={refresh} />{/if}
       {:else if route[0] === "setup"}
         {#if route[1] === "camera" || route[1] === "new"}
           {#key hash}<SetupCamera {overview} name={route[1] === "new" ? undefined : route[2]} onsaved={refresh} />{/key}
@@ -189,7 +206,7 @@
       {:else if route[0] === "zones"}
         <Areas {overview} camera={route[1]} onsaved={refresh} />
       {:else}
-        <Home {overview} {groups} watches={session.watches} />
+        <Home {overview} {groups} watches={session.watches} onseen={refresh} />
       {/if}
     </main>
   {/if}
@@ -233,7 +250,7 @@
   @media (max-width: 760px) {
     main {
       gap: 14px;
-      padding: 14px 16px 16px;
+      padding: 14px 16px calc(var(--tabs) + 16px);
     }
     .alarm {
       padding: 14px 16px;

@@ -34,6 +34,7 @@
 <svelte:window
   onkeydown={(e) => {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.target instanceof HTMLElement && e.target.closest("dialog, input")) return;
     if (e.key === "Escape") leave();
     if (e.key === "f") toggle();
     numbers(e.key);

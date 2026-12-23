@@ -1,6 +1,9 @@
 /** The menu on the left, which on a phone has to be opened. */
 export const menu = $state({
   open: false,
+  /** The field that leads everywhere, and the list of keys. */
+  finder: false,
+  keys: false,
   /** What a page with unsaved changes asks before somebody goes to this address. Empty if nothing would be lost. */
   unsaved: (_to: string): string => "",
 });

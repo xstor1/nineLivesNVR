@@ -2,6 +2,7 @@
   import type { Overview } from "./api.ts";
   import { detectionTrouble } from "./events.ts";
   import Header from "./Header.svelte";
+  import Latest from "./Latest.svelte";
   import Icon from "./Icon.svelte";
   import { time } from "./now.svelte.ts";
   import Picture from "./Picture.svelte";
@@ -11,10 +12,10 @@
   import { groupLink } from "./groups.ts";
   import { clock, gridColumns } from "./time.ts";
 
-  let { overview, groups, watches }: { overview: Overview; groups: string[]; watches: boolean } = $props();
+  let { overview, groups, watches, onseen }: { overview: Overview; groups: string[]; watches: boolean; onseen: () => void } = $props();
   const cameras = $derived(inGroups(overview.cameras, groups));
   let width = $state(1200);
-  const columns = $derived(gridColumns(cameras.length, width, 300, 16));
+  const columns = $derived(gridColumns(cameras.length, width, 250, 16));
   const numbers = numberKeys(
     () => overview.cameras.length,
     (i) => (location.hash = `camera/${overview.cameras[i]?.name}`),
@@ -40,12 +41,12 @@
   {/snippet}
   {#snippet actions()}
     <time class="desk digits"><span class="mute">Live</span> {clock(now)}</time>
-    {#if overview.analyzer?.seen_ms}<a class="button phone" href="#events">Events</a>{/if}
     <a class="button icon" href={groupLink("wall", groups)} aria-label="Pictures only" title="Pictures only"><Icon name="full" /></a>
   {/snippet}
 </Header>
 {#if blind}<p class="card blind">{blind}</p>{/if}
 
+{#if overview.analyzer?.seen_ms}<Latest {overview} {onseen} />{/if}
 <Groups cameras={overview.cameras} page="home" {groups} />
 <div
   class={["grid", cameras.length < 5 && "few", cameras.length === 1 && "one"]}
