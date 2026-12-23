@@ -347,13 +347,13 @@ impl Tracker {
         let mut result = Update::default();
         self.expire(at, &mut result);
 
+        // Also what nobody asked for: a cat that the model takes for a person now
+        // and then would otherwise be left with the votes for a person only.
         let usable: Vec<&Detection> = detections
             .iter()
             .filter(|d| {
                 let (x, y) = foot(&d.area);
-                let masked = |m: &config::Polygon| m.contains(x, y);
-                self.settings.objects.contains_key(&d.object)
-                    && !self.settings.masks.iter().any(masked)
+                !self.settings.masks.iter().any(|m| m.contains(x, y))
             })
             .collect();
         let (certain, uncertain): (Vec<_>, Vec<_>) =
@@ -686,6 +686,28 @@ mod tests {
         assert_eq!(b.points[0].1.time_ms, 1_000_200);
         assert_eq!(b.points.len(), 18);
         assert_eq!(b.thumbnails[0], 1);
+    }
+
+    #[test]
+    fn a_cat_is_not_a_person_where_nobody_asks_for_cats() {
+        let mut people = settings();
+        people.objects.retain(|o, _| *o == Object::Person);
+        let mut b = Bench::new(people);
+        for i in 0..40 {
+            // Every fourth picture the model is mistaken, and quite sure.
+            let (object, score) = match i % 4 {
+                1 => (Object::Person, 0.8),
+                _ => (Object::Cat, 0.7),
+            };
+            b.step(&[see(object, score, 0.1 + i as f32 * 0.01, 0.4)]);
+        }
+        b.quiet(4);
+        assert!(b.events.is_empty(), "{:?}", b.events);
+        // Somebody who comes after it is still found.
+        for i in 0..20 {
+            b.step(&[see(Object::Person, 0.8, 0.1 + i as f32 * 0.03, 0.4)]);
+        }
+        assert_eq!(b.events.len(), 1);
     }
 
     #[test]
