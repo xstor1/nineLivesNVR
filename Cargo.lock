@@ -1355,6 +1355,7 @@ dependencies = [
 name = "media"
 version = "0.1.0"
 dependencies = [
+ "h264-reader",
  "index",
  "tempfile",
 ]

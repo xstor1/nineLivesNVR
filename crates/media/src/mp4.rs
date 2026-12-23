@@ -4,6 +4,9 @@ use std::fs::File;
 use std::io;
 use std::os::unix::fs::FileExt;
 
+use h264_reader::avcc::AvcDecoderConfigurationRecord;
+use h264_reader::nal::sps::SeqParameterSet;
+use h264_reader::nal::{Nal, RefNal};
 use index::TICKS_PER_S;
 
 /// What a player has to know before the first frame.
@@ -33,6 +36,39 @@ impl StreamInfo {
             None => self.codec.clone(),
         }
     }
+
+    /// Whether video of `other` can follow in a file that begins with this one.
+    /// Some cameras change the frame rate they announce many times an hour, but
+    /// here each frame has its own duration.
+    pub fn suits(&self, other: &Self) -> bool {
+        let decoding = |i: &Self| parameters_without_timing(&i.entry);
+        self == other
+            || (&self.codec, self.width, self.height, &self.sound)
+                == (&other.codec, other.width, other.height, &other.sound)
+                && decoding(self).is_some_and(|p| Some(p) == decoding(other))
+    }
+}
+
+/// What a decoder of H.264 needs, from a sample entry. `None` if it is another
+/// codec or cannot be read.
+fn parameters_without_timing(entry: &[u8]) -> Option<(Vec<SeqParameterSet>, Vec<Vec<u8>>)> {
+    let name = entry.windows(4).position(|w| w == b"avcC")?;
+    let start = name.checked_sub(4)?;
+    let length = u32::from_be_bytes(entry.get(start..name)?.try_into().ok()?);
+    let end = start.checked_add(usize::try_from(length).ok()?)?;
+    let record = AvcDecoderConfigurationRecord::try_from(entry.get(name + 4..end)?).ok()?;
+    let mut sequence = Vec::new();
+    for sps in record.sequence_parameter_sets() {
+        let nal = RefNal::new(sps.ok()?, &[], true);
+        let mut sps = SeqParameterSet::from_bits(nal.rbsp_bits()).ok()?;
+        if let Some(vui) = &mut sps.vui_parameters {
+            vui.timing_info = None;
+        }
+        sequence.push(sps);
+    }
+    let picture = record.picture_parameter_sets();
+    let picture = picture.map(|p| p.ok().map(<[u8]>::to_vec));
+    Some((sequence, picture.collect::<Option<_>>()?))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -471,6 +507,38 @@ mod tests {
             height: 2160,
             sound: None,
         }
+    }
+
+    #[test]
+    fn only_the_frame_rate_may_differ_in_one_file() {
+        let with = |sps: &[u8], pps: &[u8]| {
+            let mut entry = b"\0\0\0\x08avc1".to_vec();
+            boxed(&mut entry, b"avcC", |out| {
+                out.extend([1, sps[1], sps[2], sps[3], 0xff, 0xe1, 0, sps.len() as u8]);
+                out.extend(sps);
+                out.extend([1, 0, pps.len() as u8]);
+                out.extend(pps);
+            });
+            StreamInfo { entry, ..info() }
+        };
+        // Of a real camera, with 24 and 26 bytes, and one with other numbers of frames
+        // that a decoder has to keep.
+        let slow = b"\x67\x4d\x00\x33\x8d\x8d\x40\x1e\x00\x21\xf4\xdc\x04\x04\x05\x00\x00\x0e\xa6\x00\x01\x5f\x90\x04";
+        let fast = b"\x67\x4d\x00\x33\x8d\x8d\x40\x1e\x00\x21\xf4\xdc\x04\x04\x05\x00\x00\x03\x00\x00\x03\x00\x01\x5f\x90\x04";
+        let other = b"\x67\x4d\x00\x33\x8a\x8a\x50\x1e\x00\x21\xf7\xfe\x00\x02\x00\x02\xd9\x00\x00\x03\x03\xe8\x00\x00\x5d\xc0\x04";
+        let pps = b"\x68\xee\x3c\x80";
+        let first = with(slow, pps);
+        assert!(first.suits(&with(fast, pps)) && with(fast, pps).suits(&first));
+        assert!(!first.suits(&with(other, pps)));
+        assert!(!first.suits(&with(fast, b"\x68\xce\x3c\x80")));
+        let mut small = with(fast, pps);
+        small.width = 1920;
+        assert!(!first.suits(&small));
+        // What cannot be read is compared as a whole.
+        let mut damaged = first.clone();
+        damaged.entry.truncate(20);
+        assert!(damaged.suits(&damaged.clone()) && !damaged.suits(&first));
+        assert!(info().suits(&info()) && !info().suits(&first));
     }
 
     fn info_with_sound() -> StreamInfo {

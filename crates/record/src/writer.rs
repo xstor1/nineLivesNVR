@@ -141,7 +141,7 @@ impl Writer {
         drop(frame.space.take());
         self.now_ms = frame.arrival.mono_ms;
         if let Some(info) = frame.info.take()
-            && self.info.as_ref() != Some(&info)
+            && !self.info.as_ref().is_some_and(|i| i.suits(&info))
         {
             self.end_run();
             self.info = Some(info);
@@ -705,6 +705,46 @@ pub(crate) mod tests {
         let list = f.segments();
         assert_eq!(times(&list), [(0, 3000), (10_000, 3000)]);
         assert!(!list[0].continues_in(&list[1]));
+        f.check(&list);
+    }
+
+    /// Header of a stream whose parameters are these. The rest is as in [`info`].
+    fn info_with(sps: &[u8]) -> Arc<StreamInfo> {
+        let mut entry = b"\0\0\0\x08avc1\0\0\0\0avcC".to_vec();
+        let box_at = entry.len() - 8;
+        entry.extend([1, sps[1], sps[2], sps[3], 0xff, 0xe1, 0, sps.len() as u8]);
+        entry.extend(sps);
+        entry.extend([1, 0, 4, 0x68, 0xee, 0x3c, 0x80]);
+        let length = (entry.len() - box_at) as u32;
+        entry[box_at..box_at + 4].copy_from_slice(&length.to_be_bytes());
+        Arc::new(StreamInfo { entry, ..info() })
+    }
+
+    #[test]
+    fn another_frame_rate_does_not_interrupt_the_recording() {
+        // Both from one camera, which goes back and forth between them all day.
+        const SLOW: &[u8] = b"\x67\x4d\x00\x33\x8d\x8d\x40\x1e\x00\x21\xf4\xdc\x04\x04\x05\x00\x00\x0e\xa6\x00\x01\x5f\x90\x04";
+        const FAST: &[u8] = b"\x67\x4d\x00\x33\x8d\x8d\x40\x1e\x00\x21\xf4\xdc\x04\x04\x05\x00\x00\x03\x00\x00\x03\x00\x01\x5f\x90\x04";
+        let mut f = Fixture::new();
+        for sps in [SLOW, FAST, SLOW] {
+            let mut m = f.message(true);
+            m.info = Some(info_with(sps));
+            f.first = false;
+            f.writer.frame(m);
+            f.pts_ms += 100;
+            // A large picture arrives later than the small ones after it.
+            f.wait(100);
+            f.play(30, 31);
+            f.wait(400);
+            f.pts_ms += 400;
+        }
+        f.writer.end_run();
+        let list = f.segments();
+        assert!(
+            list.windows(2).all(|w| w[0].continues_in(&w[1])),
+            "{:?}",
+            times(&list)
+        );
         f.check(&list);
     }
 

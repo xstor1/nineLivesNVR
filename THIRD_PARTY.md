@@ -37,6 +37,7 @@ in `/usr/share/doc/nvr` of the image.
 | Component | Licence | Use |
 |---|---|---|
 | [retina](https://github.com/scottlamb/retina) | MIT or Apache-2.0 | receiving RTSP |
+| [h264-reader](https://github.com/dholroyd/h264-reader) | MIT or Apache-2.0 | comparing the parameters of video |
 | tokio, tokio-tungstenite, futures | MIT (or Apache-2.0) | networking |
 | [rumqttc](https://github.com/bytebeamio/rumqtt) | Apache-2.0 | MQTT |
 | rustls | MIT or Apache-2.0 | HTTPS for messages |
