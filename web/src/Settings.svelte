@@ -1,0 +1,632 @@
+<script lang="ts">
+  /** Everything that can be set for the whole program, and what this browser remembers. */
+  import { getStorage, type Overview, type Storage } from "./api.ts";
+  import Days from "./Days.svelte";
+  import { type ObjectName, OBJECTS } from "./events.ts";
+  import Header from "./Header.svelte";
+  import { menu } from "./menu.svelte.ts";
+  import { choosePreviews, previews } from "./previews.svelte.ts";
+  import { PREVIEWS } from "./previews.ts";
+  import { formOfGeneral, type General, type GeneralForm, meaning, patchOfGeneral, wrongIn } from "./settings.ts";
+  import { getGeneral, removePerson, saveGeneral, sentence, setPerson } from "./setup.ts";
+  import { days, many, size } from "./storage.ts";
+  import Switch from "./Switch.svelte";
+  import { getTheme, setTheme, THEMES } from "./theme.ts";
+
+  interface Props {
+    overview: Overview;
+    part: string;
+    onsaved: () => Promise<void>;
+  }
+  let { overview, part, onsaved }: Props = $props();
+
+  const PARTS = [
+    ["recordings", "Recordings"],
+    ["detection", "Detection"],
+    ["search", "Search and descriptions"],
+    ["people", "People"],
+    ["browser", "This browser"],
+    ["installation", "Installation"],
+  ] as const;
+  const open = $derived(PARTS.find(([name]) => name === part)?.[0] ?? "recordings");
+
+  let general = $state.raw<General>();
+  let form = $state<GeneralForm>();
+  let problem = $state("");
+  let saved = $state(false);
+  let busy = $state(false);
+  let storage = $state.raw<Storage>();
+
+  function take(now: General) {
+    general = now;
+    form = formOfGeneral(now);
+  }
+  getGeneral().then(take, (e) => (problem = sentence(e)));
+  getStorage().then(
+    (s) => (storage = s),
+    () => {},
+  );
+
+  const patch = $derived(form && general ? patchOfGeneral(form, general) : {});
+  const changed = $derived(Object.keys(patch).length > 0);
+  const restarts = $derived(["detect", "search", "describe"].some((s) => Object.keys(patch[s] ?? {}).some((k) => k !== "keep_days")));
+  $effect(() => {
+    if (changed) saved = false;
+  });
+  $effect(() => {
+    menu.mayLeave = () => !changed || busy || confirm("Your changes have not been saved. Leave them?");
+    return () => void (menu.mayLeave = () => true);
+  });
+
+  async function save() {
+    if (!form || busy) return;
+    problem = wrongIn(form) ?? "";
+    if (problem) return;
+    busy = true;
+    try {
+      take(await saveGeneral(patch));
+      saved = true;
+      void onsaved();
+      storage = await getStorage().catch(() => storage);
+    } catch (e) {
+      problem = sentence(e);
+    }
+    busy = false;
+  }
+  function undo() {
+    if (general) form = formOfGeneral(general);
+    problem = "";
+  }
+
+  /** How far the disk reaches with what is saved. */
+  const lasts = $derived(storage && days(storage, overview.recorder.free_bytes));
+  const own = $derived(
+    storage && general
+      ? storage.cameras.filter((c) => c.title !== null && (c.keep_days ?? undefined) !== fixedDays(general?.values.storage?.keep_days)).length
+      : 0,
+  );
+  function fixedDays(keep: "auto" | number | undefined) {
+    return typeof keep === "number" ? keep : undefined;
+  }
+
+  const SURE = ["30", "40", "50", "60", "70", "80", "90"];
+  const sures = (now: string | undefined) => [...new Set([...SURE, ...(now ? [now] : [])])].sort((a, b) => Number(a) - Number(b));
+  function look(object: ObjectName) {
+    if (!form) return;
+    form.objects = form.objects.includes(object) ? form.objects.filter((o) => o !== object) : [...form.objects, object];
+  }
+
+  // People are saved at once, because a password does not wait in a form.
+  let person = $state("");
+  let password = $state("");
+  let personProblem = $state("");
+  let personNote = $state("");
+  let leaving = $state<string>();
+  let asking = $state<HTMLDialogElement>();
+  async function people(change: Promise<General>, done: string) {
+    busy = true;
+    [personProblem, personNote] = ["", ""];
+    try {
+      const now = await change;
+      // What is written in the other parts stays.
+      general = general && { ...general, users: now.users };
+      [person, password, personNote] = ["", "", done];
+      void onsaved();
+    } catch (e) {
+      personProblem = sentence(e);
+    }
+    busy = false;
+  }
+  function setLogin(event: SubmitEvent) {
+    event.preventDefault();
+    const name = person.trim();
+    if (!name) return void (personProblem = "Enter a name.");
+    if (password.length < 8) return void (personProblem = "The password needs at least 8 characters.");
+    const known = general?.users.includes(name);
+    void people(setPerson(name, password), known ? `${name} has a new password.` : `${name} can log in now.`);
+  }
+
+  let theme = $state(getTheme());
+  const NAMES = { system: "Auto", light: "Light", dark: "Dark" };
+  const MOVING = { auto: "Auto", all: "All", still: "Still" };
+  const KEYS = [
+    ["Space", "Pause or play"],
+    ["← →", "10 seconds back or forward"],
+    [", .", "One picture back or forward"],
+    ["G", "Go to a day and time"],
+    ["L", "Go to live"],
+    ["E", "All events of this camera"],
+    ["P N", "Previous and next event"],
+    ["S", "Save video or picture"],
+    ["I O", "Start and end of what is saved"],
+    ["F", "Full screen"],
+    ["1 to 99", "Show the camera with this number"],
+    ["Esc", "Back to the page before"],
+  ];
+</script>
+
+<svelte:window
+  onkeydown={(e) => {
+    if (e.key === "Escape" && !(e.target instanceof HTMLElement && e.target.closest("dialog, input, select")) && menu.mayLeave())
+      location.hash = "home";
+  }}
+/>
+
+{#snippet amount(label: string, unit: string, field: "before" | "after" | "free" | "most" | "fps" | "threshold" | "known", hint: string, placeholder = "")}
+  {#if form}
+    <label class="field">
+      {label}
+      <span class="unit"><input class="input" inputmode="decimal" {placeholder} bind:value={form[field]} /> {unit}</span>
+      <span class="small mute">{hint}</span>
+    </label>
+  {/if}
+{/snippet}
+
+<Header title="Settings">
+  {#snippet detail()}For the whole system{/snippet}
+</Header>
+
+<nav class="parts" aria-label="Parts of the settings">
+  {#each PARTS as [name, title] (name)}
+    <a class={["button", open === name && "main"]} href="#settings/{name}" aria-current={open === name ? "page" : undefined}>{title}</a>
+  {/each}
+</nav>
+
+{#if open === "browser"}
+  <section class="card">
+    <h2>Colours</h2>
+    <div class="choice" role="group" aria-label="Colours">
+      {#each THEMES as name (name)}
+        <button
+          type="button"
+          aria-pressed={theme === name}
+          onclick={() => {
+            theme = name;
+            setTheme(name);
+          }}>{NAMES[name]}</button
+        >
+      {/each}
+    </div>
+  </section>
+  <section class="card">
+    <h2>Moving pictures</h2>
+    <div class="choice" role="group" aria-label="Moving pictures">
+      {#each PREVIEWS as name (name)}
+        <button type="button" aria-pressed={previews.choice === name} onclick={() => choosePreviews(name)}>{MOVING[name]}</button>
+      {/each}
+    </div>
+    <p class="small mute">
+      Auto saves power: with more than 9 cameras, only those with motion or under the pointer move. The others are renewed
+      every few seconds.
+    </p>
+  </section>
+  <section class="card desk">
+    <h2>Keyboard shortcuts</h2>
+    <dl>
+      {#each KEYS as [name, what] (name)}
+        <dt>{name}</dt>
+        <dd>{what}</dd>
+      {/each}
+    </dl>
+  </section>
+{:else if !form || !general}
+  <p class="mute empty">{problem || "Loading…"}</p>
+{:else if open === "people"}
+  <section class="card">
+    <h2>Who can log in</h2>
+    {#if general.users.length}
+      <ul>
+        {#each general.users as name (name)}
+          <li>
+            <span>{name}</span>
+            <button
+              class="button"
+              type="button"
+              disabled={busy}
+              onclick={() => {
+                leaving = name;
+                asking?.showModal();
+              }}>Remove</button
+            >
+          </li>
+        {/each}
+      </ul>
+    {:else}
+      <p class="mute">Nobody has to log in, so this page only opens on the computer it runs on.</p>
+    {/if}
+  </section>
+  <form class="card" onsubmit={setLogin}>
+    <h2>Add a person or change a password</h2>
+    <div class="two">
+      <label class="field">Name<input class="input" autocomplete="off" autocapitalize="off" maxlength="64" bind:value={person} /></label>
+      <label class="field"
+        >{general.users.includes(person.trim()) ? "New password" : "Password"}<input
+          class="input"
+          type="password"
+          autocomplete="new-password"
+          bind:value={password}
+        /></label
+      >
+    </div>
+    <p class="small mute">
+      Everybody who can log in sees all cameras and can change everything. A new password logs this person out in all other
+      browsers.
+    </p>
+    {#if personProblem}<p class="red" role="alert">{personProblem}</p>{/if}
+    {#if personNote}<p role="status">{personNote}</p>{/if}
+    <div class="row end">
+      <button class="button main" type="submit" disabled={busy || !person.trim() || !password}
+        >{general.users.includes(person.trim()) ? "Change password" : "Add person"}</button
+      >
+    </div>
+  </form>
+{:else if open === "installation"}
+  <section class="card">
+    <h2>Set on the server</h2>
+    <dl class="fixed">
+      <dt>Recordings</dt>
+      <dd><code>{general.fixed.recordings}</code></dd>
+      <dt>Databases and settings</dt>
+      <dd><code>{general.fixed.data}</code></dd>
+      <dt>Exports</dt>
+      <dd>{#if general.fixed.exports}<code>{general.fixed.exports}</code>{:else}Not set, so nothing can be kept on the server{/if}</dd>
+      <dt>Address of this page</dt>
+      <dd><code>{general.fixed.listen}</code>{general.fixed.https ? ", over HTTPS" : ""}</dd>
+    </dl>
+    <p class="small mute">
+      Paths inside the container. They are set in <code>nvr.toml</code> and count after a restart. What you change on these pages
+      is stored among the data and counts at once.
+    </p>
+  </section>
+{:else}
+  <form
+    onsubmit={(e) => {
+      e.preventDefault();
+      void save();
+    }}
+  >
+    {#if open === "recordings"}
+      <section class="card">
+        <h2>How long recordings stay</h2>
+        <div class="field">
+          All recordings
+          <Days label="All recordings" bind:value={form.keep} first="14" />
+        </div>
+        <div class="field">
+          With events
+          <Days label="With events" bind:value={form.events} autoLabel="Same" first="30" />
+        </div>
+        <div class="field">
+          With motion
+          <Days label="With motion" bind:value={form.motion} autoLabel="Same" first="14" />
+        </div>
+        <p class="meaning">{meaning(form)}</p>
+        {#if lasts !== undefined}
+          <p class="small mute">
+            {lasts === Infinity
+              ? "At the present pace there is room for all of it."
+              : `At the present pace the disk holds about ${many(lasts)} of everything.`}
+            {#if storage}{size(overview.recorder.free_bytes)} are free.{/if}
+            {#if own}{own === 1 ? "One camera has" : `${own} cameras have`} a setting of {own === 1 ? "its" : "their"} own.{/if}
+          </p>
+        {/if}
+        {#if !general.detects && (form.events || form.motion)}
+          <p class="small red">Nothing is detected on any camera, so no recording is known to have an event or motion.</p>
+        {/if}
+      </section>
+      <section class="card">
+        <h2>Around an event</h2>
+        <div class="two">
+          {@render amount("Before it", "seconds", "before", "What is kept along with an event or motion.")}
+          {@render amount("After it", "seconds", "after", "Recordings consist of files of some seconds, so a little more stays.")}
+        </div>
+      </section>
+      <section class="card">
+        <h2>Disk</h2>
+        <div class="two">
+          {@render amount("Always leave free", "GB", "free", "Below this, the least important recordings are deleted.")}
+          {@render amount("Recordings may take", "GB", "most", "Useful if the disk is shared with something else.", "All")}
+        </div>
+      </section>
+    {:else if open === "detection"}
+      <section class="card">
+        <div class="title">
+          <div>
+            <h2>Look for people and things</h2>
+            <p class="small mute">A camera can have its own choice in <a class="link" href="#setup">Camera setup</a>.</p>
+          </div>
+          <Switch on={form.detect} label="Detection" onchange={(on) => form && (form.detect = on)} />
+        </div>
+        {#if form.detect}
+          <div class="table">
+            {#each Object.entries(OBJECTS) as [name, [, many]] (name)}
+              {const object = $derived(name as ObjectName)}
+              {const on = $derived(form.objects.includes(object))}
+              <div class="object">
+                <button class={["button", on && "main"]} type="button" aria-pressed={on} onclick={() => look(object)}>{many}</button>
+                <select
+                  class="button"
+                  aria-label="How sure it has to be: {many}"
+                  disabled={!on}
+                  value={form.sures[object] ?? ""}
+                  onchange={(e) => form && (form.sures = { ...form.sures, [object]: e.currentTarget.value })}
+                >
+                  <option value="">As below</option>
+                  {#each sures(form.sures[object]) as s (s)}<option value={s}>{s} % sure</option>{/each}
+                </select>
+              </div>
+            {/each}
+          </div>
+          <label class="field narrow"
+            >How sure it has to be
+            <select class="button" bind:value={form.sure}>
+              <option value="">As suits the model</option>
+              {#each sures(form.sure) as s (s)}<option value={s}>{s} %</option>{/each}
+            </select>
+            <span class="small mute">More means fewer mistakes, but also less that is found.</span>
+          </label>
+        {/if}
+      </section>
+      {#if form.detect}
+        <section class="card">
+          <h2>Finer settings</h2>
+          <div class="two">
+            {@render amount("Pictures per second", "", "fps", "For each camera. More follows fast movement better and needs more power.")}
+            {@render amount("Change that counts as motion", "of 255", "threshold", "In brightness. Less notices more, also rain and shadows.")}
+          </div>
+        </section>
+      {/if}
+      <section class="card">
+        <h2>List of events</h2>
+        {@render amount("Events stay in the list for", "days", "known", "With their picture and description, even when the recording is gone. At least as long as recordings with events.")}
+      </section>
+    {:else}
+      <section class="card">
+        <div class="title">
+          <div>
+            <h2>Search by words</h2>
+            <p class="small mute">Finds events by what they look like, such as “red jacket”. In English, and nothing leaves this server.</p>
+          </div>
+          <Switch on={form.search} label="Search by words" onchange={(on) => form && (form.search = on)} />
+        </div>
+      </section>
+      <section class="card">
+        <div class="title">
+          <div>
+            <h2>Descriptions</h2>
+            <p class="small mute">A language model says what happened, and corrects a cat that was taken for a person.</p>
+          </div>
+          <Switch on={form.describe} label="Descriptions" onchange={(on) => form && (form.describe = on)} />
+        </div>
+        {#if form.describe}
+          <div class="two">
+            <label class="field"
+              >Address of the server<input
+                class="input"
+                autocapitalize="off"
+                spellcheck="false"
+                placeholder="http://127.0.0.1:8081"
+                bind:value={form.server}
+              /><span class="small mute">llama.cpp, Ollama, vLLM or another one with the protocol of OpenAI. Pictures of events are sent there.</span></label
+            >
+            <label class="field"
+              >Model<input class="input" autocapitalize="off" spellcheck="false" placeholder="The only one" bind:value={form.model} /><span
+                class="small mute">Only needed if the server has several.</span
+              ></label
+            >
+          </div>
+        {/if}
+      </section>
+    {/if}
+
+    {#if problem || changed || saved}
+      <div class="card save">
+        <p class={["small", problem ? "red" : "mute"]} role={problem ? "alert" : "status"}>
+          {problem || (changed ? (restarts ? "Saving starts detection again, which takes a moment. Recording goes on." : "Recording goes on while this changes.") : "Saved.")}
+        </p>
+        {#if changed}
+          <button class="button" type="button" disabled={busy} onclick={undo}>Undo</button>
+          <button class="button main" type="submit" disabled={busy}>{busy ? "Saving…" : "Save"}</button>
+        {/if}
+      </div>
+    {/if}
+  </form>
+{/if}
+
+<dialog bind:this={asking} class="card" aria-labelledby="leaving">
+  <h2 id="leaving">Remove {leaving}?</h2>
+  <p class="mute">{leaving} is logged out everywhere and cannot log in any more.</p>
+  <div class="row end">
+    <button class="button" type="button" onclick={() => asking?.close()}>Keep</button>
+    <button
+      class="button main"
+      type="button"
+      onclick={() => {
+        asking?.close();
+        if (leaving) void people(removePerson(leaving), `${leaving} was removed.`);
+      }}>Remove</button
+    >
+  </div>
+</dialog>
+
+<style>
+  .parts {
+    display: flex;
+    gap: 8px;
+    overflow-x: auto;
+    /* The outline of a chosen link would be cut off. */
+    margin: -4px;
+    padding: 4px;
+  }
+  .parts a {
+    flex: none;
+  }
+  form:not(.card) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+  }
+  form,
+  section {
+    max-width: 860px;
+  }
+  section,
+  form.card {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: start;
+    gap: 18px;
+    padding: 20px 24px 24px;
+  }
+  .title,
+  .two,
+  .table,
+  ul,
+  form.card .row {
+    width: 100%;
+  }
+  .title {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+  }
+  .two {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px 24px;
+  }
+  .field {
+    display: grid;
+    align-content: start;
+    gap: 6px;
+    font-weight: 500;
+  }
+  .field .small,
+  .unit {
+    font-weight: 400;
+  }
+  .unit {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .unit .input {
+    width: 110px;
+  }
+  .narrow {
+    max-width: 340px;
+  }
+  .meaning {
+    padding: 14px 16px;
+    border-radius: 12px;
+    background: var(--fill);
+  }
+  .table {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+    gap: 10px 24px;
+  }
+  .object {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+  select.button {
+    justify-items: start;
+    text-align: left;
+  }
+  select:disabled {
+    opacity: 0.4;
+  }
+  ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  li {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    min-height: 60px;
+    border-bottom: 1px solid var(--line);
+    font-weight: 500;
+    overflow-wrap: anywhere;
+  }
+  li:last-child {
+    border-bottom: 0;
+  }
+  dl {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 10px 24px;
+    margin: 0;
+  }
+  dt {
+    font-weight: 500;
+  }
+  dd {
+    margin: 0;
+    color: var(--mute);
+    overflow-wrap: anywhere;
+  }
+  .save {
+    position: sticky;
+    bottom: 16px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 12px 12px 12px 20px;
+    box-shadow: var(--shadow);
+  }
+  .save p {
+    flex: 1;
+  }
+  .row {
+    display: flex;
+    gap: 8px;
+  }
+  .end {
+    justify-content: flex-end;
+  }
+  .link {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+  .empty {
+    padding: 72px 16px;
+    text-align: center;
+  }
+  dialog {
+    width: min(440px, 100% - 32px);
+    padding: 24px;
+    color: inherit;
+    box-shadow: var(--shadow);
+  }
+  dialog::backdrop {
+    background: rgb(0 0 0 / 0.4);
+  }
+  dialog p {
+    margin: 12px 0 20px;
+  }
+  @media (max-width: 760px) {
+    section,
+    form.card {
+      padding: 16px;
+    }
+    .two {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .fixed {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 2px;
+    }
+    .fixed dd {
+      margin-bottom: 10px;
+    }
+    .desk {
+      display: none;
+    }
+  }
+</style>

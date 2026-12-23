@@ -20,6 +20,7 @@
   import { keptList } from "./listed.svelte.ts";
   import type { LiveState } from "./live.ts";
   import LiveVideo from "./LiveVideo.svelte";
+  import Moment from "./Moment.svelte";
   import { time } from "./now.svelte.ts";
   import { numberKeys } from "./numbers.ts";
   import Picture from "./Picture.svelte";
@@ -701,10 +702,10 @@
   </section>
 
   <nav class="card" aria-label="Cameras" bind:this={strip}>
-    <h2 class="small mute">Live now</h2>
+    <h2 class="small mute">{live ? "Live now" : `At ${moment(shown, now)}`}</h2>
     {#each overview.cameras as c, i (c.name)}
       <a href={addressOf(`${c.name}${followed}`)} aria-current={c.name === name} onclick={(e) => choose(e, c.name)}>
-        <span class="thumb"><Picture camera={c} count={overview.cameras.length} tiny /></span>
+        <span class="thumb">{#if live}<Picture camera={c} count={overview.cameras.length} tiny />{:else}<Moment camera={c.name} at={shown} />{/if}</span>
         <span class="name">{c.title}{#if trouble(c, now)}<span class="small red">{isOffline(c) ? "Offline" : trouble(c, now)}</span>{/if}</span>
         <span class="small mute number" aria-hidden="true">{i + 1}</span>
       </a>
@@ -738,7 +739,7 @@
   }
   .columns {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 290px;
+    grid-template-columns: minmax(0, 1fr) 340px;
     align-items: start;
     gap: 16px;
     /* Everything around the picture, so that the controls stay on the screen. */
@@ -759,14 +760,14 @@
   }
   .screen {
     position: relative;
-    height: min(calc((100vw - var(--side) - 370px) * 9 / 16), max(260px, 100dvh - var(--rest)));
+    height: min(calc((100vw - var(--side) - 420px) * 9 / 16), max(260px, 100dvh - var(--rest)));
     overflow: hidden;
     border-radius: 15px 15px 0 0;
     background: #18181a;
   }
   .screen.empty {
     height: auto;
-    min-height: min(calc((100vw - var(--side) - 370px) * 9 / 16), max(260px, 100dvh - var(--rest)));
+    min-height: min(calc((100vw - var(--side) - 420px) * 9 / 16), max(260px, 100dvh - var(--rest)));
     display: grid;
     background: var(--fill);
   }
@@ -948,7 +949,7 @@
   }
   .thumb {
     flex: none;
-    width: 104px;
+    width: 176px;
     aspect-ratio: 16 / 9;
     overflow: hidden;
     border-radius: 8px;
@@ -1005,10 +1006,10 @@
       flex-direction: column;
       align-items: stretch;
       gap: 7px;
-      width: 140px;
+      width: 196px;
     }
     .thumb {
-      width: 124px;
+      width: 180px;
     }
     .name {
       font-size: 13px;

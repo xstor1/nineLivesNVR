@@ -2,7 +2,8 @@
   /** Takes cameras over from the configuration of Frigate. */
   import Header from "./Header.svelte";
   import Icon from "./Icon.svelte";
-  import { type Candidate, type Candidates, readFrigate, sentence, takeFrigate } from "./setup.ts";
+  import { meaning } from "./settings.ts";
+  import { type Candidate, type Candidates, readFrigate, saveGeneral, sentence, takeFrigate } from "./setup.ts";
 
   let { onsaved }: { onsaved: () => Promise<void> } = $props();
 
@@ -12,9 +13,16 @@
   /** Those that have been asked for, so that a mistake can be corrected. */
   let asked = $state<string[]>([]);
   let chosen = $state<string[]>([]);
+  let takeDays = $state(true);
   let problem = $state("");
   let busy = $state(false);
 
+  const days = $derived.by(() => {
+    const s = found?.storage;
+    if (!s || !Object.keys(s).length) return "";
+    const text = (n?: number) => String(n ?? "");
+    return meaning({ keep: text(s.keep_days), motion: text(s.keep_motion_days), events: text(s.keep_events_days) });
+  });
   const unknown = $derived(asked.filter((v) => !variables[v]));
 
   async function read() {
@@ -44,6 +52,8 @@
     busy = true;
     problem = "";
     try {
+      // Cameras that are there already would be refused when this is tried again.
+      if (takeDays && days) await saveGeneral({ storage: found?.storage ?? {} });
       await takeFrigate(text, variables, chosen);
       await onsaved();
       location.hash = "setup";
@@ -132,6 +142,14 @@
           </label>
         </li>
       {/each}
+      {#if days}
+        <li>
+          <label>
+            <input type="checkbox" bind:checked={takeDays} />
+            <span class="text"><b>How long recordings stay</b><span class="small mute">{days} This counts for all cameras.</span></span>
+          </label>
+        </li>
+      {/if}
     </ul>
     {#if problem}<p class="red" role="alert">{problem}</p>{/if}
     {#if unknown.length && chosen.length}

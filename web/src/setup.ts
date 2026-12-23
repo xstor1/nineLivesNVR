@@ -2,6 +2,7 @@
 
 import type { Points } from "./api.ts";
 import type { ObjectName } from "./events.ts";
+import type { General, Keep } from "./settings.ts";
 
 export interface DetectSetup {
   enabled?: boolean;
@@ -22,13 +23,20 @@ export interface CameraSetup {
   username: string | null;
   has_password: boolean;
   transport: "tcp" | "udp";
-  keep_days: number | null;
+  keep_days: Keep | null;
+  keep_motion_days: Keep | null;
+  keep_events_days: Keep | null;
   detect: DetectSetup;
 }
 export interface Setup {
   cameras: CameraSetup[];
   /** What counts for a camera that says nothing else. */
-  defaults: { keep_days: number | null; detect: boolean; objects: ObjectName[]; min_score: number | null };
+  defaults: {
+    keep_days: number | null;
+    keep_motion_days: number | null;
+    keep_events_days: number | null;
+    detect: boolean; objects: ObjectName[]; min_score: number | null;
+  };
 }
 export interface Group {
   name: string;
@@ -63,6 +71,8 @@ export interface Candidate {
 }
 export interface Candidates {
   cameras: Candidate[];
+  /** How long recordings stay on all cameras, as in the settings. */
+  storage: { keep_days?: number; keep_motion_days?: number; keep_events_days?: number };
   /** Variables of Frigate whose values are not in its file. */
   missing: string[];
 }
@@ -73,7 +83,7 @@ export class Refused extends Error {}
 async function send<T>(method: string, path: string, body?: unknown, seconds = 15): Promise<T> {
   let response: Response;
   try {
-    response = await fetch(`/api/settings/${path}`, {
+    response = await fetch(`/api/settings${path && `/${path}`}`, {
       method,
       signal: AbortSignal.timeout(seconds * 1000),
       ...(body === undefined ? {} : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
@@ -133,7 +143,10 @@ export interface Form {
   username: string;
   password: string;
   transport: "tcp" | "udp";
+  /** Days, "auto", or empty to do as all cameras. */
   keep: string;
+  motion: string;
+  events: string;
   detect: boolean;
   objects: ObjectName[];
   /** In per cent, or empty to leave it to the model. */
@@ -150,7 +163,9 @@ export function formOf(c: CameraSetup | undefined, defaults: Setup["defaults"]):
     username: c?.username ?? "",
     password: "",
     transport: c?.transport ?? "tcp",
-    keep: c?.keep_days == null ? "" : String(c.keep_days),
+    keep: String(c?.keep_days ?? ""),
+    motion: String(c?.keep_motion_days ?? ""),
+    events: String(c?.keep_events_days ?? ""),
     detect: c?.detect.enabled ?? true,
     objects: [...(c?.detect.objects ?? defaults.objects)],
     sure: c?.detect.min_score === undefined ? "" : String(Math.round(c.detect.min_score * 100)),
@@ -174,7 +189,10 @@ export function patchOf(form: Form, before: Form, isNew: boolean): Patch {
   if (form.password) patch.password = form.password;
   if (form.transport !== before.transport) patch.transport = form.transport;
   if (!same(form.groups, before.groups)) patch.group = form.groups.length ? form.groups : null;
-  if (form.keep !== before.keep) patch.keep_days = form.keep.trim() ? Number(form.keep.replace(",", ".")) : null;
+  for (const [key, field] of [["keep_days", "keep"], ["keep_motion_days", "motion"], ["keep_events_days", "events"]] as const) {
+    const value = form[field].trim();
+    if (value !== before[field]) patch[key] = value === "auto" ? value : value ? Number(value.replace(",", ".")) : null;
+  }
   const detect: Patch = {};
   if (form.detect !== before.detect) detect.enabled = form.detect;
   if (!same([...form.objects].sort(), [...before.objects].sort())) detect.objects = form.objects;
@@ -213,3 +231,9 @@ export function advice(trial: Trial): string[] {
   if (sub === null) found.push("Without a second, smaller stream nothing is detected and the live view needs more power.");
   return found;
 }
+
+export const getGeneral = () => send<General>("GET", "");
+export const saveGeneral = (patch: Patch) => send<General>("PATCH", "", patch);
+export const setPerson = (name: string, password: string) =>
+  send<General>("PUT", `users/${encodeURIComponent(name)}`, { password });
+export const removePerson = (name: string) => send<General>("DELETE", `users/${encodeURIComponent(name)}`);

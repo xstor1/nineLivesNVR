@@ -38,10 +38,11 @@
   const most = $derived(Math.max(1, ...(storage?.cameras ?? []).map((c) => c.bytes)));
   const limits = $derived([...new Set(storage?.cameras.filter((c) => c.title !== null).map((c) => c.keep_days))]);
   const rows = $derived([...(storage?.cameras ?? [])].sort((a, b) => b.bytes - a.bytes));
+  const events = $derived(storage?.cameras.some((c) => c.title !== null && c.keep_events_days));
   const explained = $derived.by(() => {
     if (enough === undefined) return "How long that is enough shows after an hour of recording on every camera.";
     if (enough !== Infinity) {
-      return "Then the oldest recordings are deleted to make room for new ones. Judged by the last 24 hours." + (silent.length ? ` Without ${silent.join(", ")}, not recorded for long enough.` : "");
+      return "Then the oldest recordings are overwritten." + (events ? " Those with events go last." : "") + " Judged by the last 24 hours." + (silent.length ? ` Without ${silent.join(", ")}, not recorded for long enough.` : "");
     }
     const [limit] = limits;
     return limits.length === 1 && limit
@@ -75,7 +76,8 @@
     <div class="bar" role="img" aria-label="{size(used)} of {size(whole)} used">
       <span style:width="{Math.min(100, (100 * used) / Math.max(1, whole))}%"></span>
     </div>
-    <p class="small mute">{size(used)} of the {size(whole)} that recordings may take. {explained}</p>
+    <p class="small mute">{size(used)} of the {size(whole)} that recordings may take. {explained}
+      <a class="link" href="#settings/recordings">Change how long recordings stay</a></p>
   </section>
 
   {#if rows.length}

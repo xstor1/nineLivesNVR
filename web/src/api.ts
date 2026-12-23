@@ -166,6 +166,8 @@ export interface Usage {
   day_ms: number;
   oldest_ms: number;
   keep_days: number | null;
+  keep_motion_days: number | null;
+  keep_events_days: number | null;
 }
 export interface Storage {
   cameras: Usage[];

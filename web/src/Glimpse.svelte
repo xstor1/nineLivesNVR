@@ -1,13 +1,24 @@
 <script module lang="ts">
+  import { getGlimpse } from "./api.ts";
   import { Glimpses } from "./glimpses.ts";
 
   const kept = new Glimpses((url) => URL.revokeObjectURL(url));
+
+  /** Address of the picture of one moment, or nothing if it was not recorded. */
+  export async function glimpse(camera: string, at: number): Promise<string | undefined> {
+    const known = kept.find(camera, at);
+    if (known) return known.url;
+    const found = await getGlimpse(camera, at);
+    if (!found) return undefined;
+    const url = URL.createObjectURL(found.video);
+    kept.add({ camera, covers: found.covers, url });
+    return url;
+  }
 </script>
 
 <script lang="ts">
   /** The picture of one moment, following it as fast as pictures come. */
   import { untrack } from "svelte";
-  import { getGlimpse } from "./api.ts";
 
   let { camera, at }: { camera: string; at: number } = $props();
 
@@ -30,21 +41,11 @@
     busy = true;
     for (let done = ""; !gone && done !== `${camera} ${at}`; ) {
       done = `${camera} ${at}`;
-      const url = await load(camera, at).catch(() => undefined);
+      const url = await glimpse(camera, at).catch(() => undefined);
       // Without a picture the last one stays; the time beside it is right.
       if (url && url !== shown && !gone) await show(url);
     }
     busy = false;
-  }
-
-  async function load(camera: string, at: number): Promise<string | undefined> {
-    const known = kept.find(camera, at);
-    if (known) return known.url;
-    const found = await getGlimpse(camera, at);
-    if (!found) return undefined;
-    const url = URL.createObjectURL(found.video);
-    kept.add({ camera, covers: found.covers, url });
-    return url;
   }
 
   function show(url: string): Promise<void> {

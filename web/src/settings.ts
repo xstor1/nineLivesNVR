@@ -1,0 +1,186 @@
+/** Settings of the whole program, and how they turn into a form and back. */
+
+import type { ObjectName } from "./events.ts";
+import type { Patch } from "./setup.ts";
+
+/** "auto" or a number of days. */
+export type Keep = "auto" | number;
+
+export interface Values {
+  storage?: {
+    keep_days?: Keep;
+    keep_motion_days?: Keep;
+    keep_events_days?: Keep;
+    before_event_s?: number;
+    after_event_s?: number;
+    min_free_gb?: number;
+    max_gb?: number;
+  };
+  detect?: {
+    enabled?: boolean;
+    objects?: ObjectName[];
+    min_score?: number;
+    min_scores?: Partial<Record<ObjectName, number>>;
+    fps?: number;
+    motion_threshold?: number;
+    keep_days?: number;
+  };
+  search?: { enabled?: boolean };
+  describe?: { enabled?: boolean; server?: string; model?: string };
+}
+export interface General {
+  /** What is set. Everything else follows the defaults. */
+  values: Values;
+  defaults: {
+    storage: Required<Omit<NonNullable<Values["storage"]>, "max_gb">> & { max_gb: number | null };
+    detect: { enabled: boolean; objects: ObjectName[]; min_score: number | null; fps: number; motion_threshold: number; keep_days: number };
+  };
+  users: string[];
+  /** Whether anything is detected on any camera. */
+  detects: boolean;
+  fixed: { recordings: string; data: string; exports: string | null; listen: string; https: boolean };
+}
+
+/** What a form holds. An empty text means that nothing is set. */
+export interface GeneralForm {
+  keep: string;
+  motion: string;
+  events: string;
+  before: string;
+  after: string;
+  free: string;
+  most: string;
+  detect: boolean;
+  objects: ObjectName[];
+  sure: string;
+  /** Per cent for single kinds of objects. */
+  sures: Partial<Record<ObjectName, string>>;
+  fps: string;
+  threshold: string;
+  known: string;
+  search: boolean;
+  describe: boolean;
+  server: string;
+  model: string;
+}
+
+const percent = (score: number | undefined): string => (score === undefined ? "" : String(Math.round(score * 100)));
+/** Days for a form: "auto" is the same as nothing. */
+export const daysText = (keep: Keep | null | undefined): string =>
+  keep === undefined || keep === null || keep === "auto" ? "" : String(keep);
+
+export function formOfGeneral({ values, defaults }: General): GeneralForm {
+  const { storage = {}, detect = {}, search = {}, describe = {} } = values;
+  const text = (value: number | undefined, usual: number) => String(value ?? usual);
+  return {
+    keep: daysText(storage.keep_days),
+    motion: daysText(storage.keep_motion_days),
+    events: daysText(storage.keep_events_days),
+    before: text(storage.before_event_s, defaults.storage.before_event_s),
+    after: text(storage.after_event_s, defaults.storage.after_event_s),
+    free: text(storage.min_free_gb, defaults.storage.min_free_gb),
+    most: storage.max_gb === undefined ? "" : String(storage.max_gb),
+    detect: detect.enabled ?? defaults.detect.enabled,
+    objects: detect.objects ?? defaults.detect.objects,
+    sure: percent(detect.min_score),
+    sures: Object.fromEntries(Object.entries(detect.min_scores ?? {}).map(([o, s]) => [o, percent(s)])),
+    fps: text(detect.fps, defaults.detect.fps),
+    threshold: text(detect.motion_threshold, defaults.detect.motion_threshold),
+    known: text(detect.keep_days, defaults.detect.keep_days),
+    search: search.enabled ?? true,
+    describe: (describe.enabled ?? true) && Boolean(describe.server),
+    server: describe.server ?? "",
+    model: describe.model ?? "",
+  };
+}
+
+/** A number as people write it, also with a comma. */
+export const read = (text: string): number => (text.trim() === "" ? NaN : Number(text.trim().replace(",", ".")));
+
+/** Why this cannot be saved, or nothing. */
+export function wrongIn(form: GeneralForm): string | undefined {
+  const amounts: [string, string, number, number, boolean][] = [
+    ["The days for recordings", form.keep, 0, 36500, true],
+    ["The days for motion", form.motion, 0.01, 36500, true],
+    ["The days for events", form.events, 0.01, 36500, true],
+    ["The seconds before an event", form.before, 0, 600, false],
+    ["The seconds after an event", form.after, 0, 600, false],
+    ["The free space", form.free, 0.1, 1e6, false],
+    ["The space for recordings", form.most, 0.1, 1e6, true],
+    ["The pictures per second", form.fps, 0.5, 30, false],
+    ["The change that counts as motion", form.threshold, 2, 200, false],
+    ["The days in the list of events", form.known, 0.01, 36500, false],
+  ];
+  for (const [name, text, least, most, optional] of amounts) {
+    if (optional && text.trim() === "") continue;
+    const value = read(text);
+    if (!(value >= least && value <= most)) return `${name} must be a number from ${least} to ${most}.`;
+  }
+  if (form.detect && !form.objects.length) return "Choose at least one thing to look for, or turn detection off.";
+  if (form.describe && !form.server.trim()) return "Enter the address of the language model, or turn descriptions off.";
+  return undefined;
+}
+
+/** Only what differs. What equals the default is removed, so that a better default can come later. */
+export function patchOfGeneral(form: GeneralForm, general: General): Patch {
+  const before = formOfGeneral(general);
+  const { defaults } = general;
+  const patch: Record<string, Record<string, unknown>> = {};
+  const set = <K extends keyof GeneralForm>(section: string, key: string, field: K, value: (v: GeneralForm[K]) => unknown) => {
+    if (JSON.stringify(form[field]) === JSON.stringify(before[field])) return;
+    (patch[section] ??= {})[key] = value(form[field]);
+  };
+  const amount = (usual?: number | null) => (text: string) => {
+    const value = read(text);
+    return Number.isNaN(value) || value === usual ? null : value;
+  };
+  const score = (text: string) => (text === "" ? null : Number(text) / 100);
+  set("storage", "keep_days", "keep", amount());
+  set("storage", "keep_motion_days", "motion", amount());
+  set("storage", "keep_events_days", "events", amount());
+  set("storage", "before_event_s", "before", amount(defaults.storage.before_event_s));
+  set("storage", "after_event_s", "after", amount(defaults.storage.after_event_s));
+  set("storage", "min_free_gb", "free", amount(defaults.storage.min_free_gb));
+  set("storage", "max_gb", "most", amount());
+  set("detect", "enabled", "detect", (on) => on);
+  set("detect", "objects", "objects", (list) => list);
+  set("detect", "min_score", "sure", score);
+  set("detect", "min_scores", "sures", (sures) => {
+    const all = new Set([...Object.keys(before.sures), ...Object.keys(sures)]) as Set<ObjectName>;
+    return Object.fromEntries([...all].map((o) => [o, score(sures[o] ?? "")]));
+  });
+  set("detect", "fps", "fps", amount(defaults.detect.fps));
+  set("detect", "motion_threshold", "threshold", amount(defaults.detect.motion_threshold));
+  set("detect", "keep_days", "known", amount(defaults.detect.keep_days));
+  set("search", "enabled", "search", (on) => on);
+  set("describe", "enabled", "describe", (on) => on);
+  const text = (value: string) => value.trim() || null;
+  set("describe", "server", "server", text);
+  set("describe", "model", "model", text);
+  return patch;
+}
+
+const about = (text: string): string => (read(text) === 1 ? "1 day" : `${text.trim()} days`);
+
+/** In words, what a choice of days means. */
+export function meaning(form: Pick<GeneralForm, "keep" | "motion" | "events">): string {
+  const all = form.keep.trim() === "" ? Infinity : read(form.keep);
+  const longer = (
+    [
+      ["events", form.events],
+      ["motion", form.motion],
+    ] as const
+  ).filter(([, days]) => days.trim() !== "" && (all === Infinity || read(days) > all));
+  const first =
+    all === Infinity
+      ? "Everything stays as long as there is space. When the disk is full, the oldest recordings are overwritten."
+      : all === 0
+        ? "Recordings without anything in them are deleted after ten minutes."
+        : `Everything stays for ${about(form.keep)}, less if the disk is full.`;
+  const rest = longer.map(([what, days]) =>
+    all === Infinity
+      ? `Those with ${what} are overwritten last, for ${about(days)}.`
+      : `Those with ${what} stay for ${about(days)}.`,
+  );
+  return [first, ...rest].join(" ");
+}

@@ -3,6 +3,7 @@
   import { untrack } from "svelte";
   import type { Overview } from "./api.ts";
   import { type ObjectName, OBJECTS } from "./events.ts";
+  import Days from "./Days.svelte";
   import Header from "./Header.svelte";
   import Icon from "./Icon.svelte";
   import { menu } from "./menu.svelte.ts";
@@ -25,6 +26,7 @@
     type Trial,
     tryCamera,
   } from "./setup.ts";
+  import { meaning, read } from "./settings.ts";
   import Switch from "./Switch.svelte";
 
   interface Props {
@@ -66,6 +68,18 @@
     if (!form || name) return name ?? "";
     return ownName ? form.name.trim() : shortName(form.title, taken);
   }
+
+  const usualDays = (days: number | null, otherwise: string) => (days ? String(days) : otherwise);
+  /** What counts for this camera in the end. */
+  const kept = $derived.by(() => {
+    const of = (own: string | undefined, all: number | null | undefined) => (own === "auto" ? "" : own || String(all ?? ""));
+    const d = setup?.defaults;
+    return {
+      keep: of(form?.keep, d?.keep_days),
+      motion: of(form?.motion, d?.keep_motion_days),
+      events: of(form?.events, d?.keep_events_days),
+    };
+  });
 
   const SURE = ["30", "40", "50", "60", "70", "80", "90"];
   const sures = $derived([...new Set([...SURE, ...(form?.sure ? [form.sure] : [])])].sort((a, b) => Number(a) - Number(b)));
@@ -128,7 +142,8 @@
     if (!form.main.trim()) return void (problem = "Enter the address of the main stream.");
     if (!name && !form.title.trim()) return void (problem = "Give the camera a name.");
     if (form.detect && !form.objects.length) return void (problem = "Choose what to look for, or switch detection off.");
-    if (form.keep && !(Number(form.keep.replace(",", ".")) > 0)) return void (problem = "Days have to be a number above zero.");
+    const days = [form.keep, form.motion, form.events].filter((d) => d && d !== "auto").map(read);
+    if (!days.every((d) => d >= 0)) return void (problem = "Days have to be a number.");
     busy = true;
     problem = "";
     try {
@@ -349,16 +364,21 @@
 
     <section class="card">
       <h2>Recordings</h2>
-      <label class="field narrow"
-        >Keep for days
-        <input
-          class="input"
-          inputmode="decimal"
-          placeholder={setup.defaults.keep_days ? `${setup.defaults.keep_days}, as other cameras` : "As long as there is space"}
-          bind:value={form.keep}
-        />
-        <span class="small mute">Older ones are deleted, sooner if the disk is full.</span>
-      </label>
+      <div class="field">
+        All recordings
+        <Days label="All recordings" bind:value={form.keep} auto="auto" usual="As usual" first={usualDays(setup.defaults.keep_days, "14")} />
+      </div>
+      {#if form.detect || !name}
+        <div class="field">
+          With events
+          <Days label="With events" bind:value={form.events} auto="auto" autoLabel="Same" usual="As usual" first={usualDays(setup.defaults.keep_events_days, "30")} />
+        </div>
+        <div class="field">
+          With motion
+          <Days label="With motion" bind:value={form.motion} auto="auto" autoLabel="Same" usual="As usual" first={usualDays(setup.defaults.keep_motion_days, "14")} />
+        </div>
+      {/if}
+      <p class="small mute">{meaning(kept)} <a class="link" href="#settings/recordings">Change for all cameras</a></p>
     </section>
 
     {#if problem}<p class="card problem red" role="alert">{problem}</p>{/if}

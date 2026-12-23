@@ -3,10 +3,7 @@
   import Cat from "./Cat.svelte";
   import Icon, { type IconName } from "./Icon.svelte";
   import { menu } from "./menu.svelte.ts";
-  import { choosePreviews, previews } from "./previews.svelte.ts";
-  import { PREVIEWS } from "./previews.ts";
   import { percent } from "./system.ts";
-  import { getTheme, setTheme, THEMES } from "./theme.ts";
 
   interface Props {
     app: string;
@@ -17,26 +14,7 @@
   }
   let { app, overview, page, onlogout }: Props = $props();
 
-  let theme = $state(getTheme());
   let drawer = $state<HTMLDialogElement>();
-  let settings = $state<HTMLDialogElement>();
-
-  const NAMES = { system: "Auto", light: "Light", dark: "Dark" };
-  const MOVING = { auto: "Auto", all: "All", still: "Still" };
-  const KEYS = [
-    ["Space", "Pause or play"],
-    ["← →", "10 seconds back or forward"],
-    [", .", "One picture back or forward"],
-    ["G", "Go to a day and time"],
-    ["L", "Go to live"],
-    ["E", "All events of this camera"],
-    ["P N", "Previous and next event"],
-    ["S", "Save video or picture"],
-    ["I O", "Start and end of what is saved"],
-    ["F", "Full screen"],
-    ["1 to 99", "Show the camera with this number"],
-    ["Esc", "Back to the page before"],
-  ];
 
   const detected = $derived(Boolean(overview.analyzer?.seen_ms));
   const pages = $derived<[name: string, title: string, shown: boolean][]>([
@@ -50,6 +28,7 @@
     ["zones", "Zones", true],
     ["storage", "Storage", true],
     ["system", "System", true],
+    ["settings", "Settings", true],
   ];
   /** The processor, the graphics card if there is one, and the disk with the recordings. */
   const loads = $derived(
@@ -106,14 +85,6 @@
   <hr />
   {@render links(TOOLS)}
   <div class="end">
-    <button
-      class="item"
-      type="button"
-      onclick={() => {
-        menu.open = false;
-        settings?.showModal();
-      }}><Icon name="settings" size={20} /><span>Settings</span></button
-    >
     {#if onlogout}
       <button class="item" type="button" onclick={onlogout}><Icon name="logout" size={20} /><span>Log out</span></button>
     {/if}
@@ -125,46 +96,6 @@
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
 <dialog class="drawer" aria-label="Menu" bind:this={drawer} onclose={() => (menu.open = false)} onclick={outside}>
   <nav>{@render content()}</nav>
-</dialog>
-
-<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
-<dialog bind:this={settings} class="card settings" aria-labelledby="settings" onkeydown={(e) => e.stopPropagation()} onclick={outside}>
-  <div class="inside">
-    <h2 id="settings">Settings</h2>
-    <h3>Colours</h3>
-    <div class="choice" role="group" aria-label="Colours">
-      {#each THEMES as name (name)}
-        <button
-          type="button"
-          aria-pressed={theme === name}
-          onclick={() => {
-            theme = name;
-            setTheme(name);
-          }}>{NAMES[name]}</button
-        >
-      {/each}
-    </div>
-    <h3>Moving pictures</h3>
-    <div class="choice" role="group" aria-label="Moving pictures">
-      {#each PREVIEWS as name (name)}
-        <button type="button" aria-pressed={previews.choice === name} onclick={() => choosePreviews(name)}
-          >{MOVING[name]}</button
-        >
-      {/each}
-    </div>
-    <p class="small mute">
-      Auto saves power: with more than 9 cameras, only those with motion or under the pointer move. The others are
-      renewed every few seconds.
-    </p>
-    <h3 class="desk">Keyboard shortcuts</h3>
-    <dl class="desk">
-      {#each KEYS as [name, what] (name)}
-        <dt>{name}</dt>
-        <dd>{what}</dd>
-      {/each}
-    </dl>
-    <button class="button main" type="button" onclick={() => settings?.close()}>Close</button>
-  </div>
 </dialog>
 
 <style>
@@ -272,38 +203,6 @@
     border: 0;
     background: none;
   }
-  .settings {
-    width: min(440px, 100% - 32px);
-    padding: 0;
-  }
-  .inside {
-    padding: 24px;
-  }
-  h3 {
-    margin: 22px 0 8px;
-    font-size: 15px;
-    font-weight: 500;
-  }
-  .inside p {
-    margin-top: 8px;
-  }
-  dl {
-    display: grid;
-    grid-template-columns: auto 1fr;
-    gap: 8px 20px;
-    margin: 0;
-  }
-  dt {
-    font-weight: 500;
-  }
-  dd {
-    margin: 0;
-    color: var(--mute);
-  }
-  .button {
-    width: 100%;
-    margin-top: 24px;
-  }
   /* Between a phone and a large screen, words are below the pictures. */
   @media (min-width: 761px) and (max-width: 1179px) {
     .side {
@@ -334,8 +233,7 @@
     }
   }
   @media (max-width: 760px) {
-    .side,
-    .desk {
+    .side {
       display: none;
     }
   }

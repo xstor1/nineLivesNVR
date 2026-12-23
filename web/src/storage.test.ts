@@ -14,6 +14,8 @@ const camera = (more: Partial<Usage> = {}): Usage => ({
   day_ms: DAY,
   oldest_ms: NOW - 10 * DAY,
   keep_days: null,
+  keep_motion_days: null,
+  keep_events_days: null,
   ...more,
 });
 const storage = (cameras: Usage[], max: number | null = null) => ({

@@ -9,7 +9,26 @@ export interface Glimpse {
 }
 
 /** Some 1 MB each. */
-const MOST = 40;
+export const MOST = 60;
+/** The video of the open camera needs the connection, too. */
+const AT_ONCE = 2;
+
+let running = 0;
+const waiting: (() => void)[] = [];
+
+/** Runs only a few of many at the same time, in the order they came. */
+export async function inTurn<T>(work: () => Promise<T>): Promise<T> {
+  if (running >= AT_ONCE) await new Promise<void>((next) => waiting.push(next));
+  else running++;
+  try {
+    return await work();
+  } finally {
+    // Whoever waits takes this place.
+    const next = waiting.shift();
+    if (next) next();
+    else running--;
+  }
+}
 
 /** Those used last, so that going back and forth does not load them again. */
 export class Glimpses {

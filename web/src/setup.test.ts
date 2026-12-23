@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { advice, type CameraSetup, formOf, groupsOf, moved, patchOf, type Seen, shortName } from "./setup.ts";
 
-const defaults = { keep_days: 7, detect: true, objects: ["person", "cat"] as const, min_score: null };
+const defaults = { keep_days: 7, keep_motion_days: null, keep_events_days: null, detect: true, objects: ["person", "cat"] as const, min_score: null };
 const usual = { ...defaults, objects: [...defaults.objects] };
 const gate: CameraSetup = {
   name: "gate",
@@ -15,6 +15,8 @@ const gate: CameraSetup = {
   has_password: true,
   transport: "tcp",
   keep_days: null,
+  keep_motion_days: null,
+  keep_events_days: null,
   detect: { min_score: 0.7 },
 };
 
@@ -27,11 +29,12 @@ test("names for files come from the title", () => {
 test("only what changed is sent", () => {
   const before = formOf(gate, usual);
   assert.deepEqual(patchOf({ ...before }, before, false), {});
-  const after = { ...before, title: " Gate ", sub: "rtsp://10.0.0.1/sub", keep: "1,5", detect: false, sure: "" };
+  const after = { ...before, title: " Gate ", sub: "rtsp://10.0.0.1/sub", keep: "1,5", events: "auto", detect: false, sure: "" };
   assert.deepEqual(patchOf(after, before, false), {
     title: "Gate",
     sub: "rtsp://10.0.0.1/sub",
     keep_days: 1.5,
+    keep_events_days: "auto",
     detect: { enabled: false, min_score: null },
   });
   const cleared = patchOf({ ...before, username: "", groups: [], objects: ["cat", "person"] }, before, false);
