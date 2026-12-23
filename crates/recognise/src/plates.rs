@@ -5,7 +5,7 @@ use std::path::Path;
 use anyhow::{Result, ensure};
 use gpu::{PlainModel, Runtime};
 
-use crate::photo::{Photo, planes};
+use crate::photo::{Scene, planes, within};
 use crate::{Facts, load};
 
 /// The detector gives low numbers, 0.11 to 0.15 for plates that can be read.
@@ -36,8 +36,14 @@ pub struct Plates {
     read: Facts,
 }
 
-/// The likely places of plates, the best first.
-fn places(scores: &[f32], boxes: &[f32], width: f32, height: f32) -> Vec<[f32; 4]> {
+fn on_vehicle(middle: [f32; 2], vehicle: [f32; 4]) -> bool {
+    let place = within(middle, vehicle);
+    place.iter().all(|v| (0.0..=1.0).contains(v))
+}
+
+/// The likely places of the plate of the vehicle, the best first.
+fn places(scores: &[f32], boxes: &[f32], scene: &Scene) -> Vec<[f32; 4]> {
+    let (width, height) = (scene.photo.width as f32, scene.photo.height as f32);
     let mut found: Vec<(f32, [f32; 4])> = scores
         .iter()
         .zip(boxes.as_chunks::<4>().0)
@@ -48,6 +54,7 @@ fn places(scores: &[f32], boxes: &[f32], width: f32, height: f32) -> Vec<[f32; 4
             (score, [x * width - w / 2.0, y * height - h / 2.0, w, h])
         })
         .filter(|(_, [_, _, w, h])| *h >= LEAST_HEIGHT && SHAPES.contains(&(w / h)))
+        .filter(|(_, area)| scene.owns(*area, on_vehicle))
         .collect();
     found.sort_by(|a, b| b.0.total_cmp(&a.0));
     found
@@ -88,8 +95,9 @@ impl Plates {
         })
     }
 
-    /// The plate of the vehicle on the picture, if it can be read.
-    pub fn read(&mut self, photo: &Photo) -> Result<Option<Plate>> {
+    /// The plate of the vehicle this is about, if it can be read.
+    pub fn read(&mut self, scene: &Scene) -> Result<Option<Plate>> {
+        let photo = &scene.photo;
         let (height, width) = (self.find.input[2] as usize, self.find.input[3] as usize);
         let whole = [0.0, 0.0, photo.width as f32, photo.height as f32];
         let picture = planes(&photo.part(whole, width, height), [0, 1, 2]);
@@ -100,7 +108,7 @@ impl Plates {
         let alphabet: Vec<char> = self.read.alphabet.chars().collect();
         let (height, width) = (self.read.input[1] as usize, self.read.input[2] as usize);
         let mut best: Option<Plate> = None;
-        for area in places(scores, boxes, whole[2], whole[3]) {
+        for area in places(scores, boxes, scene) {
             let letters = photo.part(area, width, height);
             let letters = letters.into_iter().flatten().map(f32::round).collect();
             let chances = self.reader.run(&self.read.input, letters)?;
@@ -118,6 +126,7 @@ impl Plates {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Photo;
 
     #[test]
     fn only_places_that_look_like_a_plate_are_read() {
@@ -131,11 +140,22 @@ mod tests {
             [0.5, 0.5, 0.03, 0.01],
             [0.5, 0.5, 0.9, 0.05],
         ];
-        let found = places(&scores, boxes.as_flattened(), 400.0, 300.0);
+        let mut scene = Scene {
+            photo: Photo::new(400, 300, vec![0; 360_000]).unwrap(),
+            object: [0.0, 0.0, 400.0, 300.0],
+            others: vec![],
+        };
+        let found = places(&scores, boxes.as_flattened(), &scene);
         assert_eq!(found.len(), 2, "{found:?}");
         let near = |a: [f32; 4], b: [f32; 4]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.01);
         assert!(near(found[0], [60.0, 225.0, 80.0, 30.0]), "{found:?}");
         assert!(near(found[1], [160.0, 135.0, 80.0, 30.0]), "{found:?}");
+        // The better one is on the car in front, the other one could be on both.
+        scene.object = [150.0, 0.0, 250.0, 300.0];
+        let own = places(&scores, boxes.as_flattened(), &scene);
+        assert_eq!(own, found[1..]);
+        scene.others = vec![[0.0, 100.0, 220.0, 200.0]];
+        assert!(places(&scores, boxes.as_flattened(), &scene).is_empty());
     }
 
     #[test]

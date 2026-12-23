@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, ensure};
@@ -64,6 +64,9 @@ pub struct Describer {
     pub stop: Arc<AtomicBool>,
     pub settings: config::Describe,
     pub recording: Option<Recording>,
+    /// Number of the event that is being described, or 0. If that ends in a crash,
+    /// it is not tried again.
+    pub doing: AtomicI64,
 }
 
 /// Whatever else it may be. Without these the model would have to call a coat
@@ -356,6 +359,11 @@ impl Describer {
     fn work(&self, ask: impl Fn(&Value) -> Result<String, Trouble>) -> Result<()> {
         let same = same_file(&self.path)?;
         let mut events = Events::open(&self.path)?;
+        let crashed = self.doing.swap(0, Ordering::Relaxed);
+        if crashed != 0 {
+            events.described(crashed, None, None)?;
+            lock(&self.state.analyzer).describe.failed += 1;
+        }
         let mut patience = PATIENCE;
         let mut tries: HashMap<i64, u32> = HashMap::new();
         let mut refused = 0;
@@ -366,6 +374,7 @@ impl Describer {
                 self.sleep(IDLE);
                 continue;
             };
+            self.doing.store(event.id, Ordering::Relaxed);
             let sharp = self.sharp(&event);
             let pictures = chosen(&sights, sharp.as_ref());
             let question = question(self.settings.model.as_deref(), &pictures);
@@ -373,6 +382,7 @@ impl Describer {
             let answer = ask(&question)
                 .and_then(|answer| understand(&answer, event.object).map_err(Trouble::Useless));
             let took = started.elapsed();
+            self.doing.store(0, Ordering::Relaxed);
             if self.stopping() {
                 break;
             }
@@ -590,6 +600,7 @@ mod tests {
                 model: None,
             },
             recording: None,
+            doing: AtomicI64::new(0),
         }
     }
 

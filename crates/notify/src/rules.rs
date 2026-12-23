@@ -9,7 +9,7 @@ use events::Event;
 use index::{CameraStatus, RecorderStatus, State};
 use serde_json::{Value, json};
 
-use crate::follow::{Follower, checked};
+use crate::follow::{Follower, checked, settled};
 use crate::title;
 
 /// Cameras drop out for a moment all the time.
@@ -63,6 +63,8 @@ pub fn trial(rule: &Notify) -> Message {
 
 #[derive(Debug, Default)]
 pub struct Rules {
+    /// The rules as they were the last time.
+    known: Option<Vec<Notify>>,
     /// When a rule was last used for a camera.
     told: HashMap<(String, String), i64>,
     /// Troubles that have been reported, with the first moment they were seen.
@@ -107,10 +109,24 @@ impl Rules {
         follower: &mut Follower,
     ) -> Vec<Message> {
         let mut messages = Vec::new();
-        let rules = || config.notify.iter().filter(|r| r.enabled && r.events);
+        let rules = config.notify.iter().filter(|r| r.enabled && r.events);
+        let rules: Vec<_> = rules.collect();
+        // Whoever sets up a rule wants to hear about what comes, not what has been.
+        if let Some(known) = &self.known {
+            for rule in rules.iter().filter(|r| !known.contains(r)) {
+                for followed in follower.open.values_mut() {
+                    followed.done.insert(rule.name.clone());
+                }
+            }
+        }
+        self.known = Some(rules.iter().map(|r| (*r).clone()).collect());
         for followed in follower.open.values_mut() {
             let event = &followed.event;
-            for rule in rules() {
+            // It is only kept in case that it goes on.
+            if settled(event, now_ms) {
+                continue;
+            }
+            for rule in &rules {
                 if followed.done.contains(&rule.name) || !wants(rule, event) {
                     continue;
                 }
@@ -179,11 +195,19 @@ impl Rules {
                 tell(&b.title, &b.text, b, false);
             }
         }
-        // Cameras that were removed.
-        let known = |key: &String| broken.iter().any(|(b, _)| b.key == *key);
+        // Except for cameras that were removed. While the recorder does not run,
+        // nothing is known about them, so what has been told still holds.
+        let known = |key: &String| {
+            let cameras = cameras.iter().map(|(name, _)| trouble_of(name));
+            broken.iter().any(|(b, _)| b.key == *key) || cameras.into_iter().any(|k| k == *key)
+        };
         self.troubles.retain(|key, _| known(key));
         messages
     }
+}
+
+fn trouble_of(camera: &str) -> String {
+    format!("camera {camera}")
 }
 
 fn broken(
@@ -219,7 +243,7 @@ fn broken(
     for (name, status) in cameras.iter().filter(|_| !silent) {
         let title = camera_title(config, name);
         let broken = Broken {
-            key: format!("camera {name}"),
+            key: trouble_of(name),
             camera: Some(name.clone()),
             title: format!("{title} is not being recorded"),
             again: format!("{title} is recorded again"),
@@ -390,6 +414,65 @@ mod tests {
         put(&mut f.db, inside);
         let messages = f.look(T0 + 2000);
         assert_eq!(messages[0].text, "Seen at 21:30 in Drive.");
+    }
+
+    #[test]
+    fn an_event_that_goes_on_can_still_enter_a_zone() {
+        let mut f = Fixture::new("zones = [\"Drive\"]", false);
+        let state = |end_ms, zones: &[&str]| Event {
+            end_ms,
+            zones: zones.iter().map(|z| (*z).to_owned()).collect(),
+            ..event(1, T0)
+        };
+        put(&mut f.db, state(Some(T0 + 1000), &[]));
+        assert_eq!(f.look(T0 + 2000), []);
+        assert_eq!(f.look(T0 + 400_000), []);
+        put(&mut f.db, state(None, &["Drive"]));
+        assert_eq!(f.look(T0 + 401_000).len(), 1);
+        assert_eq!(f.look(T0 + 402_000), []);
+    }
+
+    #[test]
+    fn a_new_rule_tells_nothing_about_the_past() {
+        let mut f = Fixture::new("objects = [\"cat\"]", false);
+        put(&mut f.db, event(1, T0));
+        assert_eq!(f.look(T0 + 1000), []);
+        // Now it is about everything.
+        f.config = config("", false);
+        assert_eq!(f.look(T0 + 2000), []);
+        put(&mut f.db, event(2, T0 + 2500));
+        assert_eq!(f.look(T0 + 3000).len(), 1);
+    }
+
+    #[test]
+    fn troubles_of_a_camera_outlast_a_restart_of_the_recorder() {
+        let mut f = Fixture::new("troubles = true", false);
+        let camera = |state| {
+            let status = CameraStatus {
+                state,
+                ..Default::default()
+            };
+            [("gate".to_owned(), status)]
+        };
+        let mut look = |after_s: i64, recorder_s: i64, state| {
+            let now = T0 + after_s * 1000;
+            let recorder = RecorderStatus {
+                heartbeat_ms: T0 + recorder_s * 1000,
+                ..Default::default()
+            };
+            let told = f.rules.troubles(now, &f.config, &recorder, &camera(state));
+            told.into_iter().map(|m| m.title).collect::<Vec<_>>()
+        };
+        assert_eq!(look(0, 0, State::Waiting), [""; 0]);
+        let broken = "Front gate is not being recorded";
+        assert_eq!(look(130, 130, State::Waiting), [broken]);
+        // The recorder is away for a while. It is not told a second time.
+        assert_eq!(look(230, 130, State::Waiting), [""; 0]);
+        assert_eq!(look(240, 240, State::Waiting), [""; 0]);
+        assert_eq!(look(400, 400, State::Waiting), [""; 0]);
+        assert_eq!(look(500, 400, State::Waiting), [""; 0]);
+        let works = "Front gate is recorded again";
+        assert_eq!(look(510, 510, State::Recording), [works]);
     }
 
     #[test]

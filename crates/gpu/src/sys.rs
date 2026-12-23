@@ -101,6 +101,7 @@ pub const SURFACE_NV12: c_int = 0;
 pub const PREFER_CUVID: c_ulong = 4;
 pub const DEINTERLACE_WEAVE: c_int = 0;
 pub const DEINTERLACE_BOB: c_int = 1;
+pub const PACKET_END_OF_STREAM: c_ulong = 1;
 pub const PACKET_TIMESTAMP: c_ulong = 2;
 pub const PACKET_DISCONTINUITY: c_ulong = 4;
 pub const PACKET_END_OF_PICTURE: c_ulong = 8;

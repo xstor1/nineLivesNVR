@@ -25,7 +25,7 @@ pub use index::{Error, Result};
 pub const CONSTRAINT: rusqlite::ErrorCode = rusqlite::ErrorCode::ConstraintViolation;
 pub use overview::Mark;
 pub use people::{KnownPlate, People, Person, plain_plate, same_plate};
-pub use recognised::{FaceSeen, PlateSeen, Recognised};
+pub use recognised::{FaceSeen, Look, PlateSeen, Recognised};
 pub use search::{MOST_PICTURES, Picture};
 pub use status::{
     AnalyzerStatus, DescribeStatus, DetectState, DetectStatus, Histogram, RecogniseStatus,
@@ -129,6 +129,35 @@ const MIGRATIONS: &[&str] = &[
         text    TEXT    NOT NULL,
         sure    REAL    NOT NULL
     );
+",
+    // The pictures go to the end. Before the other columns they had to be read
+    // whenever somebody only wanted to know who it was.
+    "
+    ALTER TABLE look ADD COLUMN moments TEXT NOT NULL DEFAULT '[]';
+    CREATE TABLE new_face (
+        event    INTEGER PRIMARY KEY,
+        time_ms  INTEGER NOT NULL,
+        person   INTEGER,
+        likeness REAL    NOT NULL,
+        quality  REAL    NOT NULL,
+        vector   BLOB    NOT NULL,
+        jpeg     BLOB    NOT NULL
+    );
+    INSERT INTO new_face SELECT event, time_ms, person, likeness, quality, vector, jpeg FROM face;
+    DROP TABLE face;
+    ALTER TABLE new_face RENAME TO face;
+    CREATE INDEX face_by_person ON face (person);
+    CREATE TABLE new_plate (
+        event   INTEGER PRIMARY KEY,
+        time_ms INTEGER NOT NULL,
+        text    TEXT    NOT NULL,
+        sure    REAL    NOT NULL,
+        votes   REAL    NOT NULL,
+        jpeg    BLOB    NOT NULL
+    );
+    INSERT INTO new_plate SELECT event, time_ms, text, sure, sure, jpeg FROM plate;
+    DROP TABLE plate;
+    ALTER TABLE new_plate RENAME TO plate;
 ",
 ];
 
@@ -406,9 +435,20 @@ impl Events {
                 Change::Event(e) => {
                     let zones = serde_json::to_string(&e.zones).unwrap_or_else(|_| "[]".into());
                     let a = e.area;
+                    // Once the language model has seen it, the kind is no longer up
+                    // to the detection, which would only repeat its mistake.
                     tx.prepare_cached(&format!(
-                        "INSERT OR REPLACE INTO event ({COLUMNS}) \
-                         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)"
+                        "INSERT INTO event ({COLUMNS}) \
+                         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) \
+                         ON CONFLICT (id) DO UPDATE SET \
+                         object = CASE WHEN EXISTS \
+                             (SELECT 1 FROM description WHERE event = excluded.id) \
+                             THEN object ELSE excluded.object END, \
+                         camera = excluded.camera, start_ms = excluded.start_ms, \
+                         last_ms = excluded.last_ms, end_ms = excluded.end_ms, \
+                         score = excluded.score, best_ms = excluded.best_ms, \
+                         x = excluded.x, y = excluded.y, w = excluded.w, h = excluded.h, \
+                         zones = excluded.zones"
                     ))?
                     .execute(params![
                         e.id,
@@ -425,6 +465,11 @@ impl Events {
                         a.h,
                         zones
                     ])?;
+                    if e.end_ms.is_none() {
+                        // It goes on after all, so it is looked at once more.
+                        let sql = "UPDATE look SET ended = 0 WHERE event = ? AND ended";
+                        tx.prepare_cached(sql)?.execute([e.id])?;
+                    }
                 }
                 Change::Point(event, p) => {
                     let a = p.area;

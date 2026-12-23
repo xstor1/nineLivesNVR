@@ -194,6 +194,28 @@ fn pictures_sent_out_of_order_are_put_in_order() {
 
 #[test]
 #[ignore = "needs a graphics card"]
+fn the_last_pictures_need_not_wait_for_more() {
+    let (cuda, _, pool) = card();
+    let sums = expected(include_str!("data/h264-reorder.crc"));
+    let stream = frames(include_bytes!("data/h264-reorder.bin"), |b| b & 31 == 9);
+    let times = include_str!("data/h264-reorder.pts").lines();
+    let times: Vec<i64> = times.map(|l| l.parse().unwrap()).collect();
+    let mut decoder = Decoder::new(&cuda, Codec::H264, pool, |_| true).unwrap();
+    for (frame, time) in stream.iter().zip(&times) {
+        decoder.push(frame, *time).unwrap();
+    }
+    let last = decoder.finish().unwrap();
+    assert!(!last.is_empty(), "something has waited");
+    for picture in &last {
+        let sum = adler32(&picture.image.download().unwrap());
+        assert_eq!(sum, sums[picture.timestamp as usize]);
+    }
+    let newest = last.iter().map(|p| p.timestamp).max();
+    assert_eq!(newest, times.iter().copied().max());
+}
+
+#[test]
+#[ignore = "needs a graphics card"]
 fn copies_only_wanted_pictures_and_counts_the_rest() {
     let cuda = Cuda::open(0).unwrap();
     let pool = Pool::new(&cuda, 2);

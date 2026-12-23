@@ -10,6 +10,30 @@ pub struct Photo {
     pub pixels: Vec<u8>,
 }
 
+/// A picture of one object, with everything that is on it.
+pub struct Scene {
+    pub photo: Photo,
+    /// Left, top, width and height of the object in pixels.
+    pub object: [f32; 4],
+    /// Other objects of the same kind, whose faces and plates do not count.
+    pub others: Vec<[f32; 4]>,
+}
+
+impl Scene {
+    /// Whether something at this place belongs to the object and to no other one.
+    /// `at` says whether it can belong to an object at that place.
+    pub(crate) fn owns(&self, area: [f32; 4], at: impl Fn([f32; 2], [f32; 4]) -> bool) -> bool {
+        let middle = [area[0] + area[2] / 2.0, area[1] + area[3] / 2.0];
+        at(middle, self.object) && !self.others.iter().any(|o| at(middle, *o))
+    }
+}
+
+/// Where a point is within an area, from 0 to 1 in both directions.
+pub(crate) fn within([x, y]: [f32; 2], area: [f32; 4]) -> [f32; 2] {
+    let place = |at: f32, start: f32, size: f32| (at - start) / size.max(1.0);
+    [place(x, area[0], area[2]), place(y, area[1], area[3])]
+}
+
 /// Places for one new pixel, at most in each direction.
 const FINEST: usize = 8;
 

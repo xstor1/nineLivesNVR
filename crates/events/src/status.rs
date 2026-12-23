@@ -163,6 +163,9 @@ pub struct RecogniseStatus {
     pub faces: u64,
     pub plates: u64,
     pub seconds: f64,
+    /// Events nobody has looked at yet, and those that had to wait for too long.
+    pub waiting: u32,
+    pub dropped: u64,
     /// Pictures of people on which no face can be seen, by number.
     pub faceless: Vec<i64>,
 }

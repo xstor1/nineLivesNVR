@@ -1,13 +1,18 @@
 //! Number plates and faces of events.
 //!
 //! An event is looked at twice: soon after it has begun, because a car may stay for
-//! days, and again after its end.
+//! days, and again after its end. The second time only at other moments.
 
 use config::Object;
+use rusqlite::TransactionBehavior::Immediate;
 use rusqlite::{OptionalExtension, Row, params};
 use serde::Serialize;
 
-use crate::{Event, Events, Result, event, read};
+use crate::{Area, Event, Events, Result, area, event, read};
+
+/// Events that go on longer than this do not hide others any more, unless they are
+/// still open.
+const LONG_MS: i64 = 86_400_000;
 
 /// What was recognised in an event.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
@@ -38,7 +43,22 @@ pub struct PlateSeen {
     pub time_ms: i64,
     pub jpeg: Vec<u8>,
     pub text: String,
+    /// Of the best reading.
     pub sure: f32,
+    /// The sum of all readings that agree.
+    pub votes: f32,
+}
+
+/// One look at an event.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Look {
+    /// The event had ended.
+    pub ended: bool,
+    /// All moments that have been looked at, also before.
+    pub moments: Vec<i64>,
+    /// `None` leaves what was known.
+    pub face: Option<FaceSeen>,
+    pub plate: Option<PlateSeen>,
 }
 
 /// What [`event`] reads after the description.
@@ -64,6 +84,11 @@ fn from_bytes(bytes: &[u8]) -> Vec<f32> {
     numbers.map(|b| f32::from_le_bytes(*b)).collect()
 }
 
+fn names(objects: &[Object]) -> String {
+    let names: Vec<_> = objects.iter().map(|o| format!("'{}'", o.name())).collect();
+    names.join(",")
+}
+
 /// The number plate as it is compared: O and 0, I and 1 look the same.
 pub(crate) const PLAIN: &str = "replace(replace(text, 'O', '0'), 'I', '1')";
 
@@ -78,8 +103,7 @@ impl Events {
         since: i64,
         before: i64,
     ) -> Result<Option<(Event, bool)>> {
-        let names: Vec<_> = objects.iter().map(|o| format!("'{}'", o.name())).collect();
-        let names = names.join(",");
+        let names = names(objects);
         let sql = format!(
             "SELECT {} FROM event WHERE id = (SELECT max(id) FROM ( \
                SELECT id FROM event WHERE start_ms > ?1 AND start_ms < ?2 \
@@ -101,6 +125,51 @@ impl Events {
         }))
     }
 
+    /// How many events in this time nobody has looked at yet.
+    pub fn unlooked_count(&self, objects: &[Object], after: i64, until: i64) -> Result<u32> {
+        let sql = format!(
+            "SELECT count(*) FROM event WHERE start_ms > ? AND start_ms <= ? \
+             AND object IN ({}) \
+             AND NOT EXISTS (SELECT 1 FROM look WHERE look.event = event.id)",
+            names(objects)
+        );
+        self.conn
+            .prepare_cached(&sql)?
+            .query_row([after, until], |r| r.get(0))
+    }
+
+    /// Moments of the event that were looked at.
+    pub fn looked_at(&self, event: i64) -> Result<Vec<i64>> {
+        let sql = "SELECT moments FROM look WHERE event = ?";
+        let text: Option<String> = self.conn.query_row(sql, [event], |r| r.get(0)).optional()?;
+        Ok(text.map_or_else(Vec::new, |t| serde_json::from_str(&t).unwrap_or_default()))
+    }
+
+    /// Where other objects of these kinds were on the same picture: the places
+    /// before and after this moment.
+    pub fn others(&self, event: &Event, objects: &[Object], ms: i64) -> Result<Vec<Area>> {
+        let sql = format!(
+            "WITH seen AS (SELECT id FROM event \
+               WHERE camera = ?1 AND id != ?2 AND object IN ({}) AND start_ms <= ?3 \
+               AND start_ms > ?4 AND last_ms >= ?3 \
+             UNION SELECT id FROM event \
+               WHERE end_ms IS NULL AND camera = ?1 AND id != ?2 AND object IN ({}) \
+               AND start_ms <= ?3) \
+             SELECT x, y, w, h FROM seen JOIN point ON point.event = seen.id \
+               AND time_ms IN ( \
+                 (SELECT max(time_ms) FROM point WHERE event = seen.id AND time_ms <= ?3), \
+                 (SELECT min(time_ms) FROM point WHERE event = seen.id AND time_ms > ?3))",
+            names(objects),
+            names(objects)
+        );
+        self.conn
+            .prepare_cached(&sql)?
+            .query_map(params![event.camera, event.id, ms, ms - LONG_MS], |r| {
+                area(r, 0)
+            })?
+            .collect()
+    }
+
     pub fn face(&self, event: i64) -> Result<Option<FaceSeen>> {
         let sql = "SELECT time_ms, jpeg, vector, quality, person, likeness FROM face \
                    WHERE event = ?";
@@ -119,35 +188,32 @@ impl Events {
     }
 
     pub fn plate(&self, event: i64) -> Result<Option<PlateSeen>> {
-        let sql = "SELECT time_ms, jpeg, text, sure FROM plate WHERE event = ?";
+        let sql = "SELECT time_ms, jpeg, text, sure, votes FROM plate WHERE event = ?";
         let read = |row: &Row<'_>| {
             Ok(PlateSeen {
                 time_ms: row.get(0)?,
                 jpeg: row.get(1)?,
                 text: row.get(2)?,
                 sure: row.get(3)?,
+                votes: row.get(4)?,
             })
         };
         self.conn.query_row(sql, [event], read).optional()
     }
 
     /// Notes that the event was looked at. What was not found leaves everything as it is.
-    pub fn looked(
-        &mut self,
-        event: i64,
-        ended: bool,
-        face: Option<&FaceSeen>,
-        plate: Option<&PlateSeen>,
-    ) -> Result<()> {
-        let tx = self.conn.transaction()?;
+    pub fn looked(&mut self, event: i64, look: &Look) -> Result<()> {
+        // It reads first. Without this another writer in between would make it fail.
+        let tx = self.conn.transaction_with_behavior(Immediate)?;
         // It may have been deleted in the meantime.
         let there = "SELECT EXISTS (SELECT 1 FROM event WHERE id = ?)";
         if !tx.query_row(there, [event], |r| r.get(0))? {
             return Ok(());
         }
-        let sql = "INSERT OR REPLACE INTO look (event, ended) VALUES (?, ?)";
-        tx.execute(sql, params![event, ended])?;
-        if let Some(f) = face {
+        let moments = serde_json::to_string(&look.moments).unwrap_or_else(|_| "[]".into());
+        let sql = "INSERT OR REPLACE INTO look (event, ended, moments) VALUES (?, ?, ?)";
+        tx.execute(sql, params![event, look.ended, moments])?;
+        if let Some(f) = &look.face {
             tx.execute(
                 "INSERT OR REPLACE INTO face \
                  (event, time_ms, jpeg, vector, quality, person, likeness) \
@@ -163,11 +229,11 @@ impl Events {
                 ],
             )?;
         }
-        if let Some(p) = plate {
+        if let Some(p) = &look.plate {
             tx.execute(
-                "INSERT OR REPLACE INTO plate (event, time_ms, jpeg, text, sure) \
-                 VALUES (?,?,?,?,?)",
-                params![event, p.time_ms, p.jpeg, p.text, p.sure],
+                "INSERT OR REPLACE INTO plate (event, time_ms, jpeg, text, sure, votes) \
+                 VALUES (?,?,?,?,?,?)",
+                params![event, p.time_ms, p.jpeg, p.text, p.sure, p.votes],
             )?;
         }
         tx.commit()
@@ -175,10 +241,12 @@ impl Events {
 
     /// Decides again who all the faces belong to. Returns how many changed.
     pub fn who_is_who(&mut self, who: impl Fn(&[f32]) -> (Option<i64>, f32)) -> Result<usize> {
-        let tx = self.conn.transaction()?;
+        // Comparing takes a while, so nobody has to wait for it.
         let mut changed = Vec::new();
         {
-            let mut statement = tx.prepare("SELECT event, vector, person FROM face")?;
+            let mut statement = self
+                .conn
+                .prepare("SELECT event, vector, person FROM face")?;
             let mut rows = statement.query([])?;
             while let Some(row) = rows.next()? {
                 let vector: Vec<u8> = row.get(1)?;
@@ -188,6 +256,12 @@ impl Events {
                     changed.push((row.get::<_, i64>(0)?, person, likeness));
                 }
             }
+        }
+        if changed.is_empty() {
+            return Ok(0);
+        }
+        let tx = self.conn.transaction_with_behavior(Immediate)?;
+        {
             let sql = "UPDATE face SET person = ?, likeness = ? WHERE event = ?";
             let mut update = tx.prepare(sql)?;
             for (event, person, likeness) in &changed {
@@ -238,6 +312,16 @@ mod tests {
             jpeg: vec![2],
             text: text.into(),
             sure: 0.9,
+            votes: 1.7,
+        }
+    }
+
+    fn look(ended: bool, face: Option<FaceSeen>, plate: Option<PlateSeen>) -> Look {
+        Look {
+            ended,
+            moments: vec![],
+            face,
+            plate,
         }
     }
 
@@ -261,19 +345,19 @@ mod tests {
         // The person has only just appeared, and the first car is history.
         assert_eq!(next(&events, 1000, 4000), Some((2, false)));
         events
-            .looked(2, false, None, Some(&plate("1AB2345")))
+            .looked(2, &look(false, None, Some(plate("1AB2345"))))
             .unwrap();
         assert_eq!(next(&events, 1000, 4000), None);
         assert_eq!(next(&events, 0, 4000), Some((1, true)));
         assert_eq!(next(&events, 1000, 4001), Some((4, false)));
         events
-            .looked(4, false, Some(&face([1.0, 0.0])), None)
+            .looked(4, &look(false, Some(face([1.0, 0.0])), None))
             .unwrap();
         // The car leaves days later.
         events.apply(&[seen(2, car, Some(90_000))]).unwrap();
         assert_eq!(next(&events, 80_000, 90_000), None);
         assert_eq!(next(&events, 80_000, 90_001), Some((2, true)));
-        events.looked(2, true, None, None).unwrap();
+        events.looked(2, &look(true, None, None)).unwrap();
         assert_eq!(next(&events, 80_000, 99_000), None);
         // What was found before stays, also when the event is stored again.
         let car = events.get(2).unwrap().unwrap().recognised;
@@ -284,7 +368,7 @@ mod tests {
 
         // An event that is gone does not come back.
         events
-            .looked(9, true, Some(&face([1.0, 0.0])), None)
+            .looked(9, &look(true, Some(face([1.0, 0.0])), None))
             .unwrap();
         assert_eq!(events.face(9).unwrap(), None);
         events.forget_before(i64::MAX, 9).unwrap();
@@ -296,19 +380,115 @@ mod tests {
     }
 
     #[test]
+    fn an_event_that_goes_on_is_looked_at_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut events = Events::open(&dir.path().join("events.db")).unwrap();
+        let person = [Object::Person];
+        let next = |events: &Events| events.unlooked(&person, 0, 99_000).unwrap();
+        events.apply(&[seen(1, person[0], Some(1500))]).unwrap();
+        assert_eq!(events.unlooked_count(&person, 0, 1000).unwrap(), 1);
+        assert_eq!(events.unlooked_count(&person, 1000, 9000).unwrap(), 0);
+        let first = Look {
+            moments: vec![1000, 1500],
+            ..look(true, Some(face([1.0, 0.0])), None)
+        };
+        events.looked(1, &first).unwrap();
+        assert_eq!(events.unlooked_count(&person, 0, 1000).unwrap(), 0);
+        assert_eq!(events.looked_at(1).unwrap(), [1000, 1500]);
+        assert_eq!(events.looked_at(2).unwrap(), [0; 0]);
+        assert!(next(&events).is_none());
+        // The same person comes back.
+        events.apply(&[seen(1, person[0], None)]).unwrap();
+        assert!(next(&events).is_none());
+        events.apply(&[seen(1, person[0], Some(9000))]).unwrap();
+        assert!(next(&events).unwrap().1);
+        assert_eq!(events.looked_at(1).unwrap(), [1000, 1500]);
+    }
+
+    #[test]
+    fn a_name_can_be_given_while_events_are_stored() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("events.db");
+        let mut events = Events::open(&path).unwrap();
+        let mut store = Events::open(&path).unwrap();
+        events.apply(&[seen(1, Object::Person, None)]).unwrap();
+        let found = look(false, Some(face([1.0, 0.0])), None);
+        events.looked(1, &found).unwrap();
+        // The store writes while the faces are being compared.
+        let store = std::cell::RefCell::new(&mut store);
+        let who = |_: &[f32]| {
+            let event = seen(2, Object::Person, None);
+            store.borrow_mut().apply(&[event]).unwrap();
+            (Some(7), 0.9)
+        };
+        assert_eq!(events.who_is_who(who).unwrap(), 1);
+        assert_eq!(events.face(1).unwrap().unwrap().person, Some(7));
+    }
+
+    #[test]
+    fn others_on_the_same_picture_are_known() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut events = Events::open(&dir.path().join("events.db")).unwrap();
+        let point = |event, time_ms, x| {
+            let area = Area {
+                x,
+                ..Area::default()
+            };
+            let score = 0.9;
+            Change::Point(
+                event,
+                crate::Point {
+                    time_ms,
+                    area,
+                    score,
+                },
+            )
+        };
+        let car = Object::Car;
+        let mut changes = vec![
+            seen(1, car, None),
+            seen(2, car, None),
+            seen(3, car, Some(3500)),
+            seen(4, Object::Person, None),
+        ];
+        for (id, time, x) in [
+            (1, 2000, 0.1),
+            (2, 2000, 0.2),
+            (2, 3000, 0.3),
+            (2, 4000, 0.4),
+            (3, 3000, 0.5),
+            (4, 3000, 0.6),
+        ] {
+            changes.push(point(id, time, x));
+        }
+        events.apply(&changes).unwrap();
+        let first = events.get(1).unwrap().unwrap();
+        let places = |ms| {
+            let others = events.others(&first, &[car], ms).unwrap();
+            let mut places: Vec<_> = others.iter().map(|a| (a.x * 10.0).round()).collect();
+            places.sort_by(f32::total_cmp);
+            places
+        };
+        assert_eq!(places(1500), [0.0; 0]);
+        // One that is still there stays where it was seen last.
+        assert_eq!(places(9000), [4.0]);
+        assert_eq!(places(3200), [3.0, 4.0, 5.0]);
+    }
+
+    #[test]
     fn events_are_found_by_people_and_plates() {
         let dir = tempfile::tempdir().unwrap();
         let mut events = Events::open(&dir.path().join("events.db")).unwrap();
         let changes: Vec<_> = (1..=4).map(|i| seen(i, Object::Person, Some(9))).collect();
         events.apply(&changes).unwrap();
         events
-            .looked(1, true, Some(&face([1.0, 0.0])), None)
+            .looked(1, &look(true, Some(face([1.0, 0.0])), None))
             .unwrap();
         events
-            .looked(2, true, Some(&face([0.0, 1.0])), None)
+            .looked(2, &look(true, Some(face([0.0, 1.0])), None))
             .unwrap();
         events
-            .looked(3, true, None, Some(&plate("5O1 23I")))
+            .looked(3, &look(true, None, Some(plate("5O1 23I"))))
             .unwrap();
         // Somebody is given a name.
         let anna = |v: &[f32]| (v[0] > 0.5).then_some(7);

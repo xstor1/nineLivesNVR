@@ -178,4 +178,31 @@ mod tests {
         events.described(1, Some(&late), Some(Object::Cat)).unwrap();
         assert_eq!(events.get(1).unwrap(), None);
     }
+
+    #[test]
+    fn a_corrected_kind_is_not_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut events = Events::open(&dir.path().join("events.db")).unwrap();
+        let object = |events: &Events| events.get(1).unwrap().unwrap().object;
+        let as_dog = |end_ms| match seen(1, end_ms) {
+            Change::Event(e) => Change::Event(Event {
+                object: Object::Dog,
+                ..e
+            }),
+            other => other,
+        };
+        events.apply(&[seen(1, None)]).unwrap();
+        // Until then the detection may change its mind.
+        events.apply(&[as_dog(Some(2000))]).unwrap();
+        assert_eq!(object(&events), Object::Dog);
+        let said = Description {
+            text: "A cat.".into(),
+            confirmed: true,
+        };
+        events.described(1, Some(&said), Some(Object::Cat)).unwrap();
+        // The cat comes back and its event goes on.
+        events.apply(&[as_dog(None)]).unwrap();
+        assert_eq!(object(&events), Object::Cat);
+        assert_eq!(events.get(1).unwrap().unwrap().end_ms, None);
+    }
 }

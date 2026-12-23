@@ -206,9 +206,12 @@ impl People {
             r.name = r.person.and_then(|p| names.get(&p).cloned());
             if let Some(text) = &r.plate {
                 let text = plain_plate(text);
-                // The right one first, then one that differs a little.
-                let known = plates.iter().find(|p| p.plain == text);
-                let known = known.or_else(|| plates.iter().find(|p| same_plate(&p.plain, &text)));
+                // The right one first, then one that differs a little. If there are
+                // two of those, such as cars of one company, nobody knows which.
+                let known = plates.iter().find(|p| p.plain == text).or_else(|| {
+                    let mut near = plates.iter().filter(|p| same_plate(&p.plain, &text));
+                    near.next().filter(|_| near.next().is_none())
+                });
                 r.plate_name = known.map(|p| p.name.clone());
             }
         }
@@ -316,6 +319,19 @@ mod tests {
         ];
         assert_eq!(names, expected);
         assert!(!same_plate("AB12", "AB13"), "too short for a mistake");
+        // Now it could be either of two.
+        people.name_plate("1AB0274", "The other car").unwrap();
+        let mut events = [
+            event(None, Some("1AB0284")),
+            event(None, Some("1AB0274")),
+            event(None, Some("1AB0374")),
+        ];
+        people.name(&mut events).unwrap();
+        let names = events
+            .each_ref()
+            .map(|e| e.recognised.plate_name.as_deref());
+        let other = Some("The other car");
+        assert_eq!(names, [None, other, other]);
         assert!(people.forget_plate("1AB0234").unwrap());
         assert!(!people.forget_plate("1AB0234").unwrap());
     }

@@ -4,7 +4,7 @@ use anyhow::{Context, Result};
 use events::Area;
 use gpu::Colour;
 use jpeg_encoder::{ColorType, Encoder};
-use recognise::Photo;
+use recognise::{Photo, Scene};
 
 /// Space around the object, relative to its size.
 const MARGIN: f32 = 0.15;
@@ -130,7 +130,8 @@ pub fn scene(raw: &Raw) -> Result<Vec<u8>> {
 }
 
 /// The object with some space around it, relative to its size, for looking closely.
-pub fn part(raw: &Raw, area: &Area, margin: f32, longest: f32) -> Result<Photo> {
+/// `others` are objects that may be on the same part of the picture.
+pub fn part(raw: &Raw, area: &Area, others: &[Area], margin: f32, longest: f32) -> Result<Scene> {
     let (w, h) = (raw.width as f32, raw.height as f32);
     let side = |start: f32, size: f32, whole: f32| {
         let from = ((start - size * margin) * whole).clamp(0.0, whole - 1.0);
@@ -140,7 +141,20 @@ pub fn part(raw: &Raw, area: &Area, margin: f32, longest: f32) -> Result<Photo> 
     let (left, width) = side(area.x, area.w, w);
     let (top, height) = side(area.y, area.h, h);
     let (columns, rows, pixels) = pixels(raw, [left, top, width, height], longest);
-    Photo::new(columns.into(), rows.into(), pixels)
+    let (across, down) = (f32::from(columns) / width, f32::from(rows) / height);
+    let place = |a: &Area| {
+        [
+            (a.x * w - left) * across,
+            (a.y * h - top) * down,
+            a.w * w * across,
+            a.h * h * down,
+        ]
+    };
+    Ok(Scene {
+        photo: Photo::new(columns.into(), rows.into(), pixels)?,
+        object: place(area),
+        others: others.iter().map(place).collect(),
+    })
 }
 
 pub fn photo_jpeg(photo: &Photo) -> Result<Vec<u8>> {
@@ -263,24 +277,27 @@ mod tests {
         let raw = raw(1.0);
         let area = |x, y, w, h| Area { x, y, w, h };
         // The red square alone.
-        let photo = part(
-            &raw,
-            &area(0.4375, 200.0 / 480.0, 0.125, 1.0 / 6.0),
-            0.0,
-            999.0,
-        )
-        .unwrap();
+        let square = area(0.4375, 200.0 / 480.0, 0.125, 1.0 / 6.0);
+        let photo = part(&raw, &square, &[], 0.0, 999.0).unwrap().photo;
         assert_eq!((photo.width, photo.height), (80, 80));
+        // With space around it, the places are known in its pixels.
+        let other = area(0.5, 200.0 / 480.0, 0.125, 1.0 / 6.0);
+        let scene = part(&raw, &square, &[other], 0.5, 80.0).unwrap();
+        assert_eq!((scene.photo.width, scene.photo.height), (80, 80));
+        let near = |a: [f32; 4], b: [f32; 4]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.01);
+        assert!(near(scene.object, [20.0, 20.0, 40.0, 40.0]));
+        assert!(near(scene.others[0], [40.0, 20.0, 40.0, 40.0]));
         let middle = 3 * (40 * 80 + 40);
         assert!(photo.pixels[middle] > 240 && photo.pixels[middle + 1] < 20);
         assert_eq!(
-            part(&raw, &area(0.0, 0.0, 1.0, 1.0), 0.1, 320.0)
+            part(&raw, &area(0.0, 0.0, 1.0, 1.0), &[], 0.1, 320.0)
                 .unwrap()
+                .photo
                 .width,
             320
         );
-        let corner = part(&raw, &area(1.0, 1.0, 0.0, 0.0), 0.1, 320.0).unwrap();
-        assert!(size(&photo_jpeg(&corner).unwrap()).0 >= 8);
+        let corner = part(&raw, &area(1.0, 1.0, 0.0, 0.0), &[], 0.1, 320.0).unwrap();
+        assert!(size(&photo_jpeg(&corner.photo).unwrap()).0 >= 8);
     }
 
     #[test]

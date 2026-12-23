@@ -28,8 +28,9 @@ mod thumbnail;
 mod track;
 
 use std::fs::File;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::mpsc::{SyncSender, sync_channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -67,6 +68,8 @@ const MOST_FAILURES: u32 = 10;
 const STUCK: Duration = Duration::from_secs(30);
 /// Loading the model takes seconds, more on a busy computer.
 const PREPARE: Duration = Duration::from_secs(180);
+/// Until something that crashed begins again.
+const AGAIN: Duration = Duration::from_secs(60);
 /// After a change of cameras, others may follow.
 const SETTLED: Duration = Duration::from_secs(3);
 /// Time for threads to end, less than Docker allows.
@@ -80,6 +83,34 @@ fn thread<T: Send + 'static>(
         .name(name)
         .spawn(work)
         .context("cannot start a thread")
+}
+
+/// Work without which the detection goes on. If it crashes, `broke` tells about it
+/// and it begins again after a while.
+fn steady(
+    name: &str,
+    stop: &AtomicBool,
+    pause: Duration,
+    mut work: impl FnMut() -> Result<()>,
+    broke: impl Fn(String),
+) -> Result<()> {
+    loop {
+        // Whatever it left behind is only its own, or behind a lock.
+        match catch_unwind(AssertUnwindSafe(&mut work)) {
+            Ok(result) => return result,
+            Err(_) => {
+                error!("{name} crashed, it starts again soon");
+                broke(format!("{name} crashed and starts again soon"));
+            }
+        }
+        let until = Instant::now() + pause;
+        while Instant::now() < until {
+            if stop.load(Ordering::Relaxed) {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
 }
 
 /// Waits for a thread, but not for ever.
@@ -245,9 +276,14 @@ pub async fn run(config: Config, watch: Watch, every_picture: bool) -> Result<()
                         stop: ending.clone(),
                         settings: settings.clone(),
                         recording: Some(recording(&config, &cuda)),
+                        doing: AtomicI64::new(0),
                     };
                     // Nobody waits for its end.
-                    thread("describe".into(), move || describer.run())?;
+                    let (state, stop) = (state.clone(), ending.clone());
+                    let broke = move |e| lock(&state.analyzer).describe.error = Some(e);
+                    thread("describe".into(), move || {
+                        steady("describing", &stop, AGAIN, || describer.run(), broke)
+                    })?;
                 }
                 if config.recognise.plates || config.recognise.faces {
                     let observer = Observer {
@@ -262,10 +298,16 @@ pub async fn run(config: Config, watch: Watch, every_picture: bool) -> Result<()
                             .map(|(c, _)| c.name.clone())
                             .collect(),
                         recording: recording(&config, &cuda),
+                        doing: AtomicI64::new(0),
                     };
                     let runtime = runtime.clone();
                     // Nobody waits for its end.
-                    thread("recognise".into(), move || observer.run(&runtime))?;
+                    let (state, stop) = (state.clone(), ending.clone());
+                    let broke = move |e| lock(&state.analyzer).recognise.error = Some(e);
+                    thread("recognise".into(), move || {
+                        let work = || observer.run(&runtime);
+                        steady("recognising", &stop, AGAIN, work, broke)
+                    })?;
                 }
                 let settings = cameras.iter().map(|(c, d)| (c.name.clone(), d.clone()));
                 let mut mind = Mind {
@@ -314,6 +356,13 @@ pub async fn run(config: Config, watch: Watch, every_picture: bool) -> Result<()
                                 break Err(anyhow!("the graphics card does not answer"));
                             }
                             let ended = |t: &JoinHandle<_>| t.is_finished();
+                            if searching.as_ref().is_some_and(|s| s.threads.iter().any(ended)) {
+                                let mut analyzer = lock(&state.analyzer);
+                                analyzer.search.error.get_or_insert_with(|| {
+                                    error!("a part of searching stopped working");
+                                    "a part of it stopped working".into()
+                                });
+                            }
                             if thinking.as_ref().is_some_and(JoinHandle::is_finished)
                                 || eyes.iter().any(ended)
                                 || storing.is_finished()
@@ -532,5 +581,31 @@ impl<D: Detector> Mind<D> {
         };
         let sent = self.messages.send(message);
         sent.map_err(|_| anyhow!("events cannot be stored"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::{Cell, RefCell};
+
+    use super::*;
+
+    #[test]
+    fn what_crashed_begins_again_and_is_told() {
+        let (runs, told) = (Cell::new(0), RefCell::new(Vec::new()));
+        let stop = AtomicBool::new(false);
+        let work = || {
+            runs.set(runs.get() + 1);
+            assert!(runs.get() > 2, "a crash");
+            Ok(())
+        };
+        let broke = |e| told.borrow_mut().push(e);
+        steady("counting", &stop, Duration::ZERO, work, broke).unwrap();
+        assert_eq!((runs.get(), told.borrow().len()), (3, 2));
+        assert!(told.borrow()[0].starts_with("counting crashed"));
+        // Nobody waits for it at the end.
+        stop.store(true, Ordering::Relaxed);
+        let crash = || panic!("a crash");
+        steady("counting", &stop, Duration::from_secs(60), crash, |_| ()).unwrap();
     }
 }

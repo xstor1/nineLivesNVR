@@ -17,7 +17,7 @@ use gpu::{PlainModel, Runtime};
 use serde::Deserialize;
 
 pub use faces::{ALIKE, Face, Faces, LEAST_FACE, likeness};
-pub use photo::Photo;
+pub use photo::{Photo, Scene};
 pub use plates::{Plate, Plates};
 
 /// Threads for one model. The work is rare and may take its time.

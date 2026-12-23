@@ -1442,9 +1442,22 @@ mod tests {
             jpeg: b"plate".to_vec(),
             text: "1ABO234".into(),
             sure: 0.9,
+            votes: 0.9,
         };
-        db.looked(1, true, Some(&face), None).unwrap();
-        db.looked(3, true, None, Some(&plate)).unwrap();
+        let look = events::Look {
+            ended: true,
+            ..Default::default()
+        };
+        let with_face = events::Look {
+            face: Some(face),
+            ..look.clone()
+        };
+        let with_plate = events::Look {
+            plate: Some(plate),
+            ..look
+        };
+        db.looked(1, &with_face).unwrap();
+        db.looked(3, &with_plate).unwrap();
         let get = async |uri: &str| {
             let a = f.get(uri).await;
             assert_eq!(a.status, StatusCode::OK, "{uri}: {}", a.body);

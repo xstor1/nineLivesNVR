@@ -5,16 +5,17 @@
 //! none of it can disturb the detection.
 
 use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use config::Object;
-use events::{Area, Event, Events, FaceSeen, People, PlateSeen, Point, plain_plate};
+use events::{Area, Event, Events, FaceSeen, Look, People, PlateSeen, Point, plain_plate};
 use gpu::Runtime;
-use recognise::{ALIKE, Face, Faces, LEAST_FACE, Photo, Plate, Plates, likeness};
+use recognise::{ALIKE, Face, Faces, LEAST_FACE, Photo, Plate, Plates, Scene, likeness};
 use tracing::{info, warn};
 
 use crate::learn::same_file;
@@ -29,8 +30,14 @@ const IDLE: Duration = Duration::from_secs(1);
 const AFTER_MS: i64 = 5_000;
 /// Older events are left alone when somebody switches this on or it was off.
 const BACK_MS: i64 = 3_600_000;
-/// Pictures of one event.
+/// Pictures in one look at an event.
 const MOST_MOMENTS: usize = 6;
+/// Closer to each other nothing changes.
+const MOMENT_MS: i64 = 500;
+/// How often it is counted how many events wait.
+const COUNT_EVERY: Duration = Duration::from_secs(10);
+/// Two objects that share this much of their area are the same one found twice.
+const SAME: f32 = 0.8;
 /// Space around the object, relative to its size: the recording is not exactly at
 /// the same moment.
 const MARGIN: f32 = 0.12;
@@ -56,6 +63,9 @@ pub struct Observer {
     /// Cameras on which something may be recognised.
     pub cameras: HashSet<String>,
     pub recording: Recording,
+    /// Number of the event that is being looked at, or 0. If that ends in a crash, it
+    /// is not tried again.
+    pub doing: AtomicI64,
 }
 
 /// The models. One that is not wanted takes no memory.
@@ -90,14 +100,26 @@ fn who(samples: &[Sample], face: &[f32]) -> (Option<i64>, f32) {
     best
 }
 
-/// The moments that promise most: large, whole, and spread over the event.
-fn moments(event: &Event, points: &[Point]) -> Vec<(i64, Area)> {
+fn shared(a: &Area, b: &Area) -> f32 {
+    let side = |a: f32, w: f32, b: f32, v: f32| ((a + w).min(b + v) - a.max(b)).max(0.0);
+    let both = side(a.x, a.w, b.x, b.w) * side(a.y, a.h, b.y, b.h);
+    both / (a.w * a.h + b.w * b.h - both).max(f32::EPSILON)
+}
+
+/// The moments that promise most: large, whole, and spread over the event. Those that
+/// were looked at before are left out, as the same picture proves nothing new.
+fn moments(event: &Event, points: &[Point], before: &[i64]) -> Vec<(i64, Area)> {
     let promise = |a: &Area| {
         let edge = |start: f32, size: f32| start < 0.005 || start + size > 0.995;
         let cut = edge(a.x, a.w) || edge(a.y, a.h);
         a.w * a.h * if cut { 0.6 } else { 1.0 }
     };
-    let mut found = vec![(event.best_ms, event.area)];
+    let new = |ms: i64| before.iter().all(|b| (b - ms).abs() > MOMENT_MS);
+    let points: Vec<_> = points.iter().filter(|p| new(p.time_ms)).collect();
+    let mut found = Vec::new();
+    if new(event.best_ms) {
+        found.push((event.best_ms, event.area));
+    }
     let parts = MOST_MOMENTS - 1;
     for part in 0..parts {
         let of = |n: usize| n * points.len() / parts;
@@ -110,7 +132,10 @@ fn moments(event: &Event, points: &[Point]) -> Vec<(i64, Area)> {
     found.sort_by(|a, b| promise(&b.1).total_cmp(&promise(&a.1)));
     let mut apart: Vec<(i64, Area)> = Vec::new();
     for (ms, area) in found {
-        if apart.iter().all(|(other, _)| (other - ms).abs() > 500) {
+        if apart
+            .iter()
+            .all(|(other, _)| (other - ms).abs() > MOMENT_MS)
+        {
             apart.push((ms, area));
         }
     }
@@ -119,30 +144,29 @@ fn moments(event: &Event, points: &[Point]) -> Vec<(i64, Area)> {
 
 /// Readings of one plate from several pictures.
 #[derive(Default)]
-struct Votes(Vec<(String, f32, PlateSeen)>);
+struct Votes(Vec<(String, PlateSeen)>);
 
 impl Votes {
     fn add(&mut self, seen: PlateSeen) {
         let plain = plain_plate(&seen.text);
         match self.0.iter_mut().find(|(text, ..)| *text == plain) {
-            Some((_, sum, best)) => {
-                *sum += seen.sure;
+            Some((_, best)) => {
+                let votes = best.votes + seen.votes;
                 if seen.sure > best.sure {
                     *best = seen;
                 }
+                best.votes = votes;
             }
-            None => self.0.push((plain, seen.sure, seen)),
+            None => self.0.push((plain, seen)),
         }
     }
-    fn best(&self) -> Option<&(String, f32, PlateSeen)> {
-        self.0.iter().max_by(|a, b| a.1.total_cmp(&b.1))
-    }
     fn settled(&self) -> bool {
-        self.best().is_some_and(|(_, sum, _)| *sum >= SETTLED)
+        self.0.iter().any(|(_, seen)| seen.votes >= SETTLED)
     }
     fn result(self) -> Option<PlateSeen> {
-        let (_, sum, seen) = self.0.into_iter().max_by(|a, b| a.1.total_cmp(&b.1))?;
-        (sum >= SINGLE).then_some(seen)
+        let seen = self.0.into_iter().map(|(_, seen)| seen);
+        let best = seen.max_by(|a, b| a.votes.total_cmp(&b.votes))?;
+        (best.votes >= SINGLE).then_some(best)
     }
 }
 
@@ -155,64 +179,91 @@ fn better(new: &FaceSeen, old: Option<&FaceSeen>) -> bool {
     old.is_none_or(|old| rank(new) > rank(old))
 }
 
-/// What is known about an event after looking at some moments. `picture` shows the
-/// object, `plate` and `face` ask the models.
+/// Asks the models about pictures of an object.
+struct Ask<P, L, F> {
+    picture: P,
+    plate: L,
+    face: F,
+}
+
+/// What is known about an event after looking at some more moments. One that cannot
+/// be looked at does not spoil the others.
 fn examine(
     moments: &[(i64, Area)],
     samples: &[Sample],
-    before: (Option<FaceSeen>, Option<PlateSeen>),
-    mut picture: impl FnMut(i64, &Area) -> Result<Option<Photo>>,
-    mut plate: impl FnMut(&Photo) -> Result<Option<Plate>>,
-    mut face: impl FnMut(&Photo) -> Result<Option<Face>>,
-) -> Result<(Option<FaceSeen>, Option<PlateSeen>)> {
-    let (mut best, old) = before;
+    before: Look,
+    mut ask: Ask<
+        impl FnMut(i64, &Area) -> Result<Option<Scene>>,
+        impl FnMut(&Scene) -> Result<Option<Plate>>,
+        impl FnMut(&Scene) -> Result<Option<Face>>,
+    >,
+) -> (Look, Option<anyhow::Error>) {
+    let mut look = before;
     let mut votes = Votes::default();
-    old.into_iter().for_each(|p| votes.add(p));
+    look.plate.take().into_iter().for_each(|p| votes.add(p));
+    let mut problem = None;
+    // Moments with a reading, which count only if the readings are kept.
+    let mut read = Vec::new();
     for (ms, area) in moments {
         if votes.settled()
-            || best
+            || look
+                .face
                 .as_ref()
                 .is_some_and(|f| f.person.is_some() && f.likeness >= CERTAIN)
         {
             break;
         }
-        let Some(photo) = picture(*ms, area)? else {
-            continue;
-        };
-        if let Some(p) = plate(&photo)? {
-            let [x, y, w, h] = p.area;
-            let around = [x - w * 0.1, y - h * 0.2, w * 1.2, h * 1.4];
-            votes.add(PlateSeen {
-                time_ms: *ms,
-                jpeg: crate::thumbnail::photo_jpeg(&photo.cut(around, 320))?,
-                text: p.text,
-                sure: p.sure,
-            });
-        }
-        if let Some(f) = face(&photo)? {
-            let (person, likeness) = who(samples, &f.vector);
-            let new = FaceSeen {
-                time_ms: *ms,
-                jpeg: crate::thumbnail::photo_jpeg(&f.picture)?,
-                quality: f.quality(),
-                vector: f.vector,
-                person,
-                likeness,
+        let mut at_moment = || -> Result<()> {
+            let Some(scene) = (ask.picture)(*ms, area)? else {
+                return Ok(());
             };
-            if better(&new, best.as_ref()) {
-                best = Some(new);
+            if let Some(p) = (ask.plate)(&scene)? {
+                let [x, y, w, h] = p.area;
+                let around = [x - w * 0.1, y - h * 0.2, w * 1.2, h * 1.4];
+                votes.add(PlateSeen {
+                    time_ms: *ms,
+                    jpeg: crate::thumbnail::photo_jpeg(&scene.photo.cut(around, 320))?,
+                    text: p.text,
+                    sure: p.sure,
+                    votes: p.sure,
+                });
+                read.push(*ms);
             }
+            if let Some(f) = (ask.face)(&scene)? {
+                let (person, likeness) = who(samples, &f.vector);
+                let new = FaceSeen {
+                    time_ms: *ms,
+                    jpeg: crate::thumbnail::photo_jpeg(&f.picture)?,
+                    quality: f.quality(),
+                    vector: f.vector,
+                    person,
+                    likeness,
+                };
+                if better(&new, look.face.as_ref()) {
+                    look.face = Some(new);
+                }
+            }
+            look.moments.push(*ms);
+            Ok(())
+        };
+        if let Err(e) = at_moment() {
+            problem = Some(e);
         }
     }
-    Ok((best, votes.result()))
+    look.plate = votes.result();
+    if look.plate.is_none() {
+        look.moments.retain(|ms| !read.contains(ms));
+    }
+    (look, problem)
 }
 
 /// Faces that people have named, as numbers.
 #[derive(Default)]
 struct Album {
+    /// Of the open database. After opening it anew all is compared again.
     version: Option<i64>,
-    /// By number of the picture. Nothing for a picture without a face.
-    vectors: HashMap<i64, Option<Vec<f32>>>,
+    /// By the picture and its number. Nothing for a picture without a face.
+    vectors: HashMap<(i64, u64), Option<Vec<f32>>>,
     samples: Vec<Sample>,
 }
 
@@ -227,12 +278,17 @@ impl Album {
         if self.version == Some(version) {
             return Ok(false);
         }
+        let key = |id: i64, jpeg: &[u8]| {
+            let mut hasher = DefaultHasher::new();
+            jpeg.hash(&mut hasher);
+            (id, hasher.finish())
+        };
         let pictures = people.pictures()?;
-        let there: HashSet<i64> = pictures.iter().map(|p| p.0).collect();
-        self.vectors.retain(|id, _| there.contains(id));
+        let there: HashSet<_> = pictures.iter().map(|(id, _, j)| key(*id, j)).collect();
+        self.vectors.retain(|key, _| there.contains(key));
         self.samples.clear();
         for (id, person, jpeg) in pictures {
-            let vector = self.vectors.entry(id).or_insert_with(|| {
+            let vector = self.vectors.entry(key(id, &jpeg)).or_insert_with(|| {
                 look(&jpeg).unwrap_or_else(|e| {
                     warn!("picture {id} of a person cannot be used: {e:#}");
                     None
@@ -248,9 +304,34 @@ impl Album {
 
     fn faceless(&self) -> Vec<i64> {
         let without = self.vectors.iter().filter(|(_, v)| v.is_none());
-        let mut ids: Vec<_> = without.map(|(id, _)| *id).collect();
+        let mut ids: Vec<_> = without.map(|((id, _), _)| *id).collect();
         ids.sort_unstable();
         ids
+    }
+}
+
+/// How many events wait and how many waited in vain.
+struct Queue {
+    counted: Instant,
+    /// Events that began before this moment have been counted if nobody looked.
+    until_ms: i64,
+}
+
+impl Queue {
+    fn count(&mut self, events: &Events, objects: &[Object], now: i64) -> Result<(u32, u32)> {
+        let late = now - BACK_MS;
+        let dropped = events.unlooked_count(objects, self.until_ms, late)?;
+        self.until_ms = self.until_ms.max(late);
+        self.counted = Instant::now();
+        Ok((events.unlooked_count(objects, late, now)?, dropped))
+    }
+}
+
+/// What may carry a face or a plate.
+fn same_kind(object: Object) -> &'static [Object] {
+    match object {
+        Object::Person => &[Object::Person],
+        _ => &[Object::Car, Object::Motorcycle],
     }
 }
 
@@ -290,9 +371,16 @@ impl Observer {
                 return Ok(());
             }
         };
+        lock(&self.state.analyzer).recognise.error = None;
+        // Pictures of people are looked at once, however often the database is opened.
+        let mut album = Album::default();
+        let mut queue = Queue {
+            counted: Instant::now(),
+            until_ms: receive::now_ms() - BACK_MS,
+        };
         // Problems with the database are temporary or are solved by the store.
         while !self.stopping() {
-            if let Err(e) = self.watch(&mut experts) {
+            if let Err(e) = self.watch(&mut experts, &mut album, &mut queue) {
                 warn!("cannot look at events: {e:#}");
                 self.sleep(Duration::from_secs(10));
             }
@@ -301,18 +389,26 @@ impl Observer {
     }
 
     /// Returns when a database was replaced or the process ends.
-    fn watch(&self, experts: &mut Experts) -> Result<()> {
+    fn watch(&self, experts: &mut Experts, album: &mut Album, queue: &mut Queue) -> Result<()> {
         let same = same_file(&self.path)?;
         let mut events = Events::open(&self.path)?;
         // Made by the web server when the first name is given.
         let mut people: Option<People> = None;
-        let mut album = Album::default();
+        album.version = None;
+        let crashed = self.doing.swap(0, Ordering::Relaxed);
+        if crashed != 0 {
+            let look = Look {
+                ended: true,
+                ..Look::default()
+            };
+            events.looked(crashed, &look)?;
+        }
         let mut objects = Vec::new();
         if experts.faces.is_some() {
-            objects.push(Object::Person);
+            objects.extend(same_kind(Object::Person));
         }
         if experts.plates.is_some() {
-            objects.extend([Object::Car, Object::Motorcycle]);
+            objects.extend(same_kind(Object::Car));
         }
         while !self.stopping() && same()? {
             if people.is_none() && self.known.exists() {
@@ -332,33 +428,41 @@ impl Observer {
                 }
             }
             let now = receive::now_ms();
+            if queue.counted.elapsed() >= COUNT_EVERY {
+                let (waiting, dropped) = queue.count(&events, &objects, now)?;
+                let mut analyzer = lock(&self.state.analyzer);
+                analyzer.recognise.waiting = waiting;
+                analyzer.recognise.dropped += u64::from(dropped);
+            }
             let next = events.unlooked(&objects, now - BACK_MS, now - AFTER_MS)?;
             let Some((event, ended)) = next else {
                 self.sleep(IDLE);
                 continue;
             };
             let started = Instant::now();
-            let (face, plate) = if self.cameras.contains(&event.camera) {
-                self.look(&events, &event, experts, &album.samples)
-                    .unwrap_or_else(|e| {
-                        warn!(camera = %event.camera, "cannot look at event {}: {e:#}", event.id);
-                        (None, None)
-                    })
-            } else {
-                (None, None)
-            };
+            let mut look = Look::default();
+            if self.cameras.contains(&event.camera) {
+                self.doing.store(event.id, Ordering::Relaxed);
+                let (found, problem) = self.look(&events, &event, experts, &album.samples);
+                self.doing.store(0, Ordering::Relaxed);
+                look = found;
+                if let Some(e) = problem {
+                    warn!(camera = %event.camera, "cannot look at all of event {}: {e:#}", event.id);
+                }
+            }
             if self.stopping() {
                 // The rest is seen after the start.
                 return Ok(());
             }
-            events.looked(event.id, ended, face.as_ref(), plate.as_ref())?;
+            look.ended = ended;
+            events.looked(event.id, &look)?;
             let took = started.elapsed();
             {
                 let mut analyzer = lock(&self.state.analyzer);
                 let status = &mut analyzer.recognise;
                 status.looked += 1;
-                status.faces += u64::from(face.is_some());
-                status.plates += u64::from(plate.is_some());
+                status.faces += u64::from(look.face.is_some());
+                status.plates += u64::from(look.plate.is_some());
                 status.seconds += took.as_secs_f64();
             }
             // Never more than half of the time, however many events there are.
@@ -373,30 +477,44 @@ impl Observer {
         event: &Event,
         experts: &mut Experts,
         samples: &[Sample],
-    ) -> Result<(Option<FaceSeen>, Option<PlateSeen>)> {
+    ) -> (Look, Option<anyhow::Error>) {
         let person = event.object == Object::Person;
-        let before = (events.face(event.id)?, events.plate(event.id)?);
+        let known = || -> Result<_> {
+            let before = Look {
+                ended: false,
+                moments: events.looked_at(event.id)?,
+                face: events.face(event.id)?,
+                plate: events.plate(event.id)?,
+            };
+            Ok((before, events.points(event.id)?))
+        };
+        let (before, points) = match known() {
+            Ok(known) => known,
+            Err(e) => return (Look::default(), Some(e)),
+        };
         let (plates, faces) = (&mut experts.plates, &mut experts.faces);
-        examine(
-            &moments(event, &events.points(event.id)?),
-            samples,
-            before,
-            |ms, area| {
+        let ask = Ask {
+            picture: |ms, area: &Area| {
                 if self.stopping() {
                     return Ok(None);
                 }
+                let mut others = events.others(event, same_kind(event.object), ms)?;
+                others.retain(|o| shared(o, area) < SAME);
                 let raw = self.recording.picture(&event.camera, ms)?;
-                raw.map(|raw| part(&raw, area, MARGIN, LONGEST)).transpose()
+                raw.map(|raw| part(&raw, area, &others, MARGIN, LONGEST))
+                    .transpose()
             },
-            |photo| match plates {
-                Some(plates) if !person => plates.read(photo),
+            plate: |scene: &Scene| match plates {
+                Some(plates) if !person => plates.read(scene),
                 _ => Ok(None),
             },
-            |photo| match faces {
-                Some(faces) if person => faces.look(photo, LEAST_FACE),
+            face: |scene: &Scene| match faces {
+                Some(faces) if person => faces.look_at(scene, LEAST_FACE),
                 _ => Ok(None),
             },
-        )
+        };
+        let moments = moments(event, &points, &before.moments);
+        examine(&moments, samples, before, ask)
     }
 }
 
@@ -443,7 +561,7 @@ mod tests {
                 point(i * 500, 0.8 - i as f32 * 0.02, 0.1 + i as f32 * 0.005)
             })
             .collect();
-        let found = moments(&event(Object::Car), &points);
+        let found = moments(&event(Object::Car), &points, &[]);
         assert!(found.len() <= MOST_MOMENTS && found.len() >= 4, "{found:?}");
         // Large and still whole.
         assert_eq!(found[0].0, 19_500);
@@ -451,9 +569,15 @@ mod tests {
         let mut times: Vec<_> = found.iter().map(|(ms, _)| *ms).collect();
         times.sort_unstable();
         assert!(times.windows(2).all(|t| t[1] - t[0] > 500), "{times:?}");
-        assert_eq!(moments(&event(Object::Car), &[]).len(), 1);
+        assert_eq!(moments(&event(Object::Car), &[], &[]).len(), 1);
         let cut = [point(9_000, 0.0, 0.25), point(9_100, 0.4, 0.22)];
-        assert_eq!(moments(&event(Object::Car), &cut)[0].0, 9_100);
+        assert_eq!(moments(&event(Object::Car), &cut, &[])[0].0, 9_100);
+        // The second time only pictures that are new.
+        let again = moments(&event(Object::Car), &points, &times);
+        assert!(!again.is_empty());
+        let near = |ms: i64| times.iter().any(|t| (t - ms).abs() <= 500);
+        assert!(again.iter().all(|(ms, _)| !near(*ms)), "{again:?}");
+        assert!(moments(&event(Object::Car), &cut, &[4_100, 9_050]).is_empty());
     }
 
     #[test]
@@ -478,6 +602,7 @@ mod tests {
             jpeg: vec![],
             text: text.into(),
             sure,
+            votes: sure,
         }
     }
 
@@ -497,15 +622,19 @@ mod tests {
         assert!(result(&[("1AB2345", 0.9), ("1AB2345", 0.9)]).0);
     }
 
-    fn photo() -> Photo {
-        Photo::new(100, 80, vec![90; 24_000]).unwrap()
+    fn scene() -> Scene {
+        Scene {
+            photo: Photo::new(100, 80, vec![90; 24_000]).unwrap(),
+            object: [0.0, 0.0, 100.0, 80.0],
+            others: vec![],
+        }
     }
 
     #[test]
     fn looking_stops_when_everything_is_clear() {
         let moments: Vec<_> = (0..5).map(|i| (i * 1000, Area::default())).collect();
         let mut pictures = 0;
-        let read = |_: &Photo| {
+        let read = |_: &Scene| {
             Ok(Some(Plate {
                 text: "1AB2345".into(),
                 sure: 0.9,
@@ -515,26 +644,77 @@ mod tests {
         let count = |pictures: &mut i32, ms: i64| {
             *pictures += 1;
             // Of the first moment there is no recording.
-            (ms > 0).then(photo)
+            (ms > 0).then(scene)
         };
-        let (face, plate) = examine(
-            &moments,
-            &[],
-            (None, None),
-            |ms, _| Ok(count(&mut pictures, ms)),
-            read,
-            |_| Ok(None),
-        )
-        .unwrap();
-        assert_eq!((pictures, face), (3, None));
-        assert_eq!(plate.unwrap().text, "1AB2345");
+        let ask = Ask {
+            picture: |ms, _: &Area| Ok(count(&mut pictures, ms)),
+            plate: read,
+            face: |_: &Scene| Ok(None),
+        };
+        let (first, problem) = examine(&moments, &[], Look::default(), ask);
+        assert!(problem.is_none());
+        assert_eq!((pictures, &first.face), (3, &None));
+        assert_eq!(first.moments, [1000, 2000]);
+        assert_eq!(first.plate.unwrap().text, "1AB2345");
 
         // The second look adds to the first one.
         pictures = 0;
-        let old = (None, Some(seen("1AB2345", 0.95)));
-        let look = |ms, _: &Area| Ok(count(&mut pictures, ms));
-        examine(&moments[1..], &[], old, look, read, |_| Ok(None)).unwrap();
-        assert_eq!(pictures, 1);
+        let old = Look {
+            moments: vec![500],
+            plate: Some(seen("1AB2345", 0.95)),
+            ..Look::default()
+        };
+        let ask = Ask {
+            picture: |ms, _: &Area| Ok(count(&mut pictures, ms)),
+            plate: read,
+            face: |_: &Scene| Ok(None),
+        };
+        let (second, _) = examine(&moments[1..], &[], old, ask);
+        assert_eq!((pictures, second.moments), (1, vec![500, 1000]));
+        // Everything that was read counts, also the next time.
+        assert!((second.plate.unwrap().votes - 1.85).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_moment_that_cannot_be_read_does_not_spoil_the_others() {
+        let moments: Vec<_> = (0..4).map(|i| (i * 1000, Area::default())).collect();
+        let look = |sure: f32| {
+            let ask = Ask {
+                picture: |ms, _: &Area| match ms {
+                    0 => anyhow::bail!("the file is damaged"),
+                    _ => Ok(Some(scene())),
+                },
+                plate: |_: &Scene| {
+                    Ok(Some(Plate {
+                        text: "1AB2345".into(),
+                        sure,
+                        area: [10.0, 10.0, 40.0, 12.0],
+                    }))
+                },
+                face: |_: &Scene| Ok(None),
+            };
+            examine(&moments, &[], Look::default(), ask)
+        };
+        let (found, problem) = look(0.9);
+        assert!(problem.is_some());
+        assert_eq!(found.moments, [1000, 2000]);
+        assert!(found.plate.is_some());
+        // Readings that prove nothing yet are not kept, so they may be read again.
+        let (found, _) = look(0.2);
+        assert_eq!((found.moments, found.plate), (vec![], None));
+    }
+
+    #[test]
+    fn an_object_found_twice_is_no_other_one() {
+        let area = |x: f32, w: f32| Area {
+            x,
+            y: 0.2,
+            w,
+            h: 0.4,
+        };
+        assert!(shared(&area(0.2, 0.3), &area(0.21, 0.3)) > SAME);
+        assert!(shared(&area(0.2, 0.3), &area(0.35, 0.3)) < SAME);
+        assert!(shared(&area(0.2, 0.3), &area(0.6, 0.3)).abs() < 1e-6);
     }
 
     #[test]

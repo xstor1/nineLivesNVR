@@ -307,6 +307,18 @@ fn analysis(p: &mut Page, now: i64, a: &AnalyzerStatus, cameras: &BTreeMap<Strin
             p.line(name, &[("what", what)], value);
         }
         p.single(
+            "recognise_waiting",
+            GAUGE,
+            "Events nobody has looked at yet.",
+            r.waiting,
+        );
+        p.single(
+            "recognise_dropped_total",
+            COUNTER,
+            "Events that waited for too long to be looked at.",
+            r.dropped,
+        );
+        p.single(
             "recognise_busy_seconds_total",
             COUNTER,
             "Time spent looking for plates and faces.",

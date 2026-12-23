@@ -306,6 +306,12 @@ impl Decoder {
         self.parse(data, timestamp, PACKET_TIMESTAMP | PACKET_END_OF_PICTURE)
     }
 
+    /// Nothing more comes. Returns the wanted pictures that still waited for their
+    /// turn, if the camera reorders frames.
+    pub fn finish(&mut self) -> Result<Vec<Picture>> {
+        self.parse(&[], 0, PACKET_END_OF_STREAM)
+    }
+
     /// Frames were lost. The next one does not follow the last one.
     pub fn interrupted(&mut self) -> Result<()> {
         let result = self.parse(&[], 0, PACKET_DISCONTINUITY).map(drop);

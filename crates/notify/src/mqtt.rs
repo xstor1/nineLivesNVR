@@ -191,6 +191,7 @@ fn told(config: &Config, News { what, event }: &News) -> Value {
         "type": match what {
             What::Began => "new",
             What::Ended => "end",
+            What::Resumed => "resumed",
             What::Described => "described",
             What::Recognised => "recognised",
         },

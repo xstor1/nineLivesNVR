@@ -10,7 +10,7 @@ use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
 use gpu::Runtime;
-use recognise::{ALIKE, Faces, Photo, Plates, likeness};
+use recognise::{ALIKE, Faces, Photo, Plates, Scene, likeness};
 
 fn photo(file: &Path) -> Result<Photo> {
     Photo::from_jpeg(&std::fs::read(file)?).with_context(|| file.display().to_string())
@@ -32,8 +32,13 @@ fn plates(mut plates: Plates, folder: &Path) -> Result<()> {
         let text = std::fs::read_to_string(&path)?;
         let expected = plain(text.trim().split('\t').next_back().unwrap_or_default());
         let photo = photo(&path.with_extension("jpg"))?;
+        let scene = Scene {
+            object: [0.0, 0.0, photo.width as f32, photo.height as f32],
+            others: Vec::new(),
+            photo,
+        };
         let started = Instant::now();
-        let found = plates.read(&photo)?;
+        let found = plates.read(&scene)?;
         spent += started.elapsed().as_secs_f64();
         all += 1;
         match found {

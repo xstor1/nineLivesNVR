@@ -9,11 +9,15 @@ use events::{Event, Events, People};
 const MOST: u32 = 200;
 /// A description that takes longer is not waited for.
 const PATIENCE_MS: i64 = 60_000;
+/// The analysis lets an event go on if the same object is back within ten minutes.
+const RESUMES_MS: i64 = 600_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum What {
     Began,
     Ended,
+    /// The same object is back, so it was not the end.
+    Resumed,
     /// The language model has seen it, which may change its kind.
     Described,
     /// A face or a number plate was recognised, or a better one.
@@ -76,10 +80,12 @@ impl Follower {
                 continue;
             };
             let ended = known.event.end_ms.is_none() && event.end_ms.is_some();
+            let resumed = known.event.end_ms.is_some() && event.end_ms.is_none();
             let described = known.event.description.is_none() && event.description.is_some();
             let recognised = known.event.recognised != event.recognised;
             known.event = event.clone();
             for (is, what) in [
+                (resumed, What::Resumed),
                 (recognised, What::Recognised),
                 (ended, What::Ended),
                 (described, What::Described),
@@ -109,7 +115,9 @@ impl Follower {
         }
         self.last = Some(last);
         // Whoever has been told is told no more, so this can wait for the end.
-        self.open.retain(|_, f| !settled(&f.event, now_ms));
+        // It may still go on, though.
+        self.open
+            .retain(|_, f| !settled(&f.event, now_ms - RESUMES_MS));
         Ok(news)
     }
 
@@ -125,7 +133,7 @@ impl Follower {
 }
 
 /// A little longer than anybody waits, so that rules see it to the end.
-fn settled(event: &Event, now_ms: i64) -> bool {
+pub(crate) fn settled(event: &Event, now_ms: i64) -> bool {
     event
         .end_ms
         .is_some_and(|end| now_ms > end + PATIENCE_MS + 10_000)
@@ -195,6 +203,16 @@ pub(crate) mod tests {
         db.described(2, Some(&seen), Some(Object::Cat)).unwrap();
         assert_eq!(look(&db, T0 + 6000), (vec![(2, What::Described)], 0));
         assert_eq!(look(&db, T0 + 100_000), (vec![], 0));
+        // The cat is back.
+        put(&mut db, event(2, T0));
+        assert_eq!(look(&db, T0 + 500_000), (vec![(2, What::Resumed)], 1));
+        let ended = Event {
+            end_ms: Some(T0 + 600_000),
+            ..event(2, T0)
+        };
+        put(&mut db, ended);
+        assert_eq!(look(&db, T0 + 601_000), (vec![(2, What::Ended)], 0));
+        assert_eq!(look(&db, T0 + 1_300_000), (vec![], 0));
         assert!(follower.open.is_empty());
     }
 
@@ -216,7 +234,11 @@ pub(crate) mod tests {
             person: Some(anna),
             likeness: 0.6,
         };
-        db.looked(1, false, Some(&face), None).unwrap();
+        let look = events::Look {
+            face: Some(face),
+            ..Default::default()
+        };
+        db.looked(1, &look).unwrap();
         let news = follower.look(T0 + 2000, &db, Some(&people)).unwrap();
         assert_eq!(news.len(), 1);
         assert_eq!(news[0].what, What::Recognised);

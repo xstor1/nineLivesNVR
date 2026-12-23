@@ -61,6 +61,11 @@ impl Recording {
                 .pop()
                 .or(found);
         }
+        let found = match found {
+            Some(picture) => Some(picture),
+            // It may still wait for its turn.
+            None => decoder.finish()?.pop(),
+        };
         let Some(picture) = found else {
             return Ok(None);
         };

@@ -83,7 +83,11 @@ pub async fn run(app: Shared) {
                 Ok((index.recorder_status()?.unwrap_or_default(), cameras))
             });
             // Without an index nothing is being recorded, which is a trouble as well.
-            let (recorder, status) = status.await.unwrap_or_default();
+            let (recorder, status) = status.await.unwrap_or_else(|_| {
+                let unknown = config.cameras.iter();
+                let unknown = unknown.map(|c| (c.name.clone(), index::CameraStatus::default()));
+                (index::RecorderStatus::default(), unknown.collect())
+            });
             let told = {
                 let mut memory = memory.lock().unwrap_or_else(PoisonError::into_inner);
                 memory.1.troubles(now_ms(), &config, &recorder, &status)
