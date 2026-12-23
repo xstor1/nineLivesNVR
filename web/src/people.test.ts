@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { type Found, HttpError } from "./api.ts";
-import { called, plainPlate, platesOf, reason } from "./people.ts";
+import { called, nameless, plainPlate, platesOf, reason } from "./people.ts";
 
 const seen = (id: number, plate: string | null, plate_name: string | null = null) =>
   ({ id, recognised: { face: false, person: null, name: null, plate, plate_name } }) as Found;
@@ -16,6 +16,15 @@ test("each plate is shown once, with its newest event", () => {
     ],
   );
   assert.equal(plainPlate("1ab o2-i4"), "1AB0214");
+});
+
+test("a face with a new name does not come back while the server still compares", () => {
+  const faces = [seen(3, null), seen(2, null)];
+  assert.deepEqual(
+    nameless(faces, new Set([3])).map((e) => e.id),
+    [2],
+  );
+  assert.equal(nameless(faces, new Set()).length, 2);
 });
 
 test("a known name is not added twice", () => {

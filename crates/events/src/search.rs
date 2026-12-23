@@ -236,6 +236,7 @@ mod tests {
         hide_doubtful: false,
         people: vec![],
         strangers: false,
+        clear: false,
         plate: None,
         before: None,
         after: None,

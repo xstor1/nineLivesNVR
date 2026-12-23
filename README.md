@@ -17,7 +17,7 @@ vehicles, cats and dogs on a graphics card, and lets you search what happened. W
 You need a Linux computer and cameras with RTSP, ONVIF, RTMP or HTTP. One command does the rest:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/xstor1/nvr/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/xstor1/nineLivesNVR/main/install.sh | bash
 ```
 
 It looks for a graphics card and the largest disk, asks where recordings should go and for a login, builds everything
@@ -94,7 +94,7 @@ Whether and what you may record, and how you have to tell people, depends on whe
 
 ## Help and development
 
-- Questions and mistakes: [issues](https://github.com/xstor1/nvr/issues). Weak spots in security:
+- Questions and mistakes: [issues](https://github.com/xstor1/nineLivesNVR/issues). Weak spots in security:
   [SECURITY.md](SECURITY.md).
 - How it is built and how to change it: [CONTRIBUTING.md](CONTRIBUTING.md), and [AGENTS.md](AGENTS.md) for coding agents.
   Why it is built like this: [decisions](docs/adr). What was measured: [reports](docs/reports).

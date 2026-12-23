@@ -6,7 +6,7 @@ members = ["crates/*"]
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
-repository = "https://github.com/xstor1/nvr"
+repository = "https://github.com/xstor1/nineLivesNVR"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

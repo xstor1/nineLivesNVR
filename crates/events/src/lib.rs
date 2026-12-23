@@ -25,6 +25,7 @@ pub use index::{Error, Result};
 pub const CONSTRAINT: rusqlite::ErrorCode = rusqlite::ErrorCode::ConstraintViolation;
 pub use overview::Mark;
 pub use people::{KnownPlate, People, Person, plain_plate, same_plate};
+use recognised::CLEAR;
 pub use recognised::{FaceSeen, Look, PlateSeen, Recognised};
 pub use search::{MOST_PICTURES, Picture};
 pub use status::{
@@ -159,6 +160,8 @@ const MIGRATIONS: &[&str] = &[
     DROP TABLE plate;
     ALTER TABLE new_plate RENAME TO plate;
 ",
+    // Quality means something else since then, so the old ones are measured again.
+    "UPDATE face SET quality = -1;",
 ];
 
 /// Left, top, width and height relative to the picture, from 0 to 1.
@@ -239,6 +242,8 @@ pub struct Filter {
     /// Events with a face that nobody has given a name. Together with `people`
     /// both are found.
     pub strangers: bool,
+    /// Of the strangers only those whose face is clear.
+    pub clear: bool,
     /// Events with a number plate that contains this, see [`plain_plate`].
     pub plate: Option<String>,
     /// Continues after the last event of the previous page.
@@ -364,10 +369,10 @@ fn terms(filter: &Filter) -> (String, Vec<Value>) {
     }
     if !filter.people.is_empty() || filter.strangers {
         let places = vec!["?"; filter.people.len()].join(",");
-        let stranger = if filter.strangers {
-            " OR person IS NULL"
-        } else {
-            ""
+        let stranger = match (filter.strangers, filter.clear) {
+            (true, true) => format!(" OR (person IS NULL AND quality >= {CLEAR})"),
+            (true, false) => " OR person IS NULL".to_owned(),
+            (false, _) => String::new(),
         };
         terms.push(format!(
             "EXISTS (SELECT 1 FROM face WHERE face.event = event.id \

@@ -14,7 +14,8 @@ use crate::{Event, Result};
 /// Pictures of one person. More make it slower, not better.
 pub const MOST_PICTURES: u32 = 30;
 
-const MIGRATIONS: &[&str] = &["
+const MIGRATIONS: &[&str] = &[
+    "
     CREATE TABLE person (
         id   INTEGER PRIMARY KEY AUTOINCREMENT,
         name TEXT NOT NULL UNIQUE COLLATE NOCASE
@@ -30,7 +31,12 @@ const MIGRATIONS: &[&str] = &["
         text  TEXT NOT NULL,
         name  TEXT NOT NULL
     ) WITHOUT ROWID;
-"];
+",
+    "
+    -- Once the same face could be given a name again and again.
+    DELETE FROM picture WHERE id NOT IN (SELECT max(id) FROM picture GROUP BY jpeg);
+",
+];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Person {
@@ -131,13 +137,18 @@ impl People {
         Ok(gone)
     }
 
-    /// `None` if there is no such person. Of too many pictures the oldest goes.
+    /// `None` if there is no such person. Of too many pictures the oldest goes. The
+    /// same picture belongs to one person only, whoever it was given to last.
     pub fn add_picture(&mut self, person: i64, jpeg: &[u8]) -> Result<Option<i64>> {
         let tx = self.conn.transaction()?;
         let sql = "INSERT INTO picture (person, jpeg) \
                    SELECT id, ?2 FROM person WHERE id = ?1";
         let added = tx.execute(sql, params![person, jpeg])? > 0;
         let id = tx.last_insert_rowid();
+        if added {
+            let sql = "DELETE FROM picture WHERE jpeg = ? AND id != ?";
+            tx.execute(sql, params![jpeg, id])?;
+        }
         let sql = "DELETE FROM picture WHERE person = ?1 AND id <= (SELECT id FROM picture \
                    WHERE person = ?1 ORDER BY id DESC LIMIT 1 OFFSET ?2)";
         tx.execute(sql, params![person, MOST_PICTURES])?;
@@ -282,6 +293,34 @@ mod tests {
         assert!(people.remove(anna).unwrap() && !people.remove(anna).unwrap());
         assert!(reader.pictures().unwrap().is_empty());
         assert!(people.add("Cyril").unwrap() > ben);
+    }
+
+    #[test]
+    fn a_picture_belongs_to_whoever_it_was_given_to_last() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("known.db");
+        let mut people = People::open(&path).unwrap();
+        let (anna, ben) = (people.add("Anna").unwrap(), people.add("Ben").unwrap());
+        let whose = |people: &People| -> Vec<_> {
+            let list = people.pictures().unwrap().into_iter();
+            list.map(|(_, person, jpeg)| (person, jpeg[0])).collect()
+        };
+        for (person, picture) in [(anna, 1), (anna, 2), (anna, 1), (ben, 2)] {
+            people.add_picture(person, &[picture]).unwrap();
+        }
+        assert_eq!(whose(&people), [(anna, 1), (ben, 2)]);
+        // Nobody has this number, so the picture stays where it is.
+        assert_eq!(people.add_picture(99, &[1]).unwrap(), None);
+        assert_eq!(whose(&people), [(anna, 1), (ben, 2)]);
+
+        // Copies from before are gone after the update.
+        let copies = "INSERT INTO picture (person, jpeg) SELECT person, jpeg FROM picture; \
+                      PRAGMA user_version = 1;";
+        people.conn.execute_batch(copies).unwrap();
+        assert_eq!(whose(&people).len(), 4);
+        drop(people);
+        let people = People::open(&path).unwrap();
+        assert_eq!(whose(&people), [(anna, 1), (ben, 2)]);
     }
 
     #[test]

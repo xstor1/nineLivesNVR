@@ -10,7 +10,7 @@
 set -Eeuo pipefail
 
 APP="Ninelives"
-REPOSITORY="${NINELIVES_REPOSITORY:-https://github.com/xstor1/nvr.git}"
+REPOSITORY="${NINELIVES_REPOSITORY:-https://github.com/xstor1/nineLivesNVR.git}"
 BRANCH="${NINELIVES_BRANCH:-main}"
 
 usage() {

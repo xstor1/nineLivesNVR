@@ -48,9 +48,12 @@ export const pictureUrl = (id: number): string => `/api/faces/${id}`;
 export const faceUrl = (event: number): string => `/api/events/${event}/face.jpg`;
 export const plateUrl = (event: number): string => `/api/events/${event}/plate.jpg`;
 
-/** Events with a face nobody has a name for, or with any number plate. */
-export const strangers = async (limit: number): Promise<Found[]> => (await getEvents("person=unknown", { limit })).events;
+/** Events with a clear face nobody has a name for, or with any number plate. */
+export const strangers = async (limit: number): Promise<Found[]> => (await getEvents("person=clear", { limit })).events;
 export const withPlates = async (limit: number): Promise<Found[]> => (await getEvents("plate=*", { limit })).events;
+
+/** Without those that have just got a name: it takes the server a moment to compare all faces again. */
+export const nameless = (faces: Found[], named: ReadonlySet<number>): Found[] => faces.filter((e) => !named.has(e.id));
 
 /** What went wrong, in words. */
 export const reason = (e: unknown): string =>

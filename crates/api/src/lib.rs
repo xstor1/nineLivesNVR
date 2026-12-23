@@ -1473,6 +1473,7 @@ mod tests {
         // Before the first name there is no file with names.
         assert_eq!(get("/api/people").await["people"], json!([]));
         assert_eq!(ids("person=unknown").await, [1]);
+        assert_eq!(ids("person=clear").await, [0; 0], "blurred");
         assert_eq!(ids("plate=ab0").await, [3]);
         assert_eq!(ids("plate=xy").await, [0; 0]);
         assert_eq!(

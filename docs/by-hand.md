@@ -3,7 +3,7 @@
 `install.sh` does all of this. By hand you need Docker 24 or newer with Compose.
 
 ```bash
-git clone https://github.com/xstor1/nvr.git ninelives && cd ninelives
+git clone https://github.com/xstor1/nineLivesNVR.git ninelives && cd ninelives
 mkdir -p data exports /path/to/a/big/disk/recordings
 cp nvr.example.toml nvr.toml && chmod 600 nvr.toml
 ```

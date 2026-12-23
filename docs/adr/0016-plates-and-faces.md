@@ -26,6 +26,12 @@ the detection, and graphics cards with little memory are no obstacle.
 - An event that goes on is looked at again, but only at moments not seen yet.
 - **Names are kept apart from events**, in `known.db`, which only the web server writes. It holds pictures, not numbers,
   so another model needs no new ones. When a name is given or taken away, all faces of the past are compared again.
+- **What somebody says about a face is not questioned.** The numbers come from the event itself. They were first computed
+  again from the small picture, on which 14 of 65 faces were not found any more, so a face with a name kept asking for one.
+  Once the event is deleted, only the picture is left, and one on which no face is found no longer helps.
+- **Only clear faces ask for a name:** the model for comparing has to be certain that it is a face, and there has to be
+  detail around the eyes and the mouth. Both limits were chosen by looking at 51 faces from one home, so they may have to
+  change. All faces are still compared, and the filter for unknown faces finds the others.
 
 ## Models
 

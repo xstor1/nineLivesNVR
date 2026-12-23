@@ -2,7 +2,7 @@
 
 Written on 23 December 2026, when the newest [Frigate](https://github.com/blakeblackshear/frigate/releases) was 0.18.4.
 What is said about it comes from [its documentation](https://docs.frigate.video), not from trying every function. If
-something is wrong or has changed, please [tell us](https://github.com/xstor1/nvr/issues).
+something is wrong or has changed, please [tell us](https://github.com/xstor1/nineLivesNVR/issues).
 
 ## When Frigate is the better choice
 

@@ -174,6 +174,10 @@ go wrong in a home. What they found was corrected, each with a test where one wa
   for the ONVIF password in plain text. Neither works any more.
 - **The page** lost what had been typed when somebody left it, and a picture of the open camera stayed grey.
 
+Found in use on the same day: a face with a new name stayed among those without one. The page showed it again at once, and
+some faces were not recognised on their own picture. The same face could be stored several times. Blurred faces are not
+offered any more.
+
 ## Results of M2
 
 Measured on the reference machine below with 16 simulated cameras, beside a running production Frigate.

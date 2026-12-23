@@ -60,7 +60,8 @@ pub struct Wanted {
     text: Option<String>,
     /// All of these words have to be in the description.
     words: Option<String>,
-    /// Numbers of people, or `unknown` for faces without a name.
+    /// Numbers of people, or `unknown` for faces without a name, or `clear` for those
+    /// of them that show who it is.
     person: Option<String>,
     /// Part of a number plate.
     plate: Option<String>,
@@ -129,10 +130,11 @@ impl Wanted {
             return Err(BAD);
         }
         let mut people = Vec::new();
-        let mut strangers = false;
+        let (mut strangers, mut clear) = (false, false);
         for person in names(self.person.as_deref())? {
             match person {
                 "unknown" => strangers = true,
+                "clear" => (strangers, clear) = (true, true),
                 id => people.push(id.parse().map_err(|_| BAD)?),
             }
         }
@@ -140,6 +142,7 @@ impl Wanted {
         Ok(Filter {
             people,
             strangers,
+            clear,
             plate: plate.filter(|p| !p.is_empty()).map(events::plain_plate),
             cameras: cameras.into_iter().map(Into::into).collect(),
             objects: names(self.object.as_deref())?

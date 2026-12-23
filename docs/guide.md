@@ -91,6 +91,7 @@ computer, and only people you add on the page *People* get a name.
 - A plate needs to be readable for you, too, when you stop the recording. A face should be 30 pixels high or more, mostly
   from the front. A camera under the roof sees the top of a head.
 - If somebody is not recognised, open an event with their face and give it the name. Several pictures help.
+- Blurred faces are not offered under "Faces without a name". They are in the events, with the filter "Unknown faces".
 - [What was measured](reports/2026-12-23-plates-and-faces.md): photographs only, no pictures of security cameras.
 
 ## Messages to your phone

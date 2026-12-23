@@ -27,12 +27,15 @@ pub struct Recognised {
     pub plate_name: Option<String>,
 }
 
+/// Only such faces are shown to somebody who gives names.
+pub const CLEAR: f32 = 1.0;
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct FaceSeen {
     pub time_ms: i64,
     pub jpeg: Vec<u8>,
     pub vector: Vec<f32>,
-    /// How good the picture is, to compare those of one event.
+    /// How clear the face is. From [`CLEAR`] on people can tell who it is.
     pub quality: f32,
     pub person: Option<i64>,
     pub likeness: f32,
@@ -185,6 +188,30 @@ impl Events {
             })
         };
         self.conn.query_row(sql, [event], read).optional()
+    }
+
+    /// The numbers of exactly this picture, if it is the face of an event.
+    pub fn numbers_of(&self, jpeg: &[u8]) -> Result<Option<Vec<f32>>> {
+        // The length is known without reading all pictures.
+        let sql = "SELECT vector FROM face WHERE length(jpeg) = ? AND jpeg = ? LIMIT 1";
+        let size = i64::try_from(jpeg.len()).unwrap_or(i64::MAX);
+        let read = |r: &Row<'_>| r.get::<_, Vec<u8>>(0);
+        let found = self.conn.query_row(sql, params![size, jpeg], read);
+        Ok(found.optional()?.map(|v| from_bytes(&v)))
+    }
+
+    /// Events with a face from before its quality was measured in the present way.
+    pub fn unmeasured(&self) -> Result<Vec<i64>> {
+        self.conn
+            .prepare("SELECT event FROM face WHERE quality < 0 ORDER BY event")?
+            .query_map([], |r| r.get(0))?
+            .collect()
+    }
+
+    pub fn measured(&self, event: i64, quality: f32) -> Result<()> {
+        let sql = "UPDATE face SET quality = ? WHERE event = ? AND quality < 0";
+        self.conn.execute(sql, params![quality, event])?;
+        Ok(())
     }
 
     pub fn plate(&self, event: i64) -> Result<Option<PlateSeen>> {
@@ -506,6 +533,16 @@ mod tests {
         assert_eq!(ids(&|f| f.people = vec![7]), [1]);
         assert_eq!(ids(&|f| f.people = vec![8]), [0; 0]);
         assert_eq!(ids(&|f| f.strangers = true), [2]);
+        // This face is blurred, so nobody is asked who it is.
+        let clear = |f: &mut Filter| (f.strangers, f.clear) = (true, true);
+        assert_eq!(ids(&clear), [0; 0]);
+        let sharp = FaceSeen {
+            quality: CLEAR,
+            ..face([0.0, 1.0])
+        };
+        let mut store = Events::open(&dir.path().join("events.db")).unwrap();
+        store.looked(2, &look(true, Some(sharp), None)).unwrap();
+        assert_eq!(ids(&clear), [2]);
         assert_eq!(
             ids(&|f| {
                 f.strangers = true;
@@ -517,5 +554,31 @@ mod tests {
         assert_eq!(ids(&|f| f.plate = Some("501".into())), [3]);
         assert_eq!(ids(&|f| f.plate = Some("%".into())), [0; 0]);
         assert_eq!(ids(&|f| f.plate = Some(String::new())), [3]);
+    }
+
+    #[test]
+    fn faces_from_before_are_measured_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut events = Events::open(&dir.path().join("events.db")).unwrap();
+        let changes = [1, 2].map(|i| seen(i, Object::Person, Some(9)));
+        events.apply(&changes).unwrap();
+        let old = FaceSeen {
+            quality: -1.0,
+            jpeg: vec![7, 7],
+            ..face([0.0, 1.0])
+        };
+        events.looked(1, &look(true, Some(old), None)).unwrap();
+        events
+            .looked(2, &look(true, Some(face([1.0, 0.0])), None))
+            .unwrap();
+        assert_eq!(events.unmeasured().unwrap(), [1]);
+        events.measured(1, 1.5).unwrap();
+        // A better picture has come in the meantime.
+        events.measured(2, 9.0).unwrap();
+        assert!(events.unmeasured().unwrap().is_empty());
+        let quality = |id| events.face(id).unwrap().unwrap().quality;
+        assert_eq!((quality(1), quality(2)), (1.5, 0.5));
+        assert_eq!(events.numbers_of(&[7, 7]).unwrap(), Some(vec![0.0, 1.0]));
+        assert_eq!(events.numbers_of(&[7, 8]).unwrap(), None);
     }
 }

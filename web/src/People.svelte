@@ -15,6 +15,7 @@
     forgetPlate,
     getKnown,
     type Known,
+    nameless,
     namePlate,
     type Person,
     pictureUrl,
@@ -40,13 +41,15 @@
   const plates = $derived(overview.analyzer?.plates ?? false);
 
   let known = $state.raw<Known>();
-  let unknown = $state.raw<Found[]>([]);
+  let strange = $state.raw<Found[]>([]);
+  let named = $state.raw<ReadonlySet<number>>(new Set());
+  const unknown = $derived(nameless(strange, named));
   let seen = $state.raw<Found[]>([]);
   let failed = $state(false);
 
   async function load() {
     try {
-      [known, unknown, seen] = await Promise.all([
+      [known, strange, seen] = await Promise.all([
         getKnown(),
         faces ? strangers(FACES) : [],
         plates ? withPlates(PLATES) : [],
@@ -106,13 +109,14 @@
       if (!face) return;
       const id = person?.id ?? called(known?.people ?? [], name)?.id ?? (await addPerson(name));
       await addFace(id, face.id);
-      // It takes the server a moment to compare all faces again.
-      unknown = unknown.filter((e) => e.id !== face?.id);
+      named = new Set([...named, face.id]);
     }, naming);
 
   /** The person whose pictures are open. */
   let editing = $state<HTMLDialogElement>();
   let chosen = $state<number>();
+  /** Faces may have no name again. */
+  const forget = (work: Promise<unknown>) => work.then(() => (named = new Set()));
   let removing = $state(false);
   const person = $derived(known?.people.find((p) => p.id === chosen));
   function edit(p: Person) {
@@ -199,7 +203,7 @@
           {/each}
         </div>
       {:else}
-        <p class="mute">None right now. Faces show up here when somebody comes close enough to a camera.</p>
+        <p class="mute">None right now. Faces show up here when a camera sees them clearly.</p>
       {/if}
     </section>
   {/if}
@@ -303,14 +307,14 @@
       <p class="mute">The name and {p.pictures.length === 1 ? "the picture" : "all pictures"} of {p.name} are removed. Events stay.</p>
       <div class="row end">
         <button class="button" type="button" onclick={() => (removing = false)}>Keep</button>
-        <button class="button main" type="button" disabled={busy} onclick={() => act(() => removePerson(p.id), editing)}>Remove</button>
+        <button class="button main" type="button" disabled={busy} onclick={() => act(() => forget(removePerson(p.id)), editing)}>Remove</button>
       </div>
     {:else}
       <div class="pictures">
         {#each p.pictures as n (n)}
           <span class="one">
             <img src={pictureUrl(n)} alt="" />
-            <button type="button" aria-label="Remove this picture" title="Remove this picture" disabled={busy} onclick={() => act(() => removePicture(n))}
+            <button type="button" aria-label="Remove this picture" title="Remove this picture" disabled={busy} onclick={() => act(() => forget(removePicture(n)))}
               ><Icon name="close" size={16} /></button
             >
             {#if known?.faceless.includes(n)}<span class="small red">No face</span>{/if}

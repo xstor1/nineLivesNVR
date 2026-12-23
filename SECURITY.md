@@ -1,7 +1,7 @@
 # Security
 
 Please report a weak spot privately with **Report a vulnerability** on the
-[Security page](https://github.com/xstor1/nvr/security) of this repository, not in an issue. Tell what you did, what
+[Security page](https://github.com/xstor1/nineLivesNVR/security) of this repository, not in an issue. Tell what you did, what
 happened and which version it was. There is no bounty, and only the newest version is corrected.
 
 What the program promises:

@@ -25,6 +25,8 @@ use crate::state::State;
 use crate::thumbnail::part;
 
 const IDLE: Duration = Duration::from_secs(1);
+/// While faces from before are measured, which takes about as long for each.
+const SHORT: Duration = Duration::from_millis(50);
 /// Time until the first look. The recorder has written it by then, and there is
 /// something to see.
 const AFTER_MS: i64 = 5_000;
@@ -79,6 +81,10 @@ type Sample = (i64, Vec<f32>);
 
 /// Whose face it is and how similar the most similar one is.
 fn who(samples: &[Sample], face: &[f32]) -> (Option<i64>, f32) {
+    // Somebody has said it about this very face, so there is nothing to compare.
+    if let Some((person, _)) = samples.iter().rev().find(|(_, s)| s == face) {
+        return (Some(*person), 1.0);
+    }
     let mut people: HashMap<i64, f32> = HashMap::new();
     for (person, sample) in samples {
         let best = people.entry(*person).or_insert(-1.0);
@@ -410,12 +416,26 @@ impl Observer {
         if experts.plates.is_some() {
             objects.extend(same_kind(Object::Car));
         }
+        let mut unmeasured = events.unmeasured()?;
         while !self.stopping() && same()? {
+            if let Some(faces) = &mut experts.faces
+                && let Some(event) = unmeasured.pop()
+                && let Some(face) = events.face(event)?
+            {
+                let found = Photo::from_jpeg(&face.jpeg).and_then(|p| faces.look(&p, LEAST_GIVEN));
+                let quality = found.ok().flatten().map_or(0.0, |f| f.quality());
+                events.measured(event, quality)?;
+            }
             if people.is_none() && self.known.exists() {
                 people = Some(People::open_read_only(&self.known)?);
             }
             if let (Some(people), Some(faces)) = (&people, &mut experts.faces) {
                 let look = |jpeg: &[u8]| {
+                    // On a small picture cut out of the scene the same face is not
+                    // always found again, and never with the same numbers.
+                    if let Some(numbers) = events.numbers_of(jpeg)? {
+                        return Ok(Some(numbers));
+                    }
                     let face = faces.look(&Photo::from_jpeg(jpeg)?, LEAST_GIVEN)?;
                     Ok(face.map(|f| f.vector))
                 };
@@ -436,7 +456,7 @@ impl Observer {
             }
             let next = events.unlooked(&objects, now - BACK_MS, now - AFTER_MS)?;
             let Some((event, ended)) = next else {
-                self.sleep(IDLE);
+                self.sleep(if unmeasured.is_empty() { IDLE } else { SHORT });
                 continue;
             };
             let started = Instant::now();
@@ -593,7 +613,11 @@ mod tests {
         assert_eq!(who(&[], &[1.0, 0.0]).0, None);
         // Twins are nobody rather than the wrong one.
         let twins = [(1, vec![1.0, 0.0]), (2, vec![0.9998, 0.02])];
-        assert_eq!(who(&twins, &[1.0, 0.0]).0, None);
+        assert_eq!(who(&twins, &[0.99995, 0.01]).0, None);
+        // Unless somebody has said who exactly this one is. The last word counts.
+        assert_eq!(who(&twins, &[1.0, 0.0]), (Some(1), 1.0));
+        let again = [(1, vec![1.0, 0.0]), (2, vec![1.0, 0.0])];
+        assert_eq!(who(&again, &[1.0, 0.0]).0, Some(2));
     }
 
     fn seen(text: &str, sure: f32) -> PlateSeen {

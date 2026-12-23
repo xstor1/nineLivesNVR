@@ -14,6 +14,9 @@ pub const ALIKE: f32 = 0.4;
 /// Height in pixels. Of lower ones a third of the people is not recognised.
 pub const LEAST_FACE: f32 = 30.0;
 const LEAST_SCORE: f32 = 0.7;
+/// From here on a face is clear. Chosen by looking at 51 faces from one home.
+const STRONG: f32 = 7.0;
+const SHARP: f32 = 0.18;
 /// One number for every so many pixels.
 const STEPS: [usize; 3] = [8, 16, 32];
 /// Where eyes, nose and corners of the mouth have to be for the second model,
@@ -40,9 +43,12 @@ pub struct Face {
     pub score: f32,
     /// Left, top, width and height in pixels.
     pub area: [f32; 4],
-    marks: [[f32; 2]; 5],
     /// Of length 1, see [`likeness`].
     pub vector: Vec<f32>,
+    /// Length of the numbers before they were brought to 1. It is small for what is
+    /// hardly a face: the back of a head, an arm.
+    strength: f32,
+    sharpness: f32,
     /// For people to look at.
     pub picture: Photo,
 }
@@ -164,6 +170,30 @@ fn upright(marks: &[[f32; 2]; 5]) -> [f32; 6] {
     ]
 }
 
+/// How much detail there is between the eyebrows and the mouth of an upright face.
+fn sharpness(face: &[[f32; 3]], width: usize) -> f32 {
+    let height = face.len() / width.max(1);
+    let grey = |x: usize, y: usize| {
+        let pixel = face.get(y * width + x);
+        pixel.map_or(0.0, |[r, g, b]| 0.3 * r + 0.59 * g + 0.11 * b)
+    };
+    let part = |size: usize, share: f32| (size as f32 * share) as usize;
+    let (mut count, mut edges, mut sum, mut squares) = (0.0_f32, 0.0, 0.0, 0.0);
+    for y in part(height, 0.35).max(1)..part(height, 0.9) {
+        for x in part(width, 0.25).max(1)..part(width, 0.75) {
+            let here = grey(x, y);
+            let around = grey(x - 1, y) + grey(x + 1, y) + grey(x, y - 1) + grey(x, y + 1);
+            count += 1.0;
+            edges += (4.0 * here - around).powi(2);
+            sum += here;
+            squares += here * here;
+        }
+    }
+    let count = count.max(1.0);
+    let spread = (squares / count - (sum / count).powi(2)).max(0.0).sqrt();
+    (edges / count).sqrt() / (spread + 4.0)
+}
+
 impl Faces {
     pub fn open(runtime: &Runtime, folder: &Path) -> Result<Self> {
         let (finder, find) = load(runtime, folder, "face")?;
@@ -242,22 +272,19 @@ impl Faces {
         Ok(Some(Face {
             score,
             area,
-            marks,
             vector,
+            strength: length,
+            sharpness: sharpness(&face, width),
             picture: photo.cut(around, LONGEST),
         }))
     }
 }
 
 impl Face {
-    /// How well a person can be recognised from it, for choosing the best one.
-    /// A face seen from the side has the nose beside the eyes.
+    /// How well a person can be recognised from it. From 1 on people can tell who it
+    /// is, too.
     pub fn quality(&self) -> f32 {
-        let [a, b, nose, ..] = self.marks;
-        let eyes = (b[0] - a[0]).hypot(b[1] - a[1]).max(1.0);
-        let along = ((nose[0] - a[0]) * (b[0] - a[0]) + (nose[1] - a[1]) * (b[1] - a[1])) / eyes;
-        let aside = (along / eyes - 0.5).abs().min(0.5);
-        self.score * (1.0 - aside) * (self.area[3] / 100.0).min(1.0).sqrt()
+        (self.strength / STRONG).min(self.sharpness / SHARP)
     }
 }
 
@@ -359,15 +386,30 @@ mod tests {
     }
 
     #[test]
-    fn a_face_from_the_front_is_better() {
-        let face = |nose: f32, height: f32| Face {
-            score: 0.9,
-            area: [0.0, 0.0, height * 0.7, height],
-            marks: [[0.0, 0.0], [10.0, 0.0], [nose, 5.0], [2.0, 9.0], [8.0, 9.0]],
-            vector: vec![],
-            picture: Photo::new(1, 1, vec![0; 3]).unwrap(),
+    fn only_a_clear_face_has_a_good_quality() {
+        // A sharp edge and the same smeared over fifteen pixels, as by moving.
+        let edge = |x: usize| if x < 56 { 40.0 } else { 200.0 };
+        let sharp = |x: usize| [edge(x); 3];
+        let smeared = |x: usize| [(x..x + 15).map(edge).sum::<f32>() / 15.0; 3];
+        let picture = |line: &dyn Fn(usize) -> [f32; 3]| -> Vec<_> {
+            (0..112 * 112).map(|i| line(i % 112)).collect()
         };
-        assert!(face(5.0, 80.0).quality() > face(10.0, 80.0).quality());
-        assert!(face(5.0, 80.0).quality() > face(5.0, 40.0).quality());
+        let face = |strength: f32, line: &dyn Fn(usize) -> [f32; 3]| {
+            let face = Face {
+                score: 0.9,
+                area: [0.0, 0.0, 70.0, 100.0],
+                vector: vec![],
+                strength,
+                sharpness: sharpness(&picture(line), 112),
+                picture: Photo::new(1, 1, vec![0; 3]).unwrap(),
+            };
+            face.quality()
+        };
+        assert!(face(9.0, &sharp) > 1.0);
+        assert!(face(9.0, &smeared) < 0.5);
+        assert!(face(9.0, &|_| [90.0; 3]) < 0.1, "nothing to see");
+        // The back of a head can be sharp.
+        assert!(face(5.0, &sharp) < 1.0);
+        assert!(sharpness(&[], 112).abs() < 1e-6);
     }
 }
