@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use axum::Json;
@@ -40,7 +41,7 @@ pub struct Place {
 }
 
 /// Something the person can correct, in words.
-pub struct Refusal(StatusCode, Vec<String>);
+pub struct Refusal(pub StatusCode, pub Vec<String>);
 
 impl From<Problems> for Refusal {
     fn from(Problems(problems): Problems) -> Self {
@@ -202,7 +203,9 @@ pub async fn attempt(
     let read = move || Settings::open(&path)?.preview(trial.name.as_deref(), trial.camera);
     let camera = tokio::task::spawn_blocking(read).await;
     let camera = camera.map_err(|_| internal())??;
+    let api = app.config().api.clone();
     let look = async |stream: Option<&Stream>| match stream {
+        Some(stream) if stream.relayed.is_some() => Some(relayed(&api, stream).await),
         Some(stream) => Some(receive::glance(stream).await),
         None => None,
     };
@@ -210,6 +213,94 @@ pub async fn attempt(
     Ok(Json(
         json!({ "main": main.map(seen), "sub": sub.map(seen) }),
     ))
+}
+
+/// Looks at a stream that go2rtc fetches, before it has it in its file.
+async fn relayed(api: &Api, stream: &Stream) -> Result<Glance, String> {
+    // Several people may try cameras at once.
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    let name = &format!("try.{}", COUNT.fetch_add(1, Ordering::Relaxed));
+    let away = |_| "go2rtc does not answer, it is needed for this kind of address".to_owned();
+    let address = stream.url_with_credentials();
+    let query: String = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("name", name)
+        .append_pair("src", address.reveal())
+        .finish();
+    order(api, "PATCH", &format!("/api/streams?{query}"))
+        .await
+        .map_err(away)?;
+    let there = Stream {
+        url: api.relay(name),
+        ..stream.clone()
+    };
+    let glance = receive::glance(&there).await;
+    // It cannot remove the name from its file, where it never was, and says so.
+    let _ = order(api, "DELETE", &format!("/api/streams?src={name}")).await;
+    glance
+}
+
+#[derive(Deserialize)]
+pub struct Search {
+    /// As people write it, with or without a port.
+    host: String,
+    username: Option<String>,
+    password: Option<config::Secret>,
+    /// A known camera whose password is used if none is given.
+    name: Option<String>,
+}
+
+/// Asks a camera for its streams and whether it can be turned.
+pub async fn find(
+    State(app): State<Shared>,
+    Json(given): Json<Search>,
+) -> Result<Json<Value>, Refusal> {
+    let many = |_| refuse("other cameras are being tried, wait a moment");
+    let _turn = app.trials.try_acquire().map_err(many)?;
+    let path = app.place.config.clone();
+    let look = move || {
+        let wrong = || refuse("enter the address of the camera, such as 192.168.1.20");
+        let typed = given.host.trim();
+        let bare = typed.split_once("://").map_or(typed, |(_, rest)| rest);
+        let url = url::Url::parse(&format!("http://{bare}")).map_err(|_| wrong())?;
+        let host = url.host_str().ok_or_else(wrong)?.to_owned();
+        let user = given.username.filter(|u| !u.is_empty());
+        let login = match (user, given.password, given.name) {
+            (Some(user), Some(password), _) => Some((user, password)),
+            (Some(user), None, Some(name)) => {
+                // Refuses to use a password for another device.
+                let mut patch = Patch::new();
+                patch.insert("main".into(), json!(format!("rtsp://{host}/")));
+                patch.insert("sub".into(), Value::Null);
+                patch.insert("username".into(), json!(user));
+                let camera = Settings::open(&path)?.preview(Some(&name), patch)?;
+                camera.main.credentials
+            }
+            (Some(user), None, None) => Some((user, config::Secret::new(""))),
+            (None, _, _) => None,
+        };
+        // A port that belongs to video says nothing about this.
+        let port = url.port().filter(|p| *p != 554);
+        let found = match port {
+            Some(port) => onvif::Device::open(&host, port, &login).map(|d| (port, d)),
+            None => onvif::find(&host, &login),
+        };
+        let (port, device) = found.map_err(|e| refuse(&e))?;
+        let streams = device.streams().map_err(|e| refuse(&e))?;
+        let streams: Vec<_> = streams
+            .into_iter()
+            .map(|s| {
+                json!({ "name": s.name, "codec": s.codec, "width": s.width,
+                    "height": s.height, "url": s.url })
+            })
+            .collect();
+        let turns = device.movable().is_ok();
+        Ok(Json(
+            json!({ "port": port, "streams": streams, "turns": turns }),
+        ))
+    };
+    tokio::task::spawn_blocking(look)
+        .await
+        .map_err(|_| internal())?
 }
 
 fn seen(result: Result<Glance, String>) -> Value {
@@ -479,21 +570,23 @@ async fn take_over(app: &Shared, config: Config, headers: Option<&HeaderMap>) {
 
 /// go2rtc starts itself again and reads its file.
 async fn restart(api: &Api) -> std::io::Result<()> {
+    order(api, "POST", "/api/restart").await
+}
+
+async fn order(api: &Api, method: &str, path: &str) -> std::io::Result<()> {
     let host = api.go2rtc.host_str().unwrap_or("127.0.0.1");
     let port = api.go2rtc.port().unwrap_or(80);
     let ask = async {
         let mut server =
             tokio::net::TcpStream::connect((host.trim_matches(['[', ']']), port)).await?;
         let request = format!(
-            "POST /api/restart HTTP/1.1\r\nHost: {host}:{port}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            "{method} {path} HTTP/1.1\r\nHost: {host}:{port}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
         );
         server.write_all(request.as_bytes()).await?;
         let mut answer = [0; 12];
         // It may be gone before it answers.
         match server.read_exact(&mut answer).await {
-            Ok(_) if !answer.ends_with(b"200") => {
-                Err(std::io::Error::other("it refused to restart"))
-            }
+            Ok(_) if !answer.ends_with(b"200") => Err(std::io::Error::other("it refused")),
             _ => Ok(()),
         }
     };

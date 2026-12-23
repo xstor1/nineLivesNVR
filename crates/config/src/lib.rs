@@ -226,23 +226,92 @@ pub enum Role {
 /// A camera stream; the address never contains credentials.
 #[derive(Clone, PartialEq)]
 pub struct Stream {
+    /// Always RTSP. Of a relayed stream it is the one that go2rtc offers.
     pub url: Url,
     pub credentials: Option<(String, Secret)>,
     pub transport: Transport,
+    /// Where go2rtc gets a stream that the recorder does not understand.
+    pub relayed: Option<Origin>,
+}
+
+/// The real place of a relayed stream.
+#[derive(Clone, PartialEq)]
+pub struct Origin {
+    pub url: Url,
+    pub credentials: Option<(String, Secret)>,
+}
+
+/// Where and how a camera can be told to turn.
+#[derive(Clone, PartialEq)]
+pub struct Turning {
+    pub host: String,
+    pub port: u16,
+    pub credentials: Option<(String, Secret)>,
+}
+
+impl fmt::Debug for Turning {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "ONVIF at {}:{}", self.host, self.port)
+    }
+}
+
+/// Streams that go2rtc turns into RTSP without touching the video.
+const RELAYED: [&str; 8] = [
+    "rtsps", "rtspx", "rtmp", "rtmps", "http", "https", "dvrip", "bubble",
+];
+
+impl Api {
+    /// Where go2rtc offers RTSP. The port follows from the other one, so that
+    /// two installations on one computer stay apart.
+    pub fn relay(&self, name: &str) -> Url {
+        let port = self.go2rtc.port().unwrap_or(80);
+        let mut url = self.go2rtc.clone();
+        let port = port.checked_add(10_000).unwrap_or_else(|| port - 10_000);
+        let address = format!(
+            "rtsp://{}:{port}/{name}",
+            url.host_str().unwrap_or("127.0.0.1")
+        );
+        if let Ok(relay) = Url::parse(&address) {
+            url = relay;
+        }
+        url
+    }
 }
 
 impl fmt::Debug for Stream {
     /// Query strings may carry passwords too, so only the host is shown.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "stream at {}", self.url.host_str().unwrap_or("?"))
+        write!(f, "stream at {}", self.origin().0.host_str().unwrap_or("?"))
     }
 }
 
 impl Stream {
+    /// Where the video comes from in the end, and the login for it.
+    pub fn origin(&self) -> (&Url, Option<&(String, Secret)>) {
+        match &self.relayed {
+            Some(o) => (&o.url, o.credentials.as_ref()),
+            None => (&self.url, self.credentials.as_ref()),
+        }
+    }
+
+    /// Lets go2rtc fetch the stream if the recorder cannot.
+    fn relay(mut self, api: &Api, name: &str) -> Self {
+        if self.url.scheme() != "rtsp" {
+            let url = std::mem::replace(&mut self.url, api.relay(name));
+            self.relayed = Some(Origin {
+                url,
+                credentials: self.credentials.take(),
+            });
+            self.transport = Transport::Tcp;
+        }
+        self
+    }
+
     /// Removes everything secret from a message made by a library.
     pub fn redact(&self, message: &str) -> String {
-        let mut secrets = vec![self.url.query().unwrap_or_default().to_owned()];
-        if let Some((_, password)) = &self.credentials {
+        let (url, credentials) = self.origin();
+        let mut secrets = vec![url.query().unwrap_or_default().to_owned()];
+        if let Some((_, password)) = credentials {
             let encoded = url::form_urlencoded::byte_serialize(password.reveal().as_bytes());
             secrets.push(encoded.collect());
             secrets.push(password.reveal().to_owned());
@@ -255,8 +324,9 @@ impl Stream {
 
     /// Address including credentials, for the configuration of go2rtc only.
     pub fn url_with_credentials(&self) -> Secret {
-        let mut url = self.url.clone();
-        if let Some((user, password)) = &self.credentials {
+        let (url, credentials) = self.origin();
+        let mut url = url.clone();
+        if let Some((user, password)) = credentials {
             // Both calls only fail for addresses without a host, which `load` refuses.
             let _ = url.set_username(user);
             let _ = url.set_password(Some(password.reveal()));
@@ -277,6 +347,15 @@ pub struct Camera {
     pub keep: KeepRules,
     /// Always `None` without a substream: only that one is analysed.
     pub detect: Option<CameraDetect>,
+    /// `None` if it stands still.
+    pub turning: Option<Turning>,
+}
+
+impl Camera {
+    /// Name of the full picture in go2rtc. Names of cameras have no dot.
+    pub fn full(name: &str) -> String {
+        format!("{name}.main")
+    }
 }
 
 #[derive(Deserialize)]
@@ -341,6 +420,8 @@ struct RawCamera {
     keep_events_days: Option<Keep>,
     #[serde(default)]
     detect: detect::RawCameraDetect,
+    /// Port of ONVIF, if the camera can be turned.
+    ptz_port: Option<u16>,
     #[serde(default = "default_true")]
     enabled: bool,
 }
@@ -442,7 +523,7 @@ impl Config {
                 problems.push(format!("{who}: the name is used twice"));
             }
             let enabled = c.enabled;
-            if let Some(camera) = camera(c, &raw.detect, &who, &env, &mut problems)
+            if let Some(camera) = camera(c, &raw.api, &raw.detect, &who, &env, &mut problems)
                 && enabled
             {
                 let keep = raw.storage.keeping(Some(&camera));
@@ -561,6 +642,7 @@ fn check_api(api: &Api, problems: &mut Vec<String>) {
 
 fn camera(
     c: RawCamera,
+    api: &Api,
     detect: &Detect,
     who: &str,
     env: &impl Fn(&str) -> Option<String>,
@@ -595,6 +677,18 @@ fn camera(
     let main = open("main", &c.main);
     let sub = c.sub.as_ref().map(|s| open("sub", s));
     let detect = detect.camera(c.detect, who, problems);
+    let turning = c.ptz_port.zip(main.as_ref()).map(|(port, main)| Turning {
+        host: main.url.host_str().unwrap_or_default().to_owned(),
+        port,
+        credentials: main.credentials.clone(),
+    });
+    // Cameras with one stream use the plain name for it, as the live view does.
+    let full = match &sub {
+        Some(_) => Camera::full(&c.name),
+        None => c.name.clone(),
+    };
+    let main = main.map(|s| s.relay(api, &full));
+    let sub = sub.map(|s| s.map(|s| s.relay(api, &c.name)));
     Some(Camera {
         title: c.title.unwrap_or_else(|| c.name.clone()),
         name: c.name,
@@ -605,6 +699,7 @@ fn camera(
             None => None,
         },
         detect: detect.filter(|_| c.sub.is_some()),
+        turning,
         keep: KeepRules {
             all: c.keep_days,
             motion: c.keep_motion_days,
@@ -629,8 +724,13 @@ fn stream(
 ) -> Result<Stream, String> {
     let example = "must be an address like rtsp://192.168.1.10:554/stream1";
     let mut url = Url::parse(address.reveal()).map_err(|_| example.to_owned())?;
-    if url.scheme() != "rtsp" || url.host_str().is_none_or(str::is_empty) {
+    let relayed = RELAYED.contains(&url.scheme());
+    if !(relayed || url.scheme() == "rtsp") || url.host_str().is_none_or(str::is_empty) {
         return Err(example.to_owned());
+    }
+    // Orders to go2rtc would follow it.
+    if relayed && url.fragment().is_some() {
+        return Err("must not contain #".into());
     }
     let mut credentials = credentials;
     if !url.username().is_empty() || url.password().is_some() {
@@ -648,6 +748,7 @@ fn stream(
         url,
         credentials,
         transport,
+        relayed: None,
     })
 }
 
@@ -713,7 +814,7 @@ mod tests {
         for text in [
             "[[camera]]\nname='a'\nmain='rtsp://10.0.0.1/'\nusername='u'\npassword='hunter2",
             "[[camera]]\nname='a'\nmain='rtsp://10.0.0.1/'\nusername='u'\npassword=['hunter2']",
-            "[[camera]]\nname='a'\nmain='http://u:hunter2@10.0.0.1/'",
+            "[[camera]]\nname='a'\nmain='ftp://u:hunter2@10.0.0.1/'",
             "[[camera]]\nname='a'\nmain='rtsp://u:hunter2@:x/'",
             "[[camera]]\nname='a'\nmain='rtsp://u:hunter2@h/'\nusername='u'",
             "[[camera]]\nname='a'\nmain='rtsp://h/'\ntransport='hunter2'",
@@ -771,6 +872,39 @@ mod tests {
         .unwrap();
         assert_eq!(c.cameras.len(), 1);
         assert!(problem("[[camera]]\nname='a'\nmain='x'\nenabled=false").contains("main must be"));
+    }
+
+    #[test]
+    fn streams_that_are_not_rtsp_go_through_go2rtc() {
+        let c = parse(
+            "[[camera]]\nname='a'\nmain='rtmp://10.0.0.1/live?key=abc'\nsub='rtsp://10.0.0.1/s'\n\
+             username='u'\npassword='p#w'\nptz_port=8000\n\
+             [[camera]]\nname='b'\nmain='http://u:pw@10.0.0.2/b.m3u8'",
+        )
+        .unwrap();
+        let (a, b) = (&c.cameras[0], &c.cameras[1]);
+        assert_eq!(a.main.url.as_str(), "rtsp://127.0.0.1:11984/a.main");
+        assert_eq!(b.main.url.as_str(), "rtsp://127.0.0.1:11984/b");
+        assert!(a.main.credentials.is_none() && b.main.credentials.is_none());
+        assert_eq!(a.sub.as_ref().unwrap().url.as_str(), "rtsp://10.0.0.1/s");
+        let address = |s: &Stream| s.url_with_credentials().reveal().to_owned();
+        assert_eq!(address(&a.main), "rtmp://u:p%23w@10.0.0.1/live?key=abc");
+        assert_eq!(address(&b.main), "http://u:pw@10.0.0.2/b.m3u8");
+        assert_eq!(format!("{:?}", a.main), "stream at 10.0.0.1");
+        assert_eq!(a.main.redact("no key=abc p#w"), "no [hidden] [hidden]");
+
+        let turning = a.turning.as_ref().unwrap();
+        assert_eq!((turning.host.as_str(), turning.port), ("10.0.0.1", 8000));
+        assert!(turning.credentials.is_some() && b.turning.is_none());
+        for bad in [
+            "exec:rm",
+            "ffmpeg:x",
+            "echo:x",
+            "file:///etc/passwd",
+            "http://h/#header=x",
+        ] {
+            problem(&format!("[[camera]]\nname='a'\nmain='{bad}'"));
+        }
     }
 
     #[test]

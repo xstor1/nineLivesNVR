@@ -3,8 +3,10 @@ writeQueueSize: 2048
 rtsp: true
 rtspTransports: [udp, tcp]
 rtspAddress: :8554
-rtmp: false
-hls: false
+rtmp: true
+hls: true
+hlsVariant: mpegts
+hlsAlwaysRemux: false
 webrtc: false
 srt: false
 moq: false

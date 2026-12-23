@@ -19,19 +19,19 @@ use crate::still::Still;
 
 const PATIENCE: Duration = Duration::from_secs(15);
 
-/// Name of the full picture of a camera in go2rtc. Names of cameras have no dot.
-fn full(camera: &str) -> String {
-    format!("{camera}.main")
-}
-
 /// The stream to show: the small one, unless the full picture is wanted.
 pub fn source(camera: &Camera, want_full: bool) -> String {
     if want_full && camera.sub.is_some() {
-        full(&camera.name)
+        Camera::full(&camera.name)
     } else {
         camera.name.clone()
     }
 }
+
+/// Everything else stays out, above all what runs programs.
+const MODULES: [&str; 8] = [
+    "api", "ws", "rtsp", "mp4", "http", "rtmp", "dvrip", "bubble",
+];
 
 /// Configuration of go2rtc in JSON, which is also valid YAML. Contains camera
 /// passwords. A camera is asked for a stream only while somebody watches it.
@@ -41,7 +41,7 @@ pub fn go2rtc_config(api: &Api, cameras: &[Camera]) -> String {
     for c in cameras {
         streams.insert(c.name.clone(), address(c.sub.as_ref().unwrap_or(&c.main)));
         if c.sub.is_some() {
-            streams.insert(full(&c.name), address(&c.main));
+            streams.insert(Camera::full(&c.name), address(&c.main));
         }
     }
     let port = api.go2rtc.port().unwrap_or(80);
@@ -49,16 +49,14 @@ pub fn go2rtc_config(api: &Api, cameras: &[Camera]) -> String {
         .go2rtc
         .host_str()
         .is_none_or(|h| matches!(h, "127.0.0.1" | "localhost" | "[::1]"));
-    let listen = if local {
-        format!("127.0.0.1:{port}")
-    } else {
-        format!(":{port}")
+    let listen = |port: u16| match local {
+        true => format!("127.0.0.1:{port}"),
+        false => format!(":{port}"),
     };
     let text = json!({
-        // Everything else stays out, above all the module that runs programs.
-        "app": { "modules": ["api", "ws", "rtsp", "mp4"] },
-        "api": { "listen": listen },
-        "rtsp": { "listen": "" },
+        "app": { "modules": MODULES },
+        "api": { "listen": listen(port) },
+        "rtsp": { "listen": listen(api.relay("").port().unwrap_or(554)) },
         // Its messages may contain addresses with passwords.
         "log": { "level": "disabled" },
         "streams": streams,
@@ -232,6 +230,7 @@ mod tests {
             ("b".into(), "b".into())
         );
         assert_eq!(value["api"]["listen"], "127.0.0.1:1984");
+        assert_eq!(value["rtsp"]["listen"], "127.0.0.1:11984");
         assert!(!value["app"]["modules"].to_string().contains("exec"));
     }
 }

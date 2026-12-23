@@ -19,6 +19,7 @@ mod settings;
 mod still;
 mod storage;
 mod system;
+mod turning;
 
 use std::io;
 use std::path::{Path as FilePath, PathBuf};
@@ -85,6 +86,7 @@ struct App {
     exports: exports::Exports,
     notices: notices::Notices,
     seen: seen::Seen,
+    turners: turning::Turners,
     system: system::System,
 }
 
@@ -248,6 +250,7 @@ struct CameraInfo {
     name: String,
     title: String,
     groups: Vec<String>,
+    turns: bool,
     #[serde(flatten)]
     seen: Seen,
     /// `None` if the camera is not meant to be analysed.
@@ -331,6 +334,7 @@ async fn cameras(
             name: c.name.clone(),
             title: c.title.clone(),
             groups: c.groups.clone(),
+            turns: c.turning.is_some(),
             seen: seen.get(i).cloned().unwrap_or_default(),
             detect: c.detect.as_ref().filter(|_| analysed).map(|d| {
                 let status = detects.remove(&c.name).unwrap_or_default();
@@ -518,6 +522,7 @@ fn router(config: Config, place: Place, web: &FilePath) -> Result<(Router, Share
         exports: exports::Exports::new(config.storage.exports.clone()),
         notices: notices::Notices::default(),
         seen: seen::Seen::new(config.storage.seen_file()),
+        turners: turning::Turners::default(),
         system: system::System::default(),
         config: RwLock::new(Arc::new(config)),
     });
@@ -556,6 +561,7 @@ fn router(config: Config, place: Place, web: &FilePath) -> Result<(Router, Share
         .route("/api/settings/order", put(settings::arrange))
         .route("/api/settings/groups", put(settings::group))
         .route("/api/settings/try", post(settings::attempt))
+        .route("/api/settings/find", post(settings::find))
         .route(
             "/api/settings/frigate",
             post(settings::frigate).layer(DefaultBodyLimit::max(settings::LONGEST_FILE)),
@@ -563,6 +569,10 @@ fn router(config: Config, place: Place, web: &FilePath) -> Result<(Router, Share
         .route("/api/storage", get(storage::storage))
         .route("/api/system", get(system::system))
         .route("/api/cameras/{camera}/areas", get(areas))
+        .route(
+            "/api/cameras/{camera}/turn",
+            get(turning::presets).post(turning::order),
+        )
         .route("/api/cameras/{camera}/recordings", get(recordings))
         .route("/api/cameras/{camera}/playlist.m3u8", get(hls))
         .route("/api/cameras/{camera}/clip.mp4", get(clip::clip))
@@ -1704,6 +1714,8 @@ mod tests {
             ("PUT", "/api/settings/users/ben"),
             ("DELETE", "/api/settings/users/eva"),
             ("POST", "/api/settings/try"),
+            ("POST", "/api/settings/find"),
+            ("POST", "/api/cameras/cam/turn"),
             ("POST", "/api/exports"),
             ("DELETE", "/api/exports/x"),
             ("PATCH", "/api/exports/x"),

@@ -112,7 +112,7 @@ services:
       - >-
         if [ ! -s "$$1" ] || [ ! -r "$$1" ]; then echo "$$1 is missing"; exit 1; fi;
         exec go2rtc
-        -config '{"api":{"listen":"127.0.0.1:1984"},"rtsp":{"listen":""},"app":{"modules":["api","ws","rtsp","mp4"]}}'
+        -config '{"api":{"listen":"127.0.0.1:1984"},"rtsp":{"listen":""},"app":{"modules":["api","ws","rtsp","mp4","http","rtmp","dvrip","bubble"]}}'
         -config "$$1"
       - go2rtc
       - /go2rtc/go2rtc.json

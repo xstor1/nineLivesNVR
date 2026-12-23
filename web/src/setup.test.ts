@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { advice, type CameraSetup, formOf, groupsOf, moved, patchOf, type Seen, shortName } from "./setup.ts";
+import { advice, choose, type CameraSetup, formOf, groupsOf, moved, patchOf, type Seen, shortName } from "./setup.ts";
 
 const defaults = { keep_days: 7, keep_motion_days: null, keep_events_days: null, detect: true, objects: ["person", "cat"] as const, min_score: null, fps: 5, motion_threshold: 20, min_size: 0 };
 const usual = { ...defaults, objects: [...defaults.objects] };
@@ -18,6 +18,7 @@ const gate: CameraSetup = {
   keep_motion_days: null,
   keep_events_days: null,
   detect: { min_score: 0.7 },
+  ptz_port: null,
 };
 
 test("names for files come from the title", () => {
@@ -60,6 +61,14 @@ test("things move to another place", () => {
   assert.deepEqual(moved(["a", "b", "c"], 0, 2), ["b", "c", "a"]);
   assert.deepEqual(moved(["a", "b", "c"], 2, -5), ["c", "a", "b"]);
   assert.deepEqual(moved(["a"], 4, 0), ["a"]);
+});
+
+test("the best two streams are chosen", () => {
+  const s = (width: number, height: number, url: string, codec = "H264") => ({ name: url, codec, width, height, url });
+  const list = [s(640, 360, "small"), s(1280, 720, "middle"), s(3840, 2160, "big"), s(320, 180, "tiny"), s(9999, 9999, "jpg", "JPEG")];
+  assert.deepEqual(choose(list), { main: "big", sub: "small" });
+  assert.deepEqual(choose([s(640, 360, "one"), s(640, 360, "one")]), { main: "one", sub: "" });
+  assert.deepEqual(choose([]), { main: "", sub: "" });
 });
 
 test("streams are commented", () => {

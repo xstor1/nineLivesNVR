@@ -31,6 +31,7 @@ export interface CameraSetup {
   keep_motion_days: Keep | null;
   keep_events_days: Keep | null;
   detect: DetectSetup;
+  ptz_port: number | null;
 }
 export interface Setup {
   cameras: CameraSetup[];
@@ -57,6 +58,24 @@ export type Seen =
 export interface Trial {
   main: Seen;
   sub: Seen | null;
+}
+
+/** What a camera told about itself. */
+export interface Found {
+  port: number;
+  streams: { name: string; codec: string; width: number; height: number; url: string }[];
+  turns: boolean;
+}
+
+/** The largest stream to record, and one that is large enough to see who is there. */
+export function choose(streams: Found["streams"]): { main: string; sub: string } {
+  const size = (s: Found["streams"][number]) => s.width * s.height;
+  const video = streams.filter((s) => /^(h26[45]|mpeg4)$/i.test(s.codec) || !s.codec).sort((a, b) => size(b) - size(a));
+  const main = video[0];
+  const small = video.filter((s) => s.url !== main?.url && size(s) < size(main ?? s));
+  const far = (s: Found["streams"][number]) => Math.abs(Math.log(Math.max(s.width, 1) / 640));
+  const sub = small.sort((a, b) => far(a) - far(b))[0];
+  return { main: main?.url ?? "", sub: sub?.url ?? "" };
 }
 
 export interface Candidate {
@@ -109,6 +128,8 @@ export const removeCamera = (name: string) => send<Setup>("DELETE", `cameras/${n
 export const arrangeCameras = (names: string[]) => send<Setup>("PUT", "order", names);
 export const saveGroups = (groups: Group[]) => send<Setup>("PUT", "groups", groups);
 export const tryCamera = (camera: Patch, name?: string) => send<Trial>("POST", "try", { name, camera }, 40);
+export const findStreams = (host: string, username: string, password: string, name?: string) =>
+  send<Found>("POST", "find", { host, username, password: password || undefined, name }, 40);
 export const readFrigate = (text: string, variables: Record<string, string>) =>
   send<Candidates>("POST", "frigate", { text, variables });
 export const takeFrigate = (text: string, variables: Record<string, string>, take: string[]) =>
@@ -160,6 +181,8 @@ export interface Form {
   fps: string;
   threshold: string;
   size: string;
+  /** Where it takes orders to turn, or empty if it stands still. */
+  turns: string;
 }
 
 export function formOf(c: CameraSetup | undefined, defaults: Setup["defaults"]): Form {
@@ -180,6 +203,7 @@ export function formOf(c: CameraSetup | undefined, defaults: Setup["defaults"]):
     sure: c?.detect.min_score === undefined ? "" : String(Math.round(c.detect.min_score * 100)),
     fps: String(c?.detect.fps ?? ""),
     threshold: String(c?.detect.motion_threshold ?? ""),
+    turns: String(c?.ptz_port ?? ""),
     size: c?.detect.min_size === undefined ? "" : String(Math.round(c.detect.min_size * 1000) / 10),
   };
 }
@@ -213,6 +237,7 @@ export function patchOf(form: Form, before: Form, isNew: boolean): Patch {
     const value = form[field].trim();
     if (value !== before[field]) detect[key] = value ? Number(value.replace(",", ".")) / whole : null;
   }
+  if (form.turns !== before.turns) patch.ptz_port = form.turns ? Number(form.turns) : null;
   if (Object.keys(detect).length) patch.detect = detect;
   return patch;
 }

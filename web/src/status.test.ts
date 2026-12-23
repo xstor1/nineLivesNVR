@@ -9,6 +9,7 @@ const camera = (title: string, change: Partial<Camera> = {}): Camera => ({
   name: title.toLowerCase(),
   title,
   groups: [],
+  turns: false,
   state: "recording",
   error: null,
   damaged: false,

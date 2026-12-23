@@ -41,6 +41,7 @@ in `/usr/share/doc/nvr` of the image.
 | rustls | MIT or Apache-2.0 | HTTPS for messages |
 | [aws-lc-rs](https://github.com/aws/aws-lc-rs) | ISC, Apache-2.0, MIT and BSD-3-Clause | cryptography for HTTPS |
 | webpki-roots | CDLA-Permissive-2.0 | list of certificate authorities by Mozilla |
+| roxmltree, http-auth, sha1 | MIT or Apache-2.0 | ONVIF |
 | axum, tower, tower-http | MIT | web server |
 | [ort](https://github.com/pykeio/ort) 2.0.0-rc.15 | MIT or Apache-2.0 | interface to ONNX Runtime |
 | [ureq](https://github.com/algesten/ureq) | MIT or Apache-2.0 | sending messages, asking the language model |

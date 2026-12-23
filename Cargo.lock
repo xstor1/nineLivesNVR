@@ -121,6 +121,7 @@ dependencies = [
  "machine",
  "media",
  "notify",
+ "onvif",
  "receive",
  "rustix",
  "serde",
@@ -1537,6 +1538,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
+name = "onvif"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "config",
+ "getrandom 0.4.4",
+ "http-auth",
+ "jiff",
+ "roxmltree",
+ "sha1 0.10.7",
+ "ureq",
+ "url",
+]
+
+[[package]]
 name = "ort"
 version = "2.0.0-rc.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1860,6 +1876,15 @@ dependencies = [
  "libc",
  "untrusted",
  "windows-sys 0.52.0",
+]
+
+[[package]]
+name = "roxmltree"
+version = "0.21.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4a9cd7b33b8883867a277a43930e18c9ba8a6e0c4950fddc95e4bab50609787a"
+dependencies = [
+ "memchr",
 ]
 
 [[package]]

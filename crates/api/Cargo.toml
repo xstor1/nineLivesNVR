@@ -25,6 +25,7 @@ machine = { path = "../machine" }
 import = { path = "../import" }
 media = { path = "../media" }
 notify = { path = "../notify" }
+onvif = { path = "../onvif" }
 receive = { path = "../receive" }
 rustix = { version = "1", features = ["fs"] }
 serde = { version = "1", features = ["derive"] }

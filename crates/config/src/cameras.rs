@@ -25,7 +25,7 @@ const HEADER: &str = "\
 const HIDDEN: &str = "[hidden]";
 /// What the web may set. `password_env` is missing on purpose: who logs in must
 /// not be able to send variables of the server somewhere.
-const FIELDS: [&str; 13] = [
+const FIELDS: [&str; 14] = [
     "name",
     "title",
     "group",
@@ -39,6 +39,7 @@ const FIELDS: [&str; 13] = [
     "keep_motion_days",
     "keep_events_days",
     "detect",
+    "ptz_port",
 ];
 /// Parts of an address that are safe to show, whatever their value.
 const PLAIN: [&str; 10] = [
@@ -137,6 +138,7 @@ pub struct View {
     pub keep_events_days: Option<Json>,
     /// What this camera sets itself; the rest comes from `[detect]`.
     pub detect: Json,
+    pub ptz_port: Option<i64>,
 }
 
 /// All cameras in the form of the configuration, to be changed and saved.
@@ -211,6 +213,7 @@ impl Settings {
                 keep_days: keep("keep_days"),
                 keep_motion_days: keep("keep_motion_days"),
                 keep_events_days: keep("keep_events_days"),
+                ptz_port: c.get("ptz_port").and_then(Value::as_integer),
                 detect: c
                     .get("detect")
                     .and_then(|d| serde_json::to_value(d).ok())
@@ -249,6 +252,8 @@ impl Settings {
         let (_, mut camera) = self.changed(name, patch)?;
         camera.insert("enabled".into(), true.into());
         camera.entry("name").or_insert_with(|| "new".into());
+        // How long it would be kept says nothing about the connection.
+        camera.insert("keep_days".into(), 1.into());
         let config = self.check(&[camera])?;
         config
             .cameras
@@ -625,7 +630,7 @@ mod tests {
         let (dir, path) = start(GATE);
         for (wrong, part) in [
             (json!({"main": "nonsense"}), "must be an address"),
-            (json!({"main": "http://10.0.0.1/"}), "must be an address"),
+            (json!({"main": "ftp://10.0.0.1/"}), "must be an address"),
             (json!({"keep_days": -1}), "keep_days"),
             (json!({"detect": {"only_zones": true}}), "at least one zone"),
         ] {

@@ -12,9 +12,12 @@
     advice,
     type CameraSetup,
     changeCamera,
+    choose,
     codecName,
     type Form,
     formOf,
+    findStreams,
+    type Found,
     getSetup,
     groupsOf,
     patchOf,
@@ -55,6 +58,7 @@
       before = formOf(camera, s.defaults);
       form = formOf(camera, s.defaults);
       setup = s;
+      host = hostOf(form.main);
     },
     (e) => (problem = sentence(e)),
   );
@@ -91,6 +95,26 @@
   });
   function leave() {
     if (mayLeave()) location.hash = "setup";
+  }
+
+  let host = $state("");
+  const hostOf = (address: string) => /^\w+:\/\/([^/:?]+)/.exec(address)?.[1] ?? "";
+  let found = $state.raw<Found>();
+  let finding = $state(false);
+  let findProblem = $state("");
+  async function find() {
+    if (!form || finding || !host.trim()) return;
+    finding = true;
+    [found, findProblem] = [undefined, ""];
+    try {
+      found = await findStreams(host, form.username.trim(), form.password, name);
+      const { main, sub } = choose(found.streams);
+      if (main) [form.main, form.sub] = [main, sub];
+      form.turns = found.turns ? String(found.port) : "";
+    } catch (e) {
+      findProblem = sentence(e);
+    }
+    finding = false;
   }
 
   let trial = $state.raw<Trial>();
@@ -145,6 +169,7 @@
     const days = [form.keep, form.motion, form.events].filter((d) => d && d !== "auto").map(read);
     if (!days.every((d) => d >= 0)) return void (problem = "Days have to be a number.");
     if ([form.fps, form.threshold, form.size].some((v) => v.trim() && Number.isNaN(read(v)))) return void (problem = "The finer settings of detection have to be numbers.");
+    if (form.turns && !(Number(form.turns) > 0 && Number(form.turns) < 65536)) return void (problem = "The port for turning has to be a number.");
     busy = true;
     problem = "";
     try {
@@ -218,14 +243,20 @@
     <section class="card">
       <h2>Connection</h2>
       <label class="field"
-        >Main stream
-        <input class="input" placeholder="rtsp://192.168.1.20/stream1" autocomplete="off" autocapitalize="off" spellcheck="false" bind:value={form.main} />
-        <span class="small mute">Recorded exactly as the camera sends it. The manual of the camera tells the address.</span>
-      </label>
-      <label class="field"
-        >Second stream
-        <input class="input" placeholder="rtsp://192.168.1.20/stream2" autocomplete="off" autocapitalize="off" spellcheck="false" bind:value={form.sub} />
-        <span class="small mute">A smaller picture for detection and the overview, such as 640×480.</span>
+        >Address of the camera
+        <input
+          class="input"
+          placeholder="192.168.1.20"
+          autocomplete="off"
+          autocapitalize="off"
+          spellcheck="false"
+          bind:value={host}
+          onkeydown={(e) => {
+            if (e.key !== "Enter") return;
+            e.preventDefault();
+            void find();
+          }}
+        />
       </label>
       <div class="two">
         <label class="field">User<input class="input" autocomplete="off" autocapitalize="off" spellcheck="false" bind:value={form.username} /></label>
@@ -239,6 +270,37 @@
           /></label
         >
       </div>
+      <div class="find">
+        <button class="button" type="button" disabled={finding || !host.trim()} onclick={find}>{finding ? "Asking…" : "Find streams"}</button>
+        <span class={["small", findProblem ? "red" : "mute"]} role="status">
+          {#if findProblem}{findProblem} You can also enter the streams yourself.
+          {:else if found?.streams.length}Found {found.streams.length === 1 ? "one stream" : `${found.streams.length} streams`}{found.turns
+              ? ", and the camera can be turned"
+              : ""}. The best two are filled in below.
+          {:else if found}The camera answers, but offers no stream. Enter it yourself.
+          {:else}Most cameras tell their streams themselves (ONVIF). Some want it switched on in their own settings first.{/if}
+        </span>
+      </div>
+      <label class="field"
+        >Main stream
+        <input class="input" placeholder="rtsp://192.168.1.20/stream1" autocomplete="off" autocapitalize="off" spellcheck="false" bind:value={form.main} />
+        <span class="small mute">Recorded exactly as the camera sends it. Besides rtsp://, also rtsps://, rtmp:// and http:// with H.264 or H.265.</span>
+      </label>
+      <label class="field"
+        >Second stream
+        <input class="input" placeholder="rtsp://192.168.1.20/stream2" autocomplete="off" autocapitalize="off" spellcheck="false" bind:value={form.sub} />
+        <span class="small mute">A smaller picture for detection and the overview, such as 640×480.</span>
+      </label>
+      <div class="title">
+        <span>Can be turned</span>
+        <Switch on={form.turns !== ""} label="Can be turned" onchange={(on) => form && (form.turns = on ? "80" : "")} />
+      </div>
+      {#if form.turns}
+        <label class="field narrow"
+          >Port for turning (ONVIF)<input class="input" inputmode="numeric" bind:value={form.turns} />
+          <span class="small mute">Find streams fills it in. Usually 80, 8000 or 2020.</span></label
+        >
+      {/if}
       <label class="field narrow"
         >Transport
         <select class="button" bind:value={form.transport}>
@@ -441,6 +503,14 @@
     display: grid;
     gap: 18px;
     padding: 20px 24px 24px;
+  }
+  .find {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+  }
+  .find button {
+    flex: none;
   }
   .fine {
     display: grid;

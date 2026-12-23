@@ -14,6 +14,8 @@ export interface Camera {
   title: string;
   /** Cameras with the same one can be shown together. */
   groups: string[];
+  /** It can be turned from the page. */
+  turns: boolean;
   state: "connecting" | "recording" | "waiting";
   error: string | null;
   /** Whole pictures are missing because data gets lost on the way. */
@@ -95,6 +97,19 @@ export async function markSeen(until_ms: number): Promise<void> {
     body: JSON.stringify({ until_ms }),
   });
 }
+
+/** Speeds go from -1 to 1. A camera moves for two seconds unless the order comes again. */
+export type Turn = { move: { pan?: number; tilt?: number; zoom?: number } } | "stop" | { preset: string } | { save: string };
+const turnUrl = (camera: string): string => `/api/cameras/${camera}/turn`;
+export async function turn(camera: string, order: Turn): Promise<void> {
+  await request(turnUrl(camera), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(order),
+  });
+}
+export const getPresets = async (camera: string): Promise<{ token: string; name: string }[]> =>
+  (await (await request(turnUrl(camera))).json()).presets;
 
 export async function logIn(name: string, password: string): Promise<void> {
   await request("/api/login", {

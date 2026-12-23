@@ -43,6 +43,7 @@
     when,
   } from "./time.ts";
   import TimePanel from "./TimePanel.svelte";
+  import Turning from "./Turning.svelte";
 
   interface Props {
     overview: Overview;
@@ -127,6 +128,8 @@
   );
   let player = $state<Player>();
   let box = $state<HTMLElement>();
+  /** The buttons that turn the camera are shown. */
+  let turning = $state(false);
   let fullscreen = $state(false);
 
   let trimmed = false;
@@ -502,6 +505,20 @@
   {/snippet}
   {#snippet actions()}
     {#if detected}<a class="button desk" href="#events?camera={name}">Events</a>{/if}
+    {#if camera.turns && !watches}
+      <button
+        class="button icon"
+        type="button"
+        aria-label="Turn the camera"
+        title="Turn the camera"
+        aria-pressed={turning && live}
+        disabled={offline}
+        onclick={() => {
+          turning = !(turning && live);
+          if (turning && !live) goLive();
+        }}><Icon name="turn" /></button
+      >
+    {/if}
     <button
       class="button icon"
       type="button"
@@ -569,6 +586,7 @@
           </p>
         {/if}
       {/if}
+      {#if turning && live && !offline && camera.turns && !watches}{#key name}<Turning camera={name} />{/key}{/if}
       {#if glimpsed !== undefined}<Glimpse camera={name} at={glimpsed} />{/if}
       {#if note}
         <div class="note" role="status">

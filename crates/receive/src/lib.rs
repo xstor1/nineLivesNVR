@@ -125,6 +125,10 @@ pub enum Failure {
 fn explain(stream: &Stream, error: &retina::Error) -> Failure {
     let text = match error.status_code() {
         Some(401 | 403) => "the camera refused the login, check username and password".into(),
+        // go2rtc says no more than that.
+        _ if stream.relayed.is_some() => {
+            "the camera does not answer or refuses, check address, username and password".into()
+        }
         Some(404) => "the camera does not know this stream, check the address".into(),
         Some(453 | 503) => "the camera has no capacity for another connection".into(),
         // The first line says what happened, the rest is for packet captures.
