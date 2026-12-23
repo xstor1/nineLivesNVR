@@ -306,6 +306,21 @@ impl Known {
         short(value.map(f64::from))
     }
 
+    /// Of the processor, the graphics card and the disk with the recordings.
+    fn load(&self) -> Value {
+        let column = |name| NAMES.iter().position(|n| *n == name);
+        let last = |column: Option<usize>| column.map_or(Value::Null, |c| self.last(c));
+        let disk = self
+            .disks
+            .iter()
+            .position(|(uses, _)| uses.contains(&"recordings"));
+        json!({
+            "cpu": last(column("cpu")),
+            "gpu": last(column("gpu")),
+            "disk": last(disk.map(|i| NAMES.len() + i * DISK.len())),
+        })
+    }
+
     /// The newest report and the oldest one of the same run of the process.
     fn span(&self, same: impl Fn(&Statuses, &Statuses) -> bool) -> Option<[&Statuses; 2]> {
         let now = self.statuses.back()?;
@@ -346,6 +361,11 @@ async fn statuses(app: &Shared) -> Statuses {
         own: Process::own(),
         at_ms: now_ms(),
     }
+}
+
+/// The shares for the menu, each `null` while unknown.
+pub fn load(app: &Shared) -> Value {
+    app.system.lock().load()
 }
 
 #[derive(Deserialize)]
@@ -577,6 +597,30 @@ mod tests {
         assert_eq!(list[0]["cpu"], short(Some(share)));
         assert_eq!(list[0]["memory_bytes"], 5);
         assert_eq!(list.len(), 2, "the analysis is switched off");
+    }
+
+    #[test]
+    fn the_menu_shows_the_disk_with_the_recordings() {
+        let mut known = Known::default();
+        assert_eq!(
+            known.load(),
+            json!({ "cpu": null, "gpu": null, "disk": null })
+        );
+        let volume = Volume {
+            device: 1,
+            total: 2,
+            free: 1,
+        };
+        known.disks = vec![(vec!["data"], volume), (vec!["recordings"], volume)];
+        let mut values = vec![None; NAMES.len() + 2 * DISK.len()];
+        values[0] = Some(0.25);
+        values[NAMES.len()] = Some(0.5);
+        values[NAMES.len() + DISK.len()] = Some(0.75);
+        known.add(statuses(1000, 1, 0, 0), values);
+        assert_eq!(
+            known.load(),
+            json!({ "cpu": 0.25, "gpu": null, "disk": 0.75 })
+        );
     }
 
     #[test]

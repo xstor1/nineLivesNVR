@@ -315,6 +315,7 @@ async fn cameras(State(app): State<Shared>) -> Result<impl IntoResponse, Failure
         },
         "analyzer": analyzer,
         "exports": app.exports.enabled(),
+        "load": system::load(&app),
         "cameras": cameras,
     })))
 }

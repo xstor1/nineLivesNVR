@@ -5,6 +5,7 @@
   import { menu } from "./menu.svelte.ts";
   import { choosePreviews, previews } from "./previews.svelte.ts";
   import { PREVIEWS } from "./previews.ts";
+  import { percent } from "./system.ts";
   import { getTheme, setTheme, THEMES } from "./theme.ts";
 
   interface Props {
@@ -48,6 +49,16 @@
     ["storage", "Storage", true],
     ["system", "System", true],
   ];
+  /** The processor, the graphics card if there is one, and the disk with the recordings. */
+  const loads = $derived(
+    (
+      [
+        ["disk", "Disk", overview.load.disk],
+        ["gpu", "Graphics card", overview.load.gpu],
+        ["cpu", "Processor", overview.load.cpu],
+      ] as const
+    ).filter(([, , share]) => share !== null),
+  );
   const icon = (name: string) => (name === "home" ? "cameras" : name) as IconName;
 
   $effect(() => {
@@ -80,6 +91,15 @@
   <a class="brand" href="#home" onclick={go}>
     <Cat size={32} asleep={!overview.recorder.running} /><b>{app}</b>
   </a>
+  {#if loads.length}
+    <a class="loads digits" href="#system" onclick={go}>
+      {#each loads as [name, title, share] (name)}
+        <span class={{ high: (share ?? 0) >= 0.9 }} title="{title} {percent(share)} busy">
+          <Icon {name} size={15} /><span class="hidden">{title}</span>{percent(share)}
+        </span>
+      {/each}
+    </a>
+  {/if}
   {@render links(pages)}
   <hr />
   {@render links(TOOLS)}
@@ -170,6 +190,30 @@
     padding: 4px 10px;
     border-radius: 10px;
     --behind: var(--card);
+  }
+  .loads {
+    display: flex;
+    flex: none;
+    justify-content: space-between;
+    margin: -8px 0 14px;
+    padding: 6px 14px;
+    border-radius: 10px;
+    color: var(--mute);
+    font-size: 12px;
+    line-height: 16px;
+    white-space: nowrap;
+  }
+  .loads > span {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .loads:hover,
+  .high {
+    color: var(--ink);
+  }
+  .high {
+    font-weight: 600;
   }
   b {
     font-size: 18px;
@@ -269,6 +313,12 @@
     }
     .side b {
       display: none;
+    }
+    .side .loads {
+      flex-direction: column;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 0;
     }
     .side .item {
       flex-direction: column;

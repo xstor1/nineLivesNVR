@@ -62,6 +62,8 @@ export interface Overview {
   } | null;
   /** Parts of recordings can be kept on the server. */
   exports: boolean;
+  /** Shares of the computer in use, null while unknown. The disk is that of the recordings. */
+  load: { cpu: number | null; gpu: number | null; disk: number | null };
   cameras: Camera[];
 }
 
