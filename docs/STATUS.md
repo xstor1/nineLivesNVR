@@ -1,14 +1,22 @@
 # Status
 
-**Milestones:** M0 is approved. M1, recording, M2, detection, M3, searching, and M4, descriptions, are developed and
-tested in runs of minutes; all wait for the owner's approval. The tests over 24 and 72 hours have been postponed by the
-owner, so **neither M1 nor M2 is finished by its own definition**. M5, the same person or car on several cameras, has
-not been started.
+**It works and is young.** It has recorded the 16 cameras of one home since 23 December 2026. Tests lasted minutes, one of
+them four hours. **Whether it runs for weeks is not known yet**: the tests over 24 and 72 hours are still to be done.
 
-Beyond the assignment, on the owner's wish: settings on the web ([0013](adr/0013-settings.md)), notifications
-([0014](adr/0014-notifications.md)), cameras that turn and cameras without RTSP ([0015](adr/0015-connecting-cameras.md)),
-number plates and faces ([0016](adr/0016-plates-and-faces.md), [report](reports/2026-12-23-plates-and-faces.md)). The
-last three were tried with simulated cameras only.
+The work was planned in milestones, and the reports use their names:
+
+| | | |
+|---|---|---|
+| M0 | simulated cameras, faults and measurements | done |
+| M1 | recording, playback, live view | built, the 24 hours are missing |
+| M2 | detection and events | built, the 72 hours are missing |
+| M3, M4 | searching; descriptions | built |
+| M5 | the same person or car on several cameras | not started |
+
+Added since: settings on the web ([0013](adr/0013-settings.md)), notifications ([0014](adr/0014-notifications.md)),
+cameras that turn and cameras without RTSP ([0015](adr/0015-connecting-cameras.md)), number plates and faces
+([0016](adr/0016-plates-and-faces.md), [report](reports/2026-12-23-plates-and-faces.md)). Turning has been tried with a
+simulated camera only.
 
 ## Results of M3 and M4
 
@@ -58,7 +66,7 @@ over 24 and 72 hours.
 
 ### The first real camera
 
-On 2026-12-23 `nvr` recorded and analysed one camera of the owner (H.264, 3840×2160, 12.5 pictures/s) for two and a half
+On 2026-12-23 `nvr` recorded and analysed one camera of a home (H.264, 3840×2160, 12.5 pictures/s) for two and a half
 minutes. It did not connect to the camera itself but to the restream of the production Frigate, which needs no password.
 
 - **The main stream arrives damaged.** About every five seconds some 1250 packets are missing, a whole keyframe. A small
@@ -73,7 +81,7 @@ minutes. It did not connect to the camera itself but to the restream of the prod
   a gap of 1.2 s. It has not been tried on the real camera yet. The cause of the loss remains.
 - Detection found nothing in this time; nothing can be said about its accuracy.
 
-### All cameras of the owner
+### All cameras of a home
 
 Since 2026-12-23, 09:00 UTC, `nvr` records and analyses all 16 cameras (H.264, 3840×2160, 12 pictures/s) directly, and
 Frigate is switched off. The numbers below come from the first half hour, so they say nothing about weeks.
@@ -148,12 +156,12 @@ other recorders can do and this one cannot. These were language models, not peop
   ([decision](adr/0012-cameras.md)). They can be taken over from the configuration of Frigate.
   Tried on the reference server beside the production, with four simulated cameras: a new camera was recorded 1.4 s after
   it had been saved. While others were added, removed, switched off and on, the two untouched cameras had no gap. The
-  configuration of the owner's Frigate was read in a preview: all 16 cameras and both groups were found, and no password
+  configuration of the Frigate used there was read in a preview: all 16 cameras and both groups were found, and no password
   came back. It has not been tried with a file of another person.
 - 32 live cameras in one tab need 14 % of a processor core instead of 67 % while nothing happens:
   [report](reports/2026-12-23-browser.md).
 
-Considered and left for the owner to decide: protecting events from being deleted, marking events as right or wrong,
+Considered and not decided: protecting events from being deleted, marking events as right or wrong,
 playing several cameras at the same moment, a record of past outages.
 
 An independent look at the code, by a language model, found ten mistakes in the new parts, all corrected. The ones that

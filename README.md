@@ -1,6 +1,6 @@
 # Ninelives
 
-A video recorder for security cameras that runs on your own computer: it records without interruption, finds people,
+A video recorder for security cameras that runs on your own computer: it records around the clock, finds people,
 vehicles, cats and dogs on a graphics card, and lets you search what happened. Written in Rust, licensed under Apache-2.0.
 
 <picture>
