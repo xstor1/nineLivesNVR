@@ -68,6 +68,11 @@ The page of events finds pictures by a description in English, such as "man with
 processor, and new events can be searched after some seconds. The best matches come first; the page says when nothing
 seems to fit.
 
+**Motion in a part of the picture.** Open a camera, press the button with the dashed frame (or `A`, on a phone *Search motion*)
+and draw over a place: a door, a parked car, a parcel. The time bar then shows when something moved there, and the arrows lead
+to the one before or after, up to seven days away. It finds what is no event, too, such as something that was taken away.
+It needs detection on that camera, and it knows nothing about the time before the version that brought it was installed.
+
 *Similar*, on a card in the list and beside an event that is being played, finds what looks most like that event, on all
 cameras: the same car on another day, or somebody in the same coat. It compares looks, not faces, so it is a way to look
 through many events quickly and no proof.

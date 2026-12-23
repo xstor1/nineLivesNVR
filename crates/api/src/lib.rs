@@ -587,6 +587,7 @@ fn router(config: Config, place: Place, web: &FilePath) -> Result<(Router, Share
         .route("/api/storage", get(storage::storage))
         .route("/api/system", get(system::system))
         .route("/api/cameras/{camera}/areas", get(areas))
+        .route("/api/cameras/{camera}/motion", get(found::motion))
         .route(
             "/api/cameras/{camera}/turn",
             get(turning::presets).post(turning::order),
@@ -1279,6 +1280,38 @@ mod tests {
         ] {
             let a = f.get(&format!("/api/events?{query}")).await;
             assert_eq!(a.status, StatusCode::BAD_REQUEST, "{query}");
+        }
+    }
+
+    #[tokio::test]
+    async fn motion_is_searched_in_a_part_of_the_picture() {
+        let f = Fixture::new("");
+        let mut db = Events::open(&f.dir.path().join("events.db")).unwrap();
+        let mut places = events::Places::default();
+        places.add(&events::Area {
+            x: 0.0,
+            y: 0.0,
+            w: 0.2,
+            h: 0.2,
+        });
+        let moved = events::Movement {
+            camera: "cam".into(),
+            time_ms: T0,
+            places,
+        };
+        db.apply(&[events::Change::Movement(moved)]).unwrap();
+        let ask = async |part: &str| {
+            let to = T0 + 60_000;
+            f.get(&format!("/api/cameras/cam/motion?from={T0}&to={to}&{part}"))
+                .await
+        };
+        let there = ask("x=0.1&y=0.1&w=0.3&h=0.3").await;
+        let expected = json!({ "ranges": [[T0, T0 + 10_000]], "since_ms": T0 });
+        assert_eq!(there.body, expected.to_string());
+        let elsewhere = ask("x=0.5&y=0.1&w=0.3&h=0.3").await;
+        assert!(elsewhere.body.contains("\"ranges\":[]"));
+        for bad in ["x=0.5&y=0.1&w=0.3", "x=-1&y=0&w=1&h=1", "x=NaN&y=0&w=1&h=1"] {
+            assert_eq!(ask(bad).await.status, StatusCode::BAD_REQUEST, "{bad}");
         }
     }
 

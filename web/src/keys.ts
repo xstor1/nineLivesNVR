@@ -16,6 +16,7 @@ export const KEYS: [title: string, keys: [key: string, what: string][]][] = [
       ["← →", "10 seconds back or forward"],
       [", .", "One picture back or forward"],
       ["P N", "Previous and next event"],
+      ["A", "Search motion in a part of the picture"],
       ["G", "Go to a day and time"],
       ["L", "Go to live"],
       ["Z + −", "Look closer and back"],

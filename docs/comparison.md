@@ -47,6 +47,7 @@ repository, so anybody can repeat it.
 | [Faces](https://docs.frigate.video/configuration/face_recognition) and [plates](https://docs.frigate.video/configuration/license_plate_recognition) | in the stream for detection | in the recording in full size, some seconds later |
 | Messages | [in the browser](https://docs.frigate.video/configuration/notifications), needs HTTPS | ntfy and webhooks, no HTTPS needed |
 | Searching | [many languages](https://docs.frigate.video/configuration/semantic_search), also by a similar picture | English, also by a similar event |
+| [Motion in a part of the picture](https://docs.frigate.video/usage/review) | recordings are read again when somebody asks | written down while recording, so the answer comes at once, but only for the time since then |
 | Licence | MIT | Apache-2.0 |
 
 ## What Frigate has and Ninelives does not
@@ -61,7 +62,6 @@ repository, so anybody can repeat it.
 | More kinds of objects, parcels, [birds](https://docs.frigate.video/configuration/bird_classification), [classes of your own](https://docs.frigate.video/configuration/custom_classification/object_classification) | six kinds here |
 | [Summaries](https://docs.frigate.video/configuration/genai/genai_review) of what happened | single events are described |
 | [Profiles](https://docs.frigate.video/configuration/profiles) that change detection and recording | home and away exist for messages |
-| Searching for motion in a part of the picture | |
 | [One picture of all cameras](https://docs.frigate.video/configuration/birdseye) as a stream for others | a page with all cameras exists |
 | [Rights for single cameras](https://docs.frigate.video/configuration/authentication) | two roles: may change, may watch |
 | Page in other languages | English |
