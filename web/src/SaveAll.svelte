@@ -18,19 +18,24 @@
   const cannot = $derived(refused(chosen[1] - chosen[0], cameras.length > 0, keeps));
   let busy = $state(false);
   let note = $state("");
-  let kept = $state(false);
+  /** Names of the cameras that are kept already. */
+  let done = $state.raw<string[]>([]);
+  const kept = $derived(cameras.length > 0 && cameras.every((c) => done.includes(c.name)));
+  const time = $derived(chosen.join());
   $effect(() => {
-    void [chosen, cameras.length];
-    [kept, note] = [false, ""];
+    void time;
+    [done, note] = [[], ""];
   });
   async function keep() {
     busy = true;
     note = "";
-    const results = await Promise.allSettled(cameras.map((c) => createExport(c.name, ...chosen)));
-    const failed = cameras.filter((_, i) => results[i]?.status === "rejected").map((c) => c.title);
-    kept = failed.length < cameras.length;
-    if (failed.length) note = `Not kept: ${failed.join(", ")}. Try again.`;
+    const [open, asked] = [cameras.filter((c) => !done.includes(c.name)), time];
+    const results = await Promise.allSettled(open.map((c) => createExport(c.name, ...chosen)));
     busy = false;
+    if (time !== asked) return;
+    const failed = open.filter((_, i) => results[i]?.status === "rejected").map((c) => c.title);
+    done = [...done, ...open.filter((c) => !failed.includes(c.title)).map((c) => c.name)];
+    if (failed.length) note = `Not kept: ${failed.join(", ")}. Try again.`;
   }
 </script>
 
@@ -41,7 +46,7 @@
   </p>
   {#if keeps}
     {#if kept}<a class="button" href="#exports">Show exports</a>
-    {:else}<button class="button main" type="button" disabled={busy || Boolean(cannot.keep)} onclick={keep}>{busy ? "Keeping…" : "Keep all on the server"}</button>{/if}
+    {:else}<button class="button main" type="button" disabled={busy || Boolean(cannot.keep)} onclick={keep}>{busy ? "Keeping…" : done.length ? "Keep the others" : "Keep all on the server"}</button>{/if}
   {/if}
   <button class="button icon" type="button" aria-label="Do not save" title="Do not save" onclick={onclose}><Icon name="close" size={18} /></button>
   <div class="files">
