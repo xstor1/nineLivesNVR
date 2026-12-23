@@ -13,22 +13,24 @@ export const MOST = 60;
 /** The video of the open camera needs the connection, too. */
 const AT_ONCE = 2;
 
-let running = 0;
-const waiting: (() => void)[] = [];
-
-/** Runs only a few of many at the same time, in the order they came. */
-export async function inTurn<T>(work: () => Promise<T>): Promise<T> {
-  if (running >= AT_ONCE) await new Promise<void>((next) => waiting.push(next));
-  else running++;
-  try {
-    return await work();
-  } finally {
-    // Whoever waits takes this place.
-    const next = waiting.shift();
-    if (next) next();
-    else running--;
-  }
+/** Runs only so many at the same time, in the order they came. */
+export function taking(most: number) {
+  let running = 0;
+  const waiting: (() => void)[] = [];
+  return async <T>(work: () => Promise<T>): Promise<T> => {
+    if (running >= most) await new Promise<void>((next) => waiting.push(next));
+    else running++;
+    try {
+      return await work();
+    } finally {
+      // Whoever waits takes this place.
+      const next = waiting.shift();
+      if (next) next();
+      else running--;
+    }
+  };
 }
+export const inTurn = taking(AT_ONCE);
 
 /** Those used last, so that going back and forth does not load them again. */
 export class Glimpses {

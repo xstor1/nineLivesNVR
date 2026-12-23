@@ -17,9 +17,12 @@ settings for those who prefer a file. What the page saves replaces the same part
   live and in recordings; a saved picture is always the whole one.
 - **Since you looked last** on the first page shows what is new. Rest the mouse on an event, there or in the list, and its
   recording plays in place. That needs a format your browser can play, as the recording itself does.
-- **Side by side:** the button with four squares, beside the name of a camera, plays the same moment on up to four cameras
-  with one time bar. It begins with cameras of the same group; choose others below. All of them wait while one loads, for
-  six seconds at most. On a phone it is below the time bar.
+- **Side by side:** the button with four squares, beside the name of a camera, plays the same moment on up to 16 cameras
+  with one time bar. It begins with cameras of the same group; choose others below. Every camera has its own row with what it
+  saw; press one to go there. *Follow* makes the camera large on which something happens. *Only events* leaves out the time
+  in which none of them saw anything. The button with the arrow saves the same part from all of them. Four cameras play at
+  a time, those that see something; the others show a picture every ten seconds. All of them wait while one loads, for six
+  seconds at most. On a phone the button is below the time bar.
 - **Copy link**, among the buttons for saving, leads to the moment on the screen, for somebody who can open the page.
 - `?` shows all keys. The version is at the bottom of the menu, on a phone under *More*. After an update, load a page that
   was open once more.
@@ -71,10 +74,17 @@ The page of events finds pictures by a description in English, such as "man with
 processor, and new events can be searched after some seconds. The best matches come first; the page says when nothing
 seems to fit.
 
-**Motion in a part of the picture.** Open a camera, press the button with the dashed frame (or `A`, on a phone *Search motion*)
-and draw over a place: a door, a parked car, a parcel. The time bar then shows when something moved there, and the arrows lead
-to the one before or after, up to seven days away. It finds what is no event, too, such as something that was taken away.
-It needs detection on that camera, and it knows nothing about the time before the version that brought it was installed.
+**A part of the picture.** Open a camera, press the button with the dashed frame (or `A`, on a phone *Search a part*) and
+draw over a place: a door, a parked car, a parcel. The page then shows, instead of the other cameras:
+
+- **Motion:** every time something moved there, as a picture, with what was recognised. Choose *Nothing recognised* to see
+  only what is no event. The time bar shows the same times, and the arrows lead to the one before or after, up to seven
+  days away. This needs detection on that camera, and it knows nothing about the time before the version that brought it.
+- **Came or went:** when something appeared there for good or was gone, with pictures from before and after. Choose the time
+  on the bar, 24 hours or seven days. It looks into the recordings, so it works on every camera and on old recordings,
+  too. Somebody who only walks by does not count, nor does a camera that switches to its night picture. Something that
+  came and went again between two of the pictures it looks at, 45 minutes apart in a day, can be missed; a shorter time
+  finds it.
 
 *Similar*, on a card in the list and beside an event that is being played, finds what looks most like that event, on all
 cameras: the same car on another day, or somebody in the same coat. It compares looks, not faces, so it is a way to look

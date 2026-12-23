@@ -1,18 +1,21 @@
 <script lang="ts">
   /** The same moment on several cameras, with one time bar for all of them. */
   import { untrack } from "svelte";
-  import { getMarks, getRanges, type Mark, type Overview } from "./api.ts";
+  import { getEvents, getMarks, getRanges, type Mark, type Overview } from "./api.ts";
   import Beside from "./Beside.svelte";
-  import { LEAD, markNear, markTitle } from "./events.ts";
+  import { LEAD, markNear } from "./events.ts";
   import Header from "./Header.svelte";
   import Icon from "./Icon.svelte";
+  import Lanes from "./Lanes.svelte";
   import { time } from "./now.svelte.ts";
+  import SaveAll from "./SaveAll.svelte";
+  import { around, fitting, lasts } from "./save.ts";
   import TimeBar from "./TimeBar.svelte";
   import TimePanel from "./TimePanel.svelte";
   import { clock as clockText, DAY, fromDay, HOUR, MINUTE, type Range, recordedAt, SECOND, view, wallColumns, when } from "./time.ts";
-  import { advance, MOST, togetherLink, united } from "./together.ts";
+  import { advance, common, eventful, MOST, players, PLAYING, type Stage, stage, togetherLink, united } from "./together.ts";
 
-  let { overview, names, start }: { overview: Overview; names: string[]; start?: number } = $props();
+  let { overview, names, start, watches }: { overview: Overview; names: string[]; start?: number; watches: boolean } = $props();
 
   const SPANS = [
     ["10 min", 10 * MINUTE],
@@ -26,8 +29,8 @@
   /** Nobody waits longer than this for one camera. */
   const PATIENCE = 6000;
 
-  const chosen = $derived(names.filter((n) => overview.cameras.some((c) => c.name === n)).slice(0, MOST));
-  const cameras = $derived(chosen.flatMap((n) => overview.cameras.filter((c) => c.name === n)));
+  const picked = $derived(names.filter((n) => overview.cameras.some((c) => c.name === n)).slice(0, MOST));
+  const cameras = $derived(picked.flatMap((n) => overview.cameras.filter((c) => c.name === n)));
   const now = $derived(time.now);
   const oldest = $derived(Math.min(...cameras.map((c) => c.oldest_ms ?? Infinity)));
 
@@ -44,6 +47,15 @@
   let box = $state<HTMLElement>();
   let fullscreen = $state(false);
   let [width, height] = $state([1200, 675]);
+  /** The camera on which something happens is large. */
+  // svelte-ignore state_referenced_locally
+  let follows = $state(names.length > PLAYING);
+  /** Times without events are left out. */
+  let skips = $state(false);
+  /** The part to be saved, and what the time bar shows meanwhile. */
+  let chosen = $state.raw<Range>();
+  let centre = $state<number>();
+  let trimming = $state<number>();
 
   // Links and the back button lead elsewhere.
   $effect(() => {
@@ -53,28 +65,28 @@
     clock = to;
   });
 
-  const at = $derived(preview ?? clock);
-  const range = $derived(view(at, span));
+  const at = $derived(trimming ?? preview ?? clock);
+  const range = $derived(view(span >= DAY ? (preview ?? clock) : (centre ?? preview ?? clock), span));
   const from = $derived(Math.floor(range[0] / HOUR) * HOUR - HOUR);
   const to = $derived(Math.ceil(range[1] / HOUR) * HOUR + HOUR);
   /** What was recorded and seen, by camera. */
   let known = $state.raw<{ range: Range; ranges: Record<string, Range[]>; marks: Record<string, Mark[]> }>();
   $effect(() => {
-    const [list, a, b] = [chosen.join(), from, to];
+    const [list, a, b] = [picked.join(), from, to];
     let active = true;
     const load = async () => {
       const all = list ? list.split(",") : [];
       const [ranges, marks] = await Promise.all([
         Promise.all(all.map((n) => getRanges(n, a, b).catch(() => undefined))),
-        Promise.all(all.map((n) => getMarks(n, a, b).catch(() => []))),
+        Promise.all(all.map((n) => getMarks(n, a, b).catch(() => undefined))),
       ]);
       if (!active) return;
-      const old = known?.ranges ?? {};
+      const old = known;
       known = {
         range: [a, b],
         // A camera that could not be asked just now has not lost its recordings.
-        ranges: Object.fromEntries(all.map((n, i) => [n, ranges[i] ?? old[n] ?? []])),
-        marks: Object.fromEntries(all.map((n, i) => [n, marks[i] ?? []])),
+        ranges: Object.fromEntries(all.map((n, i) => [n, ranges[i] ?? old?.ranges[n] ?? []])),
+        marks: Object.fromEntries(all.map((n, i) => [n, marks[i] ?? old?.marks[n] ?? []])),
       };
     };
     const first = setTimeout(load, untrack(() => known) ? 150 : 0);
@@ -85,9 +97,25 @@
       clearInterval(timer);
     };
   });
-  const ready = $derived(known !== undefined && known.range[0] <= clock && clock < known.range[1] && chosen.every((n) => known?.ranges[n]));
-  const recorded = $derived(united(chosen.map((n) => known?.ranges[n] ?? [])));
-  const marks = $derived(chosen.flatMap((n) => (known?.marks[n] ?? []).map((m) => ({ ...m, camera: n }))));
+  const ready = $derived(known !== undefined && known.range[0] <= clock && clock < known.range[1] && picked.every((n) => known?.ranges[n]));
+  const recorded = $derived(united(picked.map((n) => known?.ranges[n] ?? [])));
+  const marks = $derived(known?.marks ?? {});
+  const all = $derived(picked.flatMap((n) => marks[n] ?? []));
+  const detected = $derived(cameras.some((c) => c.detect !== null) && Boolean(overview.analyzer?.seen_ms));
+  /** Where the clock runs. */
+  const way = $derived(skips && detected ? common(recorded, eventful(all)) : recorded);
+
+  let plays = $state.raw<string[]>([]);
+  let large = $state.raw<Stage>();
+  $effect(() => {
+    const [names, seen, ms, factor, follow] = [picked, marks, clock, speed, follows];
+    untrack(() => {
+      large = stage(names, seen, ms, factor, large);
+      const next = players(names, seen, ms, factor, plays, follow ? large?.camera : undefined);
+      if (next.join() !== plays.join()) plays = next;
+    });
+  });
+  const front = $derived(follows && cameras.length > 1 ? large?.camera : undefined);
 
   /** Cameras whose video is still loading, and since when. */
   let stalls = $state.raw<Record<string, number>>({});
@@ -95,7 +123,15 @@
     const { [camera]: _, ...rest } = stalls;
     stalls = yes ? { ...rest, [camera]: performance.now() } : rest;
   }
+  /** A camera that joins while others play must not stop them. */
+  const joins: Record<string, number> = {};
+  $effect(() => {
+    for (const name of plays) joins[name] ??= untrack(() => running) ? performance.now() : -Infinity;
+    for (const name of Object.keys(joins)) if (!plays.includes(name)) delete joins[name];
+  });
   let waits = $state(false);
+  /** Columns of small pictures beside the large one. */
+  const sides = $derived(cameras.length > 9 ? 3 : cameras.length > 5 ? 2 : 1);
   const running = $derived(playing && ready && !waits && preview === undefined);
 
   $effect(() => {
@@ -103,15 +139,16 @@
     const timer = setInterval(() => {
       const passed = performance.now() - last;
       last += passed;
-      waits = Object.values(stalls).some((since) => last - since < PATIENCE);
+      waits = Object.entries(stalls).some(([name, since]) => last - since < PATIENCE && since - (joins[name] ?? -Infinity) > PATIENCE);
       if (!running) return;
-      const next = advance(recorded, clock, passed * speed);
-      if (next === undefined || next > time.now - DELAY) {
+      const next = advance(way, clock, passed * speed);
+      if (next === undefined && way !== recorded) void nextEvent();
+      else if (next === undefined || next > time.now - DELAY) {
         playing = false;
         note = "This is the end of what was recorded.";
       } else if (next > clock + 5000 * speed) {
+        note = way === recorded ? "Nothing was recorded in between." : `${lasts(next - clock)} without events left out.`;
         go(next);
-        note = "Nothing was recorded in between.";
       } else clock = next;
     }, 100);
     return () => clearInterval(timer);
@@ -122,10 +159,31 @@
     return () => clearTimeout(timer);
   });
 
+  let asking = false;
+  /** Farther away than what the time bar knows. */
+  async function nextEvent() {
+    if (asking) return;
+    asking = true;
+    const after = `${Math.floor(clock)}-${Number.MAX_SAFE_INTEGER}`;
+    const page = await getEvents(`camera=${picked.join()}`, { after, limit: 1 }).catch(() => undefined);
+    asking = false;
+    const next = page?.events[0];
+    if (!running || !skips) return;
+    if (next && next.start_ms - LEAD > clock) {
+      const left = next.start_ms - LEAD - clock;
+      go(next.start_ms - LEAD);
+      note = `${lasts(left)} without events left out.`;
+    } else {
+      playing = false;
+      note = page ? "There is no later event." : "The events cannot be read right now. Try again in a moment.";
+    }
+  }
+
   function go(ms: number) {
     clock = ms;
     target = { ms: Math.floor(ms) };
-    location.replace(togetherLink(chosen, ms));
+    if (centre !== undefined && (ms < range[0] || ms > range[1])) centre = ms;
+    location.replace(togetherLink(picked, ms));
   }
   let request = 0;
   async function jump(wanted: number) {
@@ -134,21 +192,40 @@
     const id = ++request;
     const ms = Math.min(wanted, time.now - DELAY - SECOND);
     if (known && ms >= known.range[0] && ms < known.range[1] && recordedAt(recorded, ms)) return go(ms);
-    const all = await Promise.all(chosen.map((n) => getRanges(n, ms, Math.min(ms + DAY, time.now)).catch(() => [])));
+    const all = await Promise.all(picked.map((n) => getRanges(n, ms, Math.min(ms + DAY, time.now)).catch(() => [])));
     if (id !== request) return;
     const found = advance(united(all), ms, 0);
     if (found === undefined) return void (note = `Nothing was recorded ${when(ms, now)} or in the day after it.`);
     if (found > ms + SECOND) note = `Nothing was recorded ${when(ms, now)}. This is the next recording.`;
     go(found);
   }
-  function pick(ms: number) {
-    const begin = markNear(marks, ms, span / 250);
-    void jump(begin === undefined ? ms : begin - LEAD);
+  /** `camera` is the one whose row was pressed. */
+  async function pick(ms: number, camera?: string) {
+    const near = camera === undefined ? all : (marks[camera] ?? []);
+    const begin = markNear(near.toSorted((a, b) => a.from_ms - b.from_ms), ms, span / 250);
+    await jump(begin === undefined ? ms : begin - LEAD);
+    if (camera !== undefined) large = { camera, since: clock };
   }
   function toggleCamera(name: string) {
-    const next = chosen.includes(name) ? chosen.filter((n) => n !== name) : [...chosen, name];
+    choose(picked.includes(name) ? picked.filter((n) => n !== name) : [...picked, name]);
+  }
+  function choose(next: string[]) {
+    if (next.length > PLAYING && picked.length <= PLAYING) follows = true;
     location.replace(togetherLink(next, clock));
   }
+  let usual = HOUR as number;
+  function toggleSave() {
+    if (chosen) {
+      [chosen, centre, trimming] = [undefined, undefined, undefined];
+      span = usual;
+      return;
+    }
+    usual = span;
+    chosen = around(clock, now);
+    span = fitting(chosen[1] - chosen[0], span, SPANS.map(([, length]) => length));
+    centre = (chosen[0] + chosen[1]) / 2;
+  }
+  const saved = $derived(chosen ? cameras.filter((c) => common(known?.ranges[c.name] ?? [], [chosen ?? [0, 0]]).length) : []);
   function toggleFull() {
     if (document.fullscreenElement) void document.exitFullscreen();
     else void box?.requestFullscreen?.().catch(() => {});
@@ -161,6 +238,7 @@
     if (element?.closest("dialog")) return;
     if (event.key === "Escape") {
       if (panel) panel = false;
+      else if (chosen) toggleSave();
       else if (!document.fullscreenElement) location.hash = back;
       return;
     }
@@ -170,6 +248,9 @@
     else if (press === "arrowleft") void jump(clock - 10 * SECOND);
     else if (press === "arrowright") void jump(clock + 10 * SECOND);
     else if (press === "g") panel = true;
+    else if (press === "s") toggleSave();
+    else if (press === "e" && detected) skips = !skips;
+    else if (press === "t") follows = !follows;
     else if (press === "f") toggleFull();
     else return;
     event.preventDefault();
@@ -186,24 +267,30 @@
   {#snippet detail()}Recording {fromDay(at, now)}{/snippet}
   {#snippet actions()}
     <!-- An iPhone can only enlarge a single video. -->
+    <button class="button icon" type="button" aria-label="Save from all cameras" title="Save from all cameras" aria-pressed={chosen !== undefined} disabled={!cameras.length} onclick={toggleSave}
+      ><Icon name="save" /></button
+    >
     {#if document.fullscreenEnabled}
       <button class="button icon" type="button" aria-label="Full screen" title="Full screen" onclick={toggleFull}><Icon name="full" /></button>
     {/if}
   {/snippet}
 </Header>
 
-<section class="card viewer" aria-label="Recordings" bind:this={box}>
+<section class="card viewer" aria-label="Recordings" bind:this={box} style:--lanes="{Math.min(26 * cameras.length, 240) + (chosen ? 80 : 0)}px">
   <div
-    class="tiles"
+    class={["tiles", { follows: front !== undefined }]}
     bind:clientWidth={width}
     bind:clientHeight={height}
-    style:--columns={fullscreen || width > 640 ? wallColumns(cameras.length, width, height) : cameras.length > 2 ? 2 : 1}
+    style:--columns={fullscreen || width > 640 ? wallColumns(cameras.length, width, height) : cameras.length > 6 ? 3 : cameras.length > 2 ? 2 : 1}
+    style:--small={sides}
+    style:--rows={Math.max(Math.ceil((cameras.length - 1) / sides), 3)}
   >
     {#each cameras as c (c.name)}
-      <a class="tile" href="#camera/{c.name}/{Math.floor(clock)}" title="Only {c.title}">
+      <a class={["tile", { large: c.name === front }]} href="#camera/{c.name}/{Math.floor(clock)}" title="Only {c.title}">
         <Beside
           camera={c.name}
           title={c.title}
+          plays={plays.includes(c.name)}
           ranges={known?.ranges[c.name] ?? []}
           {clock}
           {target}
@@ -247,7 +334,7 @@
     {/if}
     <div class="bar">
       <TimeBar
-        camera={chosen[0] ?? ""}
+        camera={front ?? picked[0] ?? ""}
         ratio={cameras[0]?.height ? cameras[0].width / cameras[0].height : undefined}
         at={clock}
         {now}
@@ -255,32 +342,61 @@
         bind:preview
         ranges={recorded}
         known={known !== undefined && known.range[0] <= range[0] && known.range[1] >= range[1]}
-        marks={marks.map((m) => ({
-          from: m.from_ms,
-          to: m.to_ms,
-          title: `${overview.cameras.find((c) => c.name === m.camera)?.title ?? m.camera}: ${markTitle(m)}`,
-        }))}
-        onpick={pick}
+        bind:chosen
+        bind:centre
+        bind:trimming
+        onpick={(ms) => void pick(ms)}
       />
+      <Lanes
+        lanes={cameras.map((c) => ({ camera: c.name, title: c.title, ranges: known?.ranges[c.name] ?? [], marks: marks[c.name] ?? [] }))}
+        {range}
+        at={preview ?? clock}
+        large={front}
+        onpick={(camera, ms) => void pick(ms, camera)}
+      />
+      {#if chosen}<SaveAll cameras={saved} {chosen} keeps={overview.exports && !watches} onclose={toggleSave} />{/if}
+    </div>
+    <div class="ways">
+      {#if detected}
+        <button class="button" type="button" aria-pressed={skips} title="Play only where one of the cameras saw something (E)" onclick={() => (skips = !skips)}
+          >Only events</button
+        >
+      {/if}
+      {#if cameras.length > 1}
+        <button class="button" type="button" aria-pressed={follows} title="The camera on which something happens becomes large (T)" onclick={() => (follows = !follows)}
+          >Follow</button
+        >
+      {/if}
     </div>
     <div class="choice" role="group" aria-label="Length of the time bar">
       {#each SPANS as [title, length] (title)}
-        <button type="button" aria-pressed={span === length} onclick={() => (span = length)}>{title}</button>
+        <button
+          type="button"
+          aria-pressed={span === length}
+          onclick={() => {
+            span = length;
+            if (chosen) centre = (chosen[0] + chosen[1]) / 2;
+          }}>{title}</button
+        >
       {/each}
     </div>
   </div>
 </section>
 
 <section class="card cameras" aria-label="Cameras">
-  <h2>Cameras <span class="small mute">{chosen.length} of at most {MOST}</span></h2>
+  <h2>Cameras <span class="small mute">{picked.length > PLAYING ? `${PLAYING} play at a time: those that see something` : ""}</span></h2>
   <div class="chips">
+    {#if overview.cameras.length > 1}
+      {const every = $derived(overview.cameras.slice(0, MOST).map((c) => c.name))}
+      <button class={["button", picked.length === every.length && "main"]} type="button" onclick={() => choose(every)}>All</button>
+    {/if}
     {#each overview.cameras as c (c.name)}
-      {const on = $derived(chosen.includes(c.name))}
+      {const on = $derived(picked.includes(c.name))}
       <button
         class={["button", on && "main"]}
         type="button"
         aria-pressed={on}
-        disabled={!on && chosen.length >= MOST}
+        disabled={!on && picked.length >= MOST}
         onclick={() => toggleCamera(c.name)}>{c.title}</button
       >
     {/each}
@@ -299,7 +415,7 @@
     grid-template-columns: repeat(var(--columns), minmax(0, 1fr));
     grid-auto-rows: minmax(0, 1fr);
     gap: 2px;
-    height: min(calc((100vw - var(--side) - 64px) * 9 / 16), max(300px, 100dvh - 330px));
+    height: min(calc((100vw - var(--side) - 64px) * 9 / 16), max(300px, 100dvh - 346px - var(--lanes)));
     overflow: hidden;
     border-radius: 15px 15px 0 0;
     background: #18181a;
@@ -325,7 +441,7 @@
   .controls {
     position: relative;
     display: grid;
-    grid-template: "moves time speed" auto "bar bar bar" auto "spans spans spans" auto / 1fr auto 1fr;
+    grid-template: "moves time speed" auto "bar bar bar" auto "ways ways spans" auto / 1fr auto 1fr;
     align-items: center;
     gap: 14px 8px;
     padding: 16px 20px 18px;
@@ -360,11 +476,25 @@
   }
   .bar {
     grid-area: bar;
+    display: grid;
+    gap: 10px;
     min-width: 0;
+  }
+  .ways {
+    grid-area: ways;
+    display: flex;
+    gap: 8px;
   }
   .choice {
     grid-area: spans;
-    justify-self: center;
+    justify-self: end;
+  }
+  .follows {
+    grid-template-columns: minmax(0, 1fr) repeat(var(--small), minmax(0, 21%));
+    grid-template-rows: repeat(var(--rows), minmax(0, 1fr));
+  }
+  .follows .large {
+    grid-area: 1 / 1 / -1 / 2;
   }
   .cameras {
     display: grid;
@@ -384,11 +514,21 @@
     .tile {
       aspect-ratio: 16 / 9;
     }
+    .follows {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      grid-template-rows: none;
+    }
+    .follows .large {
+      grid-area: 1 / 1 / 2 / -1;
+    }
+    .ways {
+      justify-content: center;
+    }
     .none {
       min-height: 200px;
     }
     .controls {
-      grid-template: "time speed" auto "bar bar" auto "spans spans" auto "moves moves" auto / 1fr auto;
+      grid-template: "time speed" auto "bar bar" auto "spans spans" auto "moves moves" auto "ways ways" auto / 1fr auto;
       padding: 14px 14px 16px;
     }
     .moves {

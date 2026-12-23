@@ -204,6 +204,17 @@ phone, light and dark, and in Safari of an iPhone simulator:
 - With a rule for *When away*, a webhook got nothing in a minute at home, four messages in 50 s away and nothing in 50 s of a
   pause. People walked in front of the cameras all the time.
 
+**Playing together** got a row of events for each camera, up to 16 cameras of which four play, a large picture that follows what
+happens, playing without quiet times, and saving from all cameras at once. Tried with eight simulated cameras in Chromium:
+four played, the clock ran 22 s in 22.2 s and 26 s in 26.2 s while the players changed, and the large picture went to the
+camera on which something had begun. Four cameras were saved at once. More than eight cameras were not tried.
+
+**When something came or went** was added after that. A simulated camera showed a car on a parking place for 90 s, and later a
+picture in black and white as at night. Both moments were found, to the ten seconds of one file, with 36 pictures in 1.3 s, and
+the night picture was not taken for a change. That was in four minutes of recording. For a whole day it was only computed:
+a test finds a car that left with fewer than 50 of 8640 pictures. A week of a real camera, with rain and shadows, was not
+tried.
+
 Not tried: a real phone, more than four minutes of motion, and all of it on real cameras.
 
 ### Gaps in recordings

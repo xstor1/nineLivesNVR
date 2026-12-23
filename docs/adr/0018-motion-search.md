@@ -24,7 +24,16 @@ So a mask also hides a place from this search.
 
 The rows are deleted together with the times of motion, after the days for which events are kept.
 
+**When something came or was gone is asked of the recordings.** Motion does not tell a parcel that was taken from somebody who
+bent over it. The page compares pictures of the drawn part: 32 spread over the time, 64 for a week. Where the part looks
+different before and after, it halves the time until one file of ten seconds is left. Differences are measured by structure,
+not brightness, and a change of the whole picture is light, not a thing. What does not last a minute is left out. The
+pictures are the first of a file, which `nvr api` gives out for the time bar already, so the server decodes nothing.
+
 ## Consequences
+
+- *Came or went* works on every camera and on old recordings. It misses what comes and goes between two of the first
+  pictures, and it costs the browser one large picture for each look.
 
 - It works only from the moment this version runs. Older recordings have no such rows, and the page says since when it knows.
 - Answers are exact to ten seconds and to a thirty-second of the width. Something that moves elsewhere at the same time is told
