@@ -1,0 +1,464 @@
+#!/usr/bin/env bash
+# Installs Ninelives, or brings an installation up to date.
+#
+#   ./install.sh                 asks the few things it has to know
+#   ./install.sh --yes           asks nothing and takes what fits
+#   ./install.sh --help
+#
+# Everything stays in the directory of this file and in the one for recordings.
+# Whatever changes the system itself, such as installing Docker, is asked first.
+set -euo pipefail
+
+APP="Ninelives"
+REPOSITORY="${NINELIVES_REPOSITORY:-https://github.com/xstor1/nvr.git}"
+BRANCH="${NINELIVES_BRANCH:-main}"
+
+usage() {
+  cat <<'X'
+Installs Ninelives, or brings an installation up to date.
+
+  --recordings DIR   where recordings and exports go, best on a large disk of its own
+  --user NAME        login for the web; the password comes from NINELIVES_PASSWORD
+                     or is asked for. Without a login only this computer gets in.
+  --port N           port of the web, 8080 unless it is taken
+  --no-detection     only record, also with an NVIDIA card
+  --no-descriptions  no language model
+  --detector NAME    another model, see "Models for your card" in README.md
+  --describer NAME   small or medium
+  --prepare          write the settings, but do not build or start anything
+  --yes              ask nothing
+X
+}
+
+# ---------------------------------------------------------------- talking
+
+if [ -t 1 ]; then bold=$'\e[1m' dim=$'\e[2m' red=$'\e[31m' plain=$'\e[0m'; else bold='' dim='' red='' plain=''; fi
+step() { printf '\n%s%s%s\n' "$bold" "$*" "$plain"; }
+say() { printf '  %s\n' "$*"; }
+note() { printf '  %s%s%s\n' "$dim" "$*" "$plain"; }
+fail() {
+  printf '\n%s%s%s\n' "$red" "$1" "$plain" >&2
+  shift
+  for line in "$@"; do printf '  %s\n' "$line" >&2; done
+  exit 1
+}
+
+yes=''
+# The script itself may come through a pipe, so answers are read from the terminal.
+can_ask() { [ -z "$yes" ] && { : </dev/tty; } 2>/dev/null; }
+# ask QUESTION DEFAULT: the answer is in $answer
+ask() {
+  answer=$2
+  can_ask || return 0
+  local given
+  read -r -p "  $1${2:+ [$2]}: " given </dev/tty || true
+  answer=${given:-$2}
+}
+# agree QUESTION y|n: the default counts when nobody can answer
+agree() {
+  local given=$2
+  if can_ask; then
+    read -r -p "  $1 [$([ "$2" = y ] && echo Y/n || echo y/N)] " given </dev/tty || true
+    given=${given:-$2}
+  fi
+  case $given in [yY]*) return 0 ;; *) return 1 ;; esac
+}
+
+# ---------------------------------------------------------------- arguments
+
+given=("$@")
+recordings='' login='' port='' detection=auto descriptions=auto detector='' describer='' prepare=''
+need() { [ $# -ge 2 ] && [ -n "$2" ] || fail "$1 needs a value."; }
+while [ $# -gt 0 ]; do
+  case $1 in
+    --recordings) need "$@"; recordings=$2; shift ;;
+    --user) need "$@"; login=$2; shift ;;
+    --port) need "$@"; port=$2; shift ;;
+    --detector) need "$@"; detector=$2; shift ;;
+    --describer) need "$@"; describer=$2; shift ;;
+    --no-detection) detection='' ;;
+    --no-descriptions) descriptions='' ;;
+    --prepare) prepare=1 ;;
+    --yes | -y) yes=1 ;;
+    --help | -h) usage; exit 0 ;;
+    *) usage >&2; fail "There is no option $1." ;;
+  esac
+  shift
+done
+case $port in *[!0-9]*) fail "--port has to be a number." ;; esac
+case $login in *[!A-Za-z0-9._@-]*) fail "A login may have letters, digits and . _ @ - only." ;; esac
+case $detector$describer in *[!a-z0-9-]*) fail "This is not the name of a model." ;; esac
+
+# ---------------------------------------------------------------- the computer
+
+# Read as a whole before anything runs: an update replaces this very file, and a
+# download may break off in the middle.
+main() {
+  printf '%s%s%s\n' "$bold" "$APP" "$plain"
+  [ "$(uname -s)" = Linux ] || fail "$APP runs on Linux." "On Windows it may work inside WSL 2, but nobody has tried."
+
+  step "Docker"
+  if ! command -v docker >/dev/null; then
+    say "Docker is missing. Its own installer from https://get.docker.com can add it."
+    agree "Install Docker now?" n || fail "Install Docker and run this again." "https://docs.docker.com/engine/install/"
+    command -v curl >/dev/null || fail "curl is missing. Install it and run this again."
+    installer=$(mktemp)
+    curl -fsSL https://get.docker.com -o "$installer"
+    as_root sh "$installer"
+    rm -f "$installer"
+  fi
+  docker=(docker)
+  if ! docker info >/dev/null 2>&1; then
+    # Not everybody belongs to the group docker.
+    if [ "$(id -u)" -ne 0 ] && command -v sudo >/dev/null && sudo docker info >/dev/null 2>&1; then
+      docker=(sudo docker)
+    else
+      fail "Docker is installed but does not run." "Try: sudo systemctl start docker"
+    fi
+  fi
+  version=$("${docker[@]}" version --format '{{.Server.Version}}')
+  [ "${version%%.*}" -ge 24 ] 2>/dev/null || fail "Docker $version is too old, 24 or newer is needed."
+  "${docker[@]}" compose version >/dev/null 2>&1 || fail "Docker Compose is missing." "https://docs.docker.com/compose/install/linux/"
+  say "Docker $version"
+
+  # ---------------------------------------------------------------- the files
+
+  # Through a pipe there is no file, and the present directory says nothing.
+  here=/nonexistent
+  if [ -f "${BASH_SOURCE[0]:-}" ]; then here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); fi
+  if [ ! -f "$here/compose.yaml" ] || [ ! -f "$here/nvr.example.toml" ]; then
+    here=${NINELIVES_DIR:-$HOME/ninelives}
+    step "Download"
+    command -v git >/dev/null || fail "git is missing. Install it and run this again."
+    if [ -d "$here/.git" ]; then
+      say "$here is there already."
+    elif [ -e "$here" ] && [ -n "$(ls -A "$here" 2>/dev/null)" ]; then
+      fail "$here is not empty and was not made by this script." "Choose another directory: NINELIVES_DIR=/somewhere"
+    else
+      git clone --quiet --depth 1 --branch "$BRANCH" "$REPOSITORY" "$here"
+      say "Copied to $here"
+    fi
+  fi
+  cd "$here"
+
+  old=''
+  [ -f .env ] && [ -f nvr.toml ] && old=1
+  if [ -n "$old" ]; then
+    step "Update"
+    say "$here is installed already. Settings and recordings stay."
+    if [ -d .git ] && [ -n "$(git remote)" ] && git symbolic-ref -q HEAD >/dev/null; then
+      local before
+      before=$(git rev-parse HEAD)
+      if git pull --quiet --ff-only 2>/dev/null; then
+        say "Version $(git log -1 --format='%h of %cs')"
+        if [ "$before" != "$(git rev-parse HEAD)" ]; then exec "$here/install.sh" "${given[@]}"; fi
+      else
+        note "The newest version could not be fetched. Going on with the one that is here."
+      fi
+    fi
+  fi
+
+  if [ -z "$old" ]; then
+    # Never as root inside the containers.
+    uid=$(id -u) gid=$(id -g)
+    if [ "$uid" -eq 0 ]; then uid=${SUDO_UID:-1000} gid=${SUDO_GID:-1000}; fi
+      choose_card
+    choose_disk
+    choose_login
+    write_settings
+  fi
+  build_and_start
+}
+
+# ---------------------------------------------------------------- new settings
+
+as_root() {
+  if [ "$(id -u)" -eq 0 ]; then "$@"
+  elif command -v sudo >/dev/null; then sudo "$@"
+  else fail "This needs root and there is no sudo:" "$*"
+  fi
+}
+# The settings may belong to the user of the containers.
+mine() { if [ -r nvr.toml.new ] || [ -r nvr.toml ]; then "$@"; else as_root "$@"; fi; }
+
+# Whether something listens on a port of this computer.
+taken() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
+free_port() {
+  local n=$1
+  while taken "$n"; do n=$((n + 1)); done
+  echo "$n"
+}
+# A value for .env, which knows quotes.
+quoted() { printf "'%s'" "${1//\'/\\\'}"; }
+
+choose_card() {
+  profiles='' memory=0
+  step "Graphics card"
+  [ -n "$detection" ] || { say "Not used, as you wished."; return 0; }
+  if [ "$(uname -m)" != x86_64 ]; then
+    say "Detection works on x86-64 only. Everything else works without it."
+    return 0
+  fi
+  local found
+  if ! found=$(nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader,nounits 2>/dev/null | head -n 1) || [ -z "$found" ]; then
+    say "No NVIDIA card with a working driver was found."
+    note "Cameras are recorded and shown without one. People, cars and animals are not detected."
+    note "When there is one, delete .env and nvr.toml and run this again."
+    return 0
+  fi
+  local name driver
+  IFS=, read -r name driver memory <<<"$found"
+  driver=${driver// /} memory=${memory// /}
+  say "$name, $((memory / 1024)) GB, driver $driver"
+  if [ "${driver%%.*}" -lt 550 ]; then
+    say "The driver is too old for detection, 550 or newer is needed. Going on without it."
+    return 0
+  fi
+  if ! card_works; then
+    say "Docker cannot use the card yet. The NVIDIA Container Toolkit is missing or not set up."
+    note "Installing it restarts Docker, and with it all containers on this computer."
+    if agree "Install the NVIDIA Container Toolkit now?" n; then install_toolkit; fi
+    if ! card_works; then
+      say "Going on without detection."
+      note "https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html"
+      return 0
+    fi
+  fi
+  profiles=analyze
+  say "People, cars and animals are detected on this card."
+
+  [ -n "$descriptions" ] || return 0
+  if [ "$memory" -lt 3900 ]; then
+    note "The card has too little memory for a language model as well."
+  elif taken 8081; then
+    note "Port 8081 is in use, so there will be no descriptions."
+  else
+    [ -n "$describer" ] || describer=$([ "$memory" -ge 7900 ] && echo medium || echo small)
+    say "A language model can describe every event in a sentence and notice wrong detections."
+    say "It runs here, takes $([ "$describer" = medium ] && echo 4.3 || echo 2.3) GB of the card and $([ "$describer" = medium ] && echo 3 || echo 2) GB more to download."
+    if agree "Use it?" y; then profiles=analyze,describe; fi
+  fi
+}
+card_works() {
+  "${docker[@]}" run --rm --gpus all -e NVIDIA_DRIVER_CAPABILITIES=utility debian:trixie-slim nvidia-smi -L >/dev/null 2>&1
+}
+install_toolkit() {
+  local keys=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg from=https://nvidia.github.io/libnvidia-container list
+  if command -v apt-get >/dev/null; then
+    as_root apt-get update -qq
+    as_root apt-get install -y -qq curl gnupg ca-certificates
+    curl -fsSL "$from/gpgkey" | as_root gpg --batch --yes --dearmor -o "$keys"
+    list=$(curl -fsSL "$from/stable/deb/nvidia-container-toolkit.list" | sed "s#deb https://#deb [signed-by=$keys] https://#g")
+    printf '%s\n' "$list" | as_root tee /etc/apt/sources.list.d/nvidia-container-toolkit.list >/dev/null
+    as_root apt-get update -qq
+    as_root apt-get install -y -qq nvidia-container-toolkit
+  elif command -v dnf >/dev/null; then
+    curl -fsSL "$from/stable/rpm/nvidia-container-toolkit.repo" | as_root tee /etc/yum.repos.d/nvidia-container-toolkit.repo >/dev/null
+    as_root dnf install -y nvidia-container-toolkit
+  else
+    say "This works by itself on Debian, Ubuntu and Fedora only."
+    return 0
+  fi
+  as_root nvidia-ctk runtime configure --runtime=docker
+  as_root systemctl restart docker || as_root service docker restart
+  local i
+  for i in 1 2 3 4 5 6 7 8 9 10; do "${docker[@]}" info >/dev/null 2>&1 && break; sleep "$i"; done
+}
+
+# Free space of the disk with a directory that may not exist yet, in GB.
+free_gb() {
+  local dir=$1
+  while [ ! -d "$dir" ]; do dir=$(dirname "$dir"); done
+  df -Pk "$dir" | awk 'NR == 2 { print int($4 / 1048576) }'
+}
+choose_disk() {
+  step "Recordings"
+  if [ -z "$recordings" ]; then
+    # Real disks, the one with the most space first.
+    local best
+    best=$(df -Pk -x tmpfs -x devtmpfs -x overlay -x squashfs -x efivarfs 2>/dev/null |
+      awk 'NR > 1 && $6 !~ /^\/(boot|snap|sys|proc|run|var\/lib\/docker)/ { size = $4; $1 = $2 = $3 = $4 = $5 = ""; sub(/^ +/, ""); print size "\t" $0 }' |
+      sort -rn | cut -f 2 | head -n 1)
+    if [ -z "$best" ] || [ "$best" = / ] || [ "$(df -P "$best" | tail -n 1)" = "$(df -P "$here" | tail -n 1)" ]; then
+      best=$here
+    else
+      # Something may be there already, perhaps another installation.
+      local base=${best%/}/ninelives n=2
+      best=$base
+      while [ -n "$(ls -A "$best" 2>/dev/null)" ]; do best=$base-$n n=$((n + 1)); done
+    fi
+    say "A 4K camera needs about 80 GB a day. When the disk is full, the oldest recordings go."
+    ask "Where should they be kept? ($(free_gb "$best") GB free there)" "$best"
+    recordings=$answer
+  fi
+  recordings=${recordings/#\~\//$HOME/}
+  recordings=${recordings%/}
+  case $recordings in /*) ;; *) recordings=$here/$recordings ;; esac
+  # Exports are kept for good and need the large disk as well.
+  exports=$recordings/exports
+  recordings=$recordings/recordings
+  local dir
+  for dir in "$recordings" "$exports"; do
+    if ! mkdir -p "$dir" 2>/dev/null; then as_root mkdir -p "$dir"; fi
+    # Only a new and empty directory changes its owner.
+    if [ -z "$(ls -A "$dir" 2>/dev/null)" ] && [ "$(stat -c %u "$dir")" != "$uid" ]; then as_root chown "$uid:$gid" "$dir"; fi
+  done
+  local space
+  space=$(free_gb "$recordings")
+  [ "$space" -ge 5 ] || fail "There are only $space GB free at $recordings."
+  # A tenth of a small disk, 50 GB of a large one.
+  keep_free=$((space / 10 < 50 ? (space / 10 > 1 ? space / 10 : 1) : 50))
+  say "$recordings, $space GB free"
+}
+
+choose_login() {
+  step "Login"
+  password=${NINELIVES_PASSWORD:-}
+  if [ -z "$login" ] && can_ask; then
+    say "With a login, phones and other computers in your network can open the web, too."
+    ask "Name, or nothing to let only this computer in" ""
+    login=$answer
+    case $login in *[!A-Za-z0-9._@-]*) fail "A login may have letters, digits and . _ @ - only." ;; esac
+  fi
+  if [ -n "$login" ] && [ -z "$password" ]; then
+    can_ask || fail "--user needs a password in NINELIVES_PASSWORD."
+    local again=''
+    while :; do
+      read -r -s -p "  Password, at least 8 characters: " password </dev/tty; echo
+      [ "${#password}" -ge 8 ] || { say "This is too short."; continue; }
+      read -r -s -p "  Once more: " again </dev/tty; echo
+      [ "$password" = "$again" ] && break
+      say "They differ."
+    done
+  fi
+  [ -z "$login" ] || [ "${#password}" -ge 8 ] || fail "The password needs at least 8 characters."
+  if [ -n "$port" ]; then
+    taken "$port" && fail "Port $port is in use."
+  else
+    port=$(free_port 8080)
+    [ "$port" = 8080 ] || say "Port 8080 is in use, so the web gets $port."
+  fi
+  say "$([ -n "$login" ] && echo "$login gets in from everywhere in your network." || echo "Only this computer gets in, without a login.")"
+}
+
+write_settings() {
+  umask 077
+  local host=127.0.0.1 relay
+  [ -n "$login" ] && host=0.0.0.0
+  relay=$(free_port 1984)
+  mkdir -p data
+  if [ "$(stat -c %u data)" != "$uid" ]; then as_root chown "$uid:$gid" data; fi
+  {
+    echo "# Written by install.sh. The web changes most settings, and nvr.example.toml"
+    echo "# explains all of them. Contains a login: only its owner may read this file."
+    echo
+    echo "[storage]"
+    echo 'recordings = "/recordings"'
+    echo 'data = "/data"'
+    echo 'exports = "/exports"'
+    echo "min_free_gb = $keep_free"
+    echo
+    echo "[api]"
+    echo "listen = \"$host:$port\""
+    [ "$relay" = 1984 ] || echo "go2rtc = \"http://127.0.0.1:$relay\""
+    if [ -n "$login" ]; then
+      echo
+      echo "[[api.user]]"
+      echo "name = \"$login\""
+      echo "password_hash = \"@HASH@\""
+    fi
+    echo
+    echo "[detect]"
+    [ -n "$profiles" ] || echo "enabled = false            # there was no suitable graphics card"
+    case $profiles in *describe*)
+      echo
+      echo "[describe]"
+      echo 'server = "http://127.0.0.1:8081"'
+      ;;
+    esac
+  } >nvr.toml.new
+  {
+    echo "# Written by install.sh."
+    echo "NVR_RECORDINGS=$(quoted "$recordings")"
+    echo "NVR_EXPORTS=$(quoted "$exports")"
+    echo "NVR_UID=$uid"
+    echo "NVR_GID=$gid"
+    echo "COMPOSE_PROFILES=$profiles"
+    [ -z "$detector" ] || echo "DETECTOR=$detector"
+    [ -z "$describer" ] || echo "DESCRIBER=$describer"
+  } >.env.new
+  [ "$uid" = "$(id -u)" ] || as_root chown "$uid:$gid" nvr.toml.new
+}
+
+# ---------------------------------------------------------------- build and start
+
+# Whether the web answers.
+answers() {
+  local line=''
+  taken "$1" || return 1
+  exec 3<>"/dev/tcp/127.0.0.1/$1"
+  printf 'GET /api/session HTTP/1.0\r\nHost: localhost:%s\r\n\r\n' "$1" >&3
+  read -r -t 5 line <&3 || true
+  exec 3>&-
+  case $line in *" 200 "*) return 0 ;; *) return 1 ;; esac
+}
+
+build_and_start() {
+  compose=("${docker[@]}" compose)
+  if [ -n "$prepare" ]; then
+    step "Prepared"
+    say "Nothing was built or started."
+    [ -n "$old" ] || say "The settings are in $here/nvr.toml.new and $here/.env.new"
+    exit 0
+  fi
+
+  step "Building"
+  [ -n "$old" ] || say "This downloads and compiles everything, which takes a while the first time."
+  log=$here/install.log
+  environment=.env
+  [ -n "$old" ] || environment=.env.new
+  : >"$log"
+  if [ -t 1 ]; then
+    "${compose[@]}" --env-file "$environment" build || fail "Building failed." "Run this again: what is finished is not done twice."
+  else
+    "${compose[@]}" --env-file "$environment" build >>"$log" 2>&1 || { tail -n 30 "$log" >&2; fail "Building failed." "All messages are in $log"; }
+  fi
+
+  if [ -z "$old" ]; then
+    if [ -n "$login" ]; then
+      hash=$(printf '%s\n' "$password" | "${docker[@]}" run --rm -i --network none nvr:local hash-password)
+      unset password
+      text=$(mine cat nvr.toml.new)
+      printf '%s\n' "${text/@HASH@/$hash}" | mine tee nvr.toml.new >/dev/null
+    fi
+    mv nvr.toml.new nvr.toml
+    mv .env.new .env
+  fi
+
+  step "Starting"
+  "${compose[@]}" run --rm --no-deps -T record check >>"$log" 2>&1 || { tail -n 5 "$log" >&2; fail "There is a mistake in nvr.toml."; }
+  "${compose[@]}" up -d --remove-orphans >>"$log" 2>&1 || { tail -n 20 "$log" >&2; fail "The containers could not be started." "All messages are in $log"; }
+
+  listen=$(mine sed -n 's/^listen *= *"\(.*\)".*/\1/p' nvr.toml | head -n 1)
+  port=${listen##*:}
+  port=${port:-8080}
+  works=''
+  for _ in $(seq 60); do
+    if answers "$port"; then works=1; break; fi
+    sleep 1
+  done
+  [ -n "$works" ] || { "${compose[@]}" ps >&2; fail "The web does not answer on port $port." "See: cd $here && docker compose logs api"; }
+
+  step "$APP is running"
+  say "http://localhost:$port"
+  case $listen in 0.0.0.0:*)
+    address=$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -n 1)
+    [ -z "$address" ] || say "http://$address:$port from other devices"
+    ;;
+  esac
+  [ -n "$old" ] || say "Open it and add your cameras on the page Camera setup. It can take them over from Frigate."
+  note "Run this script again to update. Stop everything: cd $here && docker compose down"
+}
+
+main
+exit 0

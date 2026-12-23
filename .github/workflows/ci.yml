@@ -35,3 +35,25 @@ jobs:
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
           command: check licenses sources
+  # A computer that has never seen the program, without a graphics card.
+  install:
+    runs-on: ubuntu-latest
+    env:
+      NINELIVES_PASSWORD: only-for-this-test
+    steps:
+      - uses: actions/checkout@v4
+      - run: shellcheck install.sh
+      - run: ./install.sh --yes --user me --recordings /tmp/videos
+      - name: It asks for the login and lets the user in
+        run: |
+          url=http://127.0.0.1:8080/api
+          test "$(curl -s -o /dev/null -w '%{http_code}' $url/cameras)" = 401
+          curl -fsS -c cookies -H 'content-type: application/json' $url/login \
+            -d "{\"name\":\"me\",\"password\":\"$NINELIVES_PASSWORD\"}"
+          curl -fsS -b cookies $url/cameras | grep '"running":true'
+          test "$(stat -c %a nvr.toml .env | sort -u)" = 600
+      - name: A second run is an update and keeps the settings
+        run: |
+          sha256sum nvr.toml .env > before
+          ./install.sh --yes
+          sha256sum --check before

@@ -3,5 +3,10 @@
 *.env
 .DS_Store
 /nvr.toml
+/nvr.toml.new
 /data
+/recordings
+/exports
+/install.log
 .env
+.env.new

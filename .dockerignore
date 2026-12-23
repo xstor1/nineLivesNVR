@@ -5,3 +5,11 @@ node_modules
 dist
 **/node_modules
 **/dist
+# What an installation has in this directory: settings with passwords, and videos.
+/nvr.toml*
+/.env*
+/data
+/recordings
+/exports
+/install.log
+/docs
