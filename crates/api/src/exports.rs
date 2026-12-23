@@ -213,6 +213,13 @@ fn tidy_up(directory: &FilePath) {
         Err(e) => return warn!("exports do not work, {}: {e}", directory.display()),
     };
     for path in entries.flatten().map(|e| e.path()) {
+        let name = path.file_name().and_then(|n| n.to_str());
+        if let Some(id) = name.and_then(|n| n.strip_suffix(".mp4.part"))
+            && !directory.join(format!("{id}.mp4")).exists()
+        {
+            // Its description may have been written already.
+            let _ = std::fs::remove_file(directory.join(format!("{id}.json")));
+        }
         if path.extension().is_some_and(|e| e == "part")
             && let Err(e) = std::fs::remove_file(&path)
         {
@@ -421,8 +428,9 @@ async fn make(
     }
     let (directory, id) = (directory.to_owned(), id.to_owned());
     let finish = move || {
-        std::fs::rename(part, directory.join(format!("{id}.mp4")))?;
-        write(&directory, &id, &kept)
+        // The other way round a video that nobody can see could fill the disk.
+        write(&directory, &id, &kept)?;
+        std::fs::rename(part, directory.join(format!("{id}.mp4")))
     };
     blocking(finish).await.map_err(|e| (UNWRITTEN, e))
 }

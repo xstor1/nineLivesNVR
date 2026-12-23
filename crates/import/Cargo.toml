@@ -11,6 +11,7 @@ publish = false
 workspace = true
 
 [dependencies]
+config = { path = "../config" }
 serde-saphyr = { version = "3.1", default-features = false, features = ["deserialize"] }
 # Cameras stay in the order of the file.
 serde_json = { version = "1", features = ["preserve_order"] }

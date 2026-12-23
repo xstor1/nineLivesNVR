@@ -1,15 +1,18 @@
-target
-.git
-testbed/data
-node_modules
-dist
+# Only what the images are made of. An installation has settings with passwords,
+# copies of them and videos in this directory.
+*
+!/Cargo.toml
+!/Cargo.lock
+!/crates
+!/models
+!/testbed
+!/web
+!/LICENSE
+!/THIRD_PARTY.md
+!/nvr.example.toml
+/testbed/data
 **/node_modules
 **/dist
-# What an installation has in this directory: settings with passwords, and videos.
-/nvr.toml*
-/.env*
-/data
-/recordings
-/exports
-/install.log
-/docs
+**/target
+**/.env*
+**/.DS_Store

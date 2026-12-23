@@ -2,8 +2,7 @@
 /testbed/data
 *.env
 .DS_Store
-/nvr.toml
-/nvr.toml.new
+/nvr.toml*
 /data
 /recordings
 /exports

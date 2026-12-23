@@ -493,6 +493,7 @@ async fn live_view(
     State(app): State<Shared>,
     Path(camera): Path<String>,
     Query(picture): Query<Picture>,
+    headers: HeaderMap,
     upgrade: WebSocketUpgrade,
 ) -> Result<Response, Failure> {
     let cameras = app.cameras();
@@ -503,10 +504,11 @@ async fn live_view(
         return Err(Failure(StatusCode::SERVICE_UNAVAILABLE, "too many viewers"));
     };
     let go2rtc = app.config().api.go2rtc.clone();
+    let welcome = move || !app.logins.required() || app.logins.user(&headers).is_some();
     Ok(upgrade
         .max_message_size(16 << 10)
         .on_upgrade(async move |socket| {
-            live::relay(socket, go2rtc, source, sound).await;
+            live::relay(socket, go2rtc, source, sound, welcome).await;
             drop(place);
         }))
 }

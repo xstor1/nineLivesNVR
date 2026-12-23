@@ -16,6 +16,9 @@ use crate::{DEVICE, Login};
 
 pub const DEVICE_PATH: &str = "/onvif/device_service";
 const REFUSED: &str = "the camera refused the login, check username and password";
+/// Basic authentication over HTTP shows the password to the whole network.
+const BARE: &str = "the camera wants the password without protection, which is not done here; \
+     allow Digest authentication in its settings";
 const PATIENCE: Duration = Duration::from_secs(5);
 const LARGEST: u64 = 1 << 20;
 const SECURITY: &str = "http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss";
@@ -170,7 +173,7 @@ impl Client {
             && let (Some(challenge), Some((user, password))) = (&answer.challenge, &self.login)
         {
             // Some want the login of HTTP instead of the one in the question.
-            let mut client = PasswordClient::try_from(challenge.as_str()).map_err(|_| REFUSED)?;
+            let mut client = PasswordClient::try_from(challenge.as_str()).map_err(|_| BARE)?;
             let proof = client.respond(&PasswordParams {
                 username: user,
                 password: password.reveal(),

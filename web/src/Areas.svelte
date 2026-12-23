@@ -4,7 +4,7 @@
   import { type Area, forConfig, fromConfig, place, problem, snapped } from "./areas.ts";
   import { getAreas, type Overview } from "./api.ts";
   import Header from "./Header.svelte";
-  import { menu } from "./menu.svelte.ts";
+  import { mayLeave, menu, nothing } from "./menu.svelte.ts";
   import Icon from "./Icon.svelte";
   import LiveVideo from "./LiveVideo.svelte";
   import { changeCamera, sentence } from "./setup.ts";
@@ -112,13 +112,13 @@
     await tick();
     [...(picture?.querySelectorAll<HTMLElement>(".corner") ?? [])].at(-1)?.focus();
   }
-  const mayLeave = () => !changed || confirm("Your changes to the zones have not been saved. Leave them?");
   $effect(() => {
-    menu.mayLeave = mayLeave;
-    return () => void (menu.mayLeave = () => true);
+    void name;
+    menu.unsaved = () => (changed ? "Your changes to the zones have not been saved. Leave them?" : "");
+    return () => void (menu.unsaved = nothing);
   });
   function choose(select: HTMLSelectElement) {
-    if (mayLeave()) location.replace(`#zones/${select.value}`);
+    if (mayLeave("#zones")) location.replace(`#zones/${select.value}`);
     else select.value = name ?? "";
   }
   async function save() {

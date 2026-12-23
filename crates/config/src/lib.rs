@@ -297,6 +297,11 @@ const RELAYED: [&str; 8] = [
     "rtsps", "rtspx", "rtmp", "rtmps", "http", "https", "dvrip", "bubble",
 ];
 
+/// Whether a camera with an address of this kind can be recorded.
+pub fn receives(scheme: &str) -> bool {
+    scheme == "rtsp" || RELAYED.contains(&scheme)
+}
+
 impl Api {
     /// Where go2rtc offers RTSP. The port follows from the other one, so that
     /// two installations on one computer stay apart.
@@ -817,7 +822,7 @@ fn stream(
     let example = "must be an address like rtsp://192.168.1.10:554/stream1";
     let mut url = Url::parse(address.reveal()).map_err(|_| example.to_owned())?;
     let relayed = RELAYED.contains(&url.scheme());
-    if !(relayed || url.scheme() == "rtsp") || url.host_str().is_none_or(str::is_empty) {
+    if !receives(url.scheme()) || url.host_str().is_none_or(str::is_empty) {
         return Err(example.to_owned());
     }
     // Orders to go2rtc would follow it.

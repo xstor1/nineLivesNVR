@@ -19,6 +19,9 @@ use crate::still::Still;
 
 const PATIENCE: Duration = Duration::from_secs(15);
 
+/// How soon the picture ends after somebody logged out or was removed.
+const ASK_EVERY: Duration = Duration::from_secs(3);
+
 /// The stream to show: the small one, unless the full picture is wanted.
 pub fn source(camera: &Camera, want_full: bool) -> String {
     if want_full && camera.sub.is_some() {
@@ -103,8 +106,25 @@ fn address(go2rtc: &Url, source: &str) -> String {
     format!("ws://{host}:{port}/api/ws?src={source}")
 }
 
-pub async fn relay(mut browser: WebSocket, go2rtc: Url, source: String, sound: bool) {
-    if stream(&mut browser, &go2rtc, &source, sound).await.is_err() {
+/// `welcome` tells whether the person may still watch.
+pub async fn relay(
+    mut browser: WebSocket,
+    go2rtc: Url,
+    source: String,
+    sound: bool,
+    welcome: impl Fn() -> bool,
+) {
+    let watching = stream(&mut browser, &go2rtc, &source, sound);
+    let gone = async {
+        while welcome() {
+            tokio::time::sleep(ASK_EVERY).await;
+        }
+    };
+    let result = tokio::select! {
+        result = watching => result,
+        () = gone => Ok(()),
+    };
+    if result.is_err() {
         let text = json!({ "type": "error", "value": "unavailable" }).to_string();
         sent(&mut browser, Message::Text(text.into())).await;
     }

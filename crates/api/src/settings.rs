@@ -4,7 +4,7 @@
 //! which leaves them out.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path as FilePath, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -67,23 +67,39 @@ pub type Patch = Map<String, Value>;
 async fn change(
     app: &Shared,
     headers: &HeaderMap,
-    what: &str,
+    what: &'static str,
     change: impl FnOnce(&mut Settings) -> Result<(), Refusal> + Send + 'static,
 ) -> Result<Json<Value>, Refusal> {
-    let _turn = app.changing.lock().await;
-    let path = app.place.config.clone();
-    let work = move || -> Result<_, Refusal> {
-        let mut settings = Settings::open(&path)?;
+    let work = move |path: &FilePath| -> Result<_, Refusal> {
+        let mut settings = Settings::open(path)?;
         change(&mut settings)?;
         let config = settings.save()?;
         Ok((settings, config))
     };
-    let work = tokio::task::spawn_blocking(work).await;
-    let (settings, config) = work.map_err(|_| internal())??;
-    let user = app.logins.user(headers);
-    info!(user = user.as_deref().unwrap_or("-"), "{what}");
-    take_over(app, config, Some(headers)).await;
+    let settings = apply(app, headers, what, work).await?;
     Ok(Json(answer(app, &settings)))
+}
+
+/// Changes the settings and uses the new ones. Also if the browser goes away in the
+/// middle, both happens before anybody else gets his turn.
+async fn apply<T: Send + 'static>(
+    app: &Shared,
+    headers: &HeaderMap,
+    what: &'static str,
+    work: impl FnOnce(&FilePath) -> Result<(T, Config), Refusal> + Send + 'static,
+) -> Result<T, Refusal> {
+    let (app, headers) = (app.clone(), headers.clone());
+    let all = async move {
+        let _turn = app.changing.lock().await;
+        let path = app.place.config.clone();
+        let work = tokio::task::spawn_blocking(move || work(&path)).await;
+        let (settings, config) = work.map_err(|_| internal())??;
+        let user = app.logins.user(&headers);
+        info!(user = user.as_deref().unwrap_or("-"), "{what}");
+        take_over(&app, config, Some(&headers)).await;
+        Ok(settings)
+    };
+    tokio::spawn(all).await.map_err(|_| internal())?
 }
 
 pub fn internal() -> Refusal {
@@ -456,22 +472,16 @@ pub async fn general(State(app): State<Shared>) -> Result<Json<Value>, Refusal> 
 pub async fn change_general(
     app: &Shared,
     headers: &HeaderMap,
-    what: &str,
+    what: &'static str,
     change: impl FnOnce(&mut General) -> Result<(), Refusal> + Send + 'static,
 ) -> Result<Json<Value>, Refusal> {
-    let _turn = app.changing.lock().await;
-    let path = app.place.config.clone();
-    let work = move || -> Result<_, Refusal> {
-        let mut general = General::open(&path)?;
+    let work = move |path: &FilePath| -> Result<_, Refusal> {
+        let mut general = General::open(path)?;
         change(&mut general)?;
         let config = general.save()?;
         Ok((general, config))
     };
-    let work = tokio::task::spawn_blocking(work).await;
-    let (general, config) = work.map_err(|_| internal())??;
-    let user = app.logins.user(headers);
-    info!(user = user.as_deref().unwrap_or("-"), "{what}");
-    take_over(app, config, Some(headers)).await;
+    let general = apply(app, headers, what, work).await?;
     Ok(Json(shown(&general, app)?))
 }
 
@@ -617,11 +627,10 @@ pub async fn follow(app: Shared, mut watch: Watch) {
     take_over(&app, Config::clone(&app.config()), None).await;
     loop {
         tokio::time::sleep(Duration::from_secs(2)).await;
+        // Read only when it is our turn, or an older state could replace a newer one.
+        let _turn = app.changing.lock().await;
         match watch.changed() {
-            Some(Ok(config)) => {
-                let _turn = app.changing.lock().await;
-                take_over(&app, config, None).await;
-            }
+            Some(Ok(config)) => take_over(&app, config, None).await,
             Some(Err(e)) => error!("the settings stay as they were, {e}"),
             None => {}
         }

@@ -6,7 +6,7 @@
   import { type ObjectName, OBJECTS } from "./events.ts";
   import Header from "./Header.svelte";
   import Messages from "./Messages.svelte";
-  import { menu } from "./menu.svelte.ts";
+  import { mayLeave, menu, nothing } from "./menu.svelte.ts";
   import { choosePreviews, previews } from "./previews.svelte.ts";
   import { PREVIEWS } from "./previews.ts";
   import { formOfGeneral, type General, type GeneralForm, meaning, patchOfGeneral, wrongIn } from "./settings.ts";
@@ -60,8 +60,12 @@
   });
   let unsaved = $state(false);
   $effect(() => {
-    menu.mayLeave = () => (!changed && !unsaved) || busy || confirm("Your changes have not been saved. Leave them?");
-    return () => void (menu.mayLeave = () => true);
+    menu.unsaved = (to) => {
+      // Other parts of the settings are still the same page, except for a message that is being written.
+      const lost = unsaved || (changed && !busy && !to.startsWith("#settings"));
+      return lost ? "Your changes have not been saved. Leave them?" : "";
+    };
+    return () => void (menu.unsaved = nothing);
   });
 
   // Whether messages arrive and the broker answers can change at any time.
@@ -166,7 +170,7 @@
 
 <svelte:window
   onkeydown={(e) => {
-    if (e.key === "Escape" && !(e.target instanceof HTMLElement && e.target.closest("dialog, input, select")) && menu.mayLeave())
+    if (e.key === "Escape" && !(e.target instanceof HTMLElement && e.target.closest("dialog, input, select")) && mayLeave("#home"))
       location.hash = "home";
   }}
 />

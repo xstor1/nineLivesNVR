@@ -2,7 +2,7 @@
   import type { Overview } from "./api.ts";
   import Cat from "./Cat.svelte";
   import Icon, { type IconName } from "./Icon.svelte";
-  import { menu } from "./menu.svelte.ts";
+  import { mayLeave, menu } from "./menu.svelte.ts";
   import { percent } from "./system.ts";
 
   interface Props {
@@ -54,7 +54,8 @@
   });
 
   function go(event: MouseEvent) {
-    if (!menu.mayLeave()) event.preventDefault();
+    const link = event.target instanceof Element ? event.target.closest("a") : null;
+    if (!mayLeave(link?.hash ?? "")) event.preventDefault();
     else menu.open = false;
   }
   /** A press beside the content of a dialog hits the dialog itself. */

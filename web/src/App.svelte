@@ -11,6 +11,7 @@
   import { parseChoice } from "./events.ts";
   import Login from "./Login.svelte";
   import Menu from "./Menu.svelte";
+  import { mayLeave, menu } from "./menu.svelte.ts";
   import People from "./People.svelte";
   import { runClock, setServerTime, time } from "./now.svelte.ts";
   import { summary } from "./status.ts";
@@ -26,6 +27,8 @@
   let session = $state<Session>();
   let overview = $state<Overview>();
   let failures = $state(0);
+  /** The server answers, but not to somebody who came through this address. */
+  let foreign = $state(false);
   let hash = $state(location.hash);
 
   // `#camera/NAME` is live, `#camera/NAME/TIME` a moment that can be bookmarked or sent,
@@ -42,6 +45,8 @@
   /** Pages begin at the top, but who comes back from a camera continues where they were. */
   async function moved() {
     const [was, is] = [hash, location.hash];
+    // Also the button of the browser goes back, and that cannot be stopped, only undone.
+    if (was !== is && !mayLeave(is)) return void history.pushState(null, "", was || "#home");
     const same = kind(was) === kind(is);
     if (!same && kind(is) === "camera") {
       left = { hash: was, y: window.scrollY };
@@ -77,13 +82,14 @@
         overview = await getOverview();
         setServerTime(overview.now_ms);
       }
-      failures = 0;
+      [failures, foreign] = [0, false];
     } catch (e) {
       if (e instanceof HttpError && e.status === 401) {
         session = undefined;
         overview = undefined;
       } else {
         failures += 1;
+        foreign = !session && e instanceof HttpError && e.status === 403;
       }
     }
   }
@@ -107,7 +113,7 @@
   }
 </script>
 
-<svelte:window onhashchange={moved} />
+<svelte:window onhashchange={moved} onbeforeunload={(e) => menu.unsaved("") && e.preventDefault()} />
 
 {#snippet alarm(title: string, text: string)}
   <section class="alarm" role="alert">
@@ -120,7 +126,12 @@
 {/snippet}
 
 {#snippet alarms()}
-  {#if failures > 1}
+  {#if foreign}
+    {@render alarm(
+      "Not at this address",
+      "Without a login the page opens only on the computer it runs on, as http://localhost. To use it from other devices, set up a login there first.",
+    )}
+  {:else if failures > 1}
     {@render alarm(
       "No connection to the recorder",
       "This page cannot reach it. It may still be recording. Check the network, the page tries again by itself.",
@@ -169,7 +180,7 @@
         {#if route[1] === "camera" || route[1] === "new"}
           {#key hash}<SetupCamera {overview} name={route[1] === "new" ? undefined : route[2]} onsaved={refresh} />{/key}
         {:else if route[1] === "frigate"}
-          <SetupFrigate onsaved={refresh} />
+          <SetupFrigate {overview} onsaved={refresh} />
         {:else}
           <Setup {overview} onsaved={refresh} />
         {/if}
@@ -182,7 +193,7 @@
       {/if}
     </main>
   {/if}
-{:else if failures > 1}
+{:else if failures > 1 || foreign}
   <main>{@render alarms()}</main>
 {/if}
 

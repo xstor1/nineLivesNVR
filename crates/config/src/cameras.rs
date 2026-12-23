@@ -276,6 +276,12 @@ impl Settings {
             let before = old.get(field).and_then(Value::as_str).unwrap_or_default();
             let whole = restored(new.trim(), before)
                 .ok_or_else(|| wrong(format!("enter the whole address in place of {HIDDEN}")))?;
+            // What is hidden may be a password, so it goes to the same device only.
+            if new.contains(HIDDEN) && host(&whole).is_none_or(|h| !hosts(&old).contains(&h)) {
+                return Err(wrong(format!(
+                    "enter the whole address in place of {HIDDEN}, because it leads to another device"
+                )));
+            }
             patch.insert(field.into(), whole.into());
         }
         gather_login(&mut old);
@@ -427,9 +433,13 @@ pub(crate) fn merge(table: &mut Table, patch: Map<String, Json>) -> Result<(), P
 fn hosts(camera: &Table) -> Vec<String> {
     ["main", "sub"]
         .iter()
-        .filter_map(|f| Url::parse(camera.get(*f)?.as_str()?).ok())
-        .filter_map(|u| Some(u.host_str()?.to_ascii_lowercase()))
+        .filter_map(|f| host(camera.get(*f)?.as_str()?))
         .collect()
+}
+
+fn host(address: &str) -> Option<String> {
+    let url = Url::parse(address).ok()?;
+    Some(url.host_str()?.to_ascii_lowercase())
 }
 
 fn login(address: &str) -> Option<(String, String)> {
@@ -558,6 +568,30 @@ mod tests {
 
     const GATE: &str = "[[camera]]\nname='gate'\nmain='rtsp://me:hunter2@10.0.0.1/main?channel=1'\n\
          sub='rtsp://me:hunter2@10.0.0.1/sub'\n[camera.detect]\nmin_score=0.7\n";
+
+    #[test]
+    fn a_hidden_password_is_not_sent_to_another_device() {
+        let (_dir, path) =
+            start("[[camera]]\nname='gate'\nmain='http://10.0.0.1/flv?user=me&password=hunter2'\n");
+        let settings = Settings::open(&path).unwrap();
+        let main = settings.views()[0].main.clone();
+        assert!(main.contains(HIDDEN) && !main.contains("hunter2"), "{main}");
+        let elsewhere = main.replace("10.0.0.1", "10.6.6.6");
+        let tried = settings.preview(Some("gate"), patch(json!({ "main": elsewhere })));
+        let problem = tried.unwrap_err().to_string();
+        assert!(problem.contains("another device") && !problem.contains("hunter2"));
+        let sub = settings.preview(Some("gate"), patch(json!({ "sub": elsewhere })));
+        assert!(sub.is_err());
+        // Another picture of the same camera.
+        let there = main.replace("/flv", "/small");
+        let camera = settings.preview(Some("gate"), patch(json!({ "main": there })));
+        let address = camera.unwrap().main.url_with_credentials();
+        assert!(
+            address
+                .reveal()
+                .ends_with("/small?user=me&password=hunter2")
+        );
+    }
 
     #[test]
     fn recordings_of_a_removed_camera_keep_their_time() {

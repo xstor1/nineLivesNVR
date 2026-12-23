@@ -7,7 +7,7 @@
 #
 # Everything stays in the directory of this file and in the one for recordings.
 # Whatever changes the system itself, such as installing Docker, is asked first.
-set -euo pipefail
+set -Eeuo pipefail
 
 APP="Ninelives"
 REPOSITORY="${NINELIVES_REPOSITORY:-https://github.com/xstor1/nvr.git}"
@@ -42,6 +42,8 @@ fail() {
   for line in "$@"; do printf '  %s\n' "$line" >&2; done
   exit 1
 }
+# Nothing ends without a word.
+trap 'fail "Something went wrong in line $LINENO of install.sh." "Nothing is lost. The messages above may tell why."' ERR
 
 yes=''
 # The script itself may come through a pipe, so answers are read from the terminal.
@@ -143,6 +145,11 @@ main() {
 
   old=''
   [ -f .env ] && [ -f nvr.toml ] && old=1
+  if [ -z "$old" ] && [ -f nvr.toml ]; then
+    fail "There is a nvr.toml in $here, but no .env, so this script did not make it." \
+      "To keep it, start the containers as docs/by-hand.md describes." \
+      "To begin anew, move it away and run this again."
+  fi
   if [ -n "$old" ]; then
     step "Update"
     say "$here is installed already. Settings and recordings stay."
@@ -158,11 +165,13 @@ main() {
     fi
   fi
 
-  if [ -z "$old" ]; then
+  if [ -n "$old" ]; then
+    change_settings
+  else
     # Never as root inside the containers.
     uid=$(id -u) gid=$(id -g)
     if [ "$uid" -eq 0 ]; then uid=${SUDO_UID:-1000} gid=${SUDO_GID:-1000}; fi
-      choose_card
+    choose_card
     choose_disk
     choose_login
     write_settings
@@ -190,6 +199,50 @@ free_port() {
 }
 # A value for .env, which knows quotes.
 quoted() { printf "'%s'" "${1//\'/\\\'}"; }
+# env_value FILE NAME, and back
+env_value() {
+  local value
+  [ -f "$1" ] || return 0
+  value=$(sed -n "s/^$2=//p" "$1" | tail -n 1)
+  value=${value#\'} value=${value%\'}
+  printf '%s' "${value//\\\'/\'}"
+}
+set_env() {
+  local rest
+  rest=$(grep -v "^$1=" .env || true)
+  printf '%s\n%s=%s\n' "$rest" "$1" "$2" >.env.part
+  chmod 600 .env.part
+  mv .env.part .env
+}
+
+# An update keeps everything, except for what was asked for or has become possible.
+NO_CARD='enabled = false            # there was no suitable graphics card'
+change_settings() {
+  if [ -n "$recordings$login$port" ]; then
+    note "--recordings, --user and --port count for a new installation only."
+    note "Change these in the web or in $here/nvr.toml and .env."
+  fi
+  [ -z "$detector" ] || set_env DETECTOR "$detector"
+  [ -z "$describer" ] || set_env DESCRIBER "$describer"
+  [ -n "$detection" ] || return 0
+  local text
+  text=$(mine cat nvr.toml)
+  case $text in *"$NO_CARD"*) ;; *) return 0 ;; esac
+  # Without a word if there is still none.
+  nvidia-smi -L >/dev/null 2>&1 || return 0
+  choose_card
+  [ -n "$profiles" ] || return 0
+  agree "Switch detection on?" y || return 0
+  text=${text/"$NO_CARD"/enabled = true}
+  case $profiles in *describe*)
+    case $text in *"[describe]"*) ;; *) text+=$'\n\n[describe]\nserver = "http://127.0.0.1:8081"' ;; esac
+    [ -z "$describer" ] || set_env DESCRIBER "$describer"
+    ;;
+  esac
+  mine cp -p nvr.toml nvr.toml.old
+  printf '%s\n' "$text" | mine tee nvr.toml >/dev/null
+  set_env COMPOSE_PROFILES "$profiles"
+}
 
 choose_card() {
   profiles='' memory=0
@@ -203,7 +256,7 @@ choose_card() {
   if ! found=$(nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader,nounits 2>/dev/null | head -n 1) || [ -z "$found" ]; then
     say "No NVIDIA card with a working driver was found."
     note "Cameras are recorded and shown without one. People, cars and animals are not detected."
-    note "When there is one, delete .env and nvr.toml and run this again."
+    note "When there is one, run this again."
     return 0
   fi
   local name driver
@@ -269,24 +322,42 @@ install_toolkit() {
 free_gb() {
   local dir=$1
   while [ ! -d "$dir" ]; do dir=$(dirname "$dir"); done
-  df -Pk "$dir" | awk 'NR == 2 { print int($4 / 1048576) }'
+  # One disk that does not answer must not end everything.
+  { df -Pk "$dir" 2>/dev/null || true; } | awk 'NR == 2 { found = 1; print int($4 / 1048576) } END { if (!found) print 0 }'
+}
+read_only() {
+  local dir=${1// /\\040}
+  awk -v dir="${dir//\\/\\\\}" '$2 == dir { state = $4 } END { exit state !~ /(^|,)ro(,|$)/ }' /proc/self/mounts
+}
+# Whether a directory for recordings belongs to this installation or is still empty.
+ours() {
+  local mark
+  [ -n "$(ls -A "$1" 2>/dev/null)" ] || return 0
+  # Prepared, but the installation was not finished.
+  [ -n "$(find "$1" -mindepth 1 ! -path "$1/recordings" ! -path "$1/exports" -print -quit 2>/dev/null)" ] || return 0
+  mark=$(cat data/recordings-disk 2>/dev/null) || return 1
+  [ -n "$mark" ] && [ "$mark" = "$(cat "$1/recordings/.recordings-disk" 2>/dev/null)" ]
 }
 choose_disk() {
   step "Recordings"
   if [ -z "$recordings" ]; then
     # Real disks, the one with the most space first.
     local best
-    best=$(df -Pk -x tmpfs -x devtmpfs -x overlay -x squashfs -x efivarfs 2>/dev/null |
+    best=$({ df -Pk -x tmpfs -x devtmpfs -x overlay -x squashfs -x efivarfs 2>/dev/null || true; } |
       awk 'NR > 1 && $6 !~ /^\/(boot|snap|sys|proc|run|var\/lib\/docker)/ { size = $4; $1 = $2 = $3 = $4 = $5 = ""; sub(/^ +/, ""); print size "\t" $0 }' |
-      sort -rn | cut -f 2 | head -n 1)
+      sort -rn | cut -f 2 | while IFS= read -r dir; do read_only "$dir" || printf '%s\n' "$dir"; done | sed -n 1p)
     if [ -z "$best" ] || [ "$best" = / ] || [ "$(df -P "$best" | tail -n 1)" = "$(df -P "$here" | tail -n 1)" ]; then
       best=$here
     else
       # Something may be there already, perhaps another installation.
       local base=${best%/}/ninelives n=2
       best=$base
-      while [ -n "$(ls -A "$best" 2>/dev/null)" ]; do best=$base-$n n=$((n + 1)); done
+      while ! ours "$best"; do best=$base-$n n=$((n + 1)); done
     fi
+    # What was chosen before something broke off.
+    local before
+    before=$(env_value .env.new NVR_RECORDINGS)
+    [ -z "$before" ] || best=${before%/recordings}
     say "A 4K camera needs about 80 GB a day. When the disk is full, the oldest recordings go."
     ask "Where should they be kept? ($(free_gb "$best") GB free there)" "$best"
     recordings=$answer
@@ -369,7 +440,10 @@ write_settings() {
     fi
     echo
     echo "[detect]"
-    [ -n "$profiles" ] || echo "enabled = false            # there was no suitable graphics card"
+    if [ -n "$profiles" ]; then :
+    elif [ -n "$detection" ]; then echo "$NO_CARD"
+    else echo "enabled = false            # as it was asked for"
+    fi
     case $profiles in *describe*)
       echo
       echo "[describe]"

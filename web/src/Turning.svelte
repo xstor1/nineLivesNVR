@@ -26,13 +26,16 @@
   let name = $state("");
   let naming = $state(false);
 
+  let unanswered = 0;
   async function send(order: Turn) {
+    unanswered += 1;
     try {
       await turn(camera, order);
       problem = "";
     } catch {
       problem = "The camera does not turn. Trying again may help.";
     }
+    unanswered -= 1;
   }
   const load = () => getPresets(camera).then((p) => (presets = p), () => (problem = "The camera does not answer."));
   $effect(() => {
@@ -46,7 +49,8 @@
     clearInterval(timer);
     held = what;
     void send({ move });
-    timer = setInterval(() => send({ move }), AGAIN);
+    // A slow camera gets no more orders than it can follow.
+    timer = setInterval(() => unanswered || send({ move }), AGAIN);
   }
   function end() {
     if (held === undefined) return;

@@ -6,7 +6,7 @@
   import Days from "./Days.svelte";
   import Header from "./Header.svelte";
   import Icon from "./Icon.svelte";
-  import { menu } from "./menu.svelte.ts";
+  import { mayLeave, menu, nothing } from "./menu.svelte.ts";
   import {
     addCamera,
     advice,
@@ -88,13 +88,12 @@
   const SURE = ["30", "40", "50", "60", "70", "80", "90"];
   const sures = $derived([...new Set([...SURE, ...(form?.sure ? [form.sure] : [])])].sort((a, b) => Number(a) - Number(b)));
 
-  const mayLeave = () => !changed || busy || confirm("Your changes have not been saved. Leave them?");
   $effect(() => {
-    menu.mayLeave = mayLeave;
-    return () => void (menu.mayLeave = () => true);
+    menu.unsaved = () => (changed && !busy ? "Your changes have not been saved. Leave them?" : "");
+    return () => void (menu.unsaved = nothing);
   });
   function leave() {
-    if (mayLeave()) location.hash = "setup";
+    if (mayLeave("#setup")) location.hash = "setup";
   }
 
   let host = $state("");

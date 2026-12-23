@@ -2,10 +2,12 @@
   /** Takes cameras over from the configuration of Frigate. */
   import Header from "./Header.svelte";
   import Icon from "./Icon.svelte";
+  import type { Overview } from "./api.ts";
+  import { menu, nothing } from "./menu.svelte.ts";
   import { meaning } from "./settings.ts";
   import { type Candidate, type Candidates, readFrigate, saveGeneral, sentence, takeFrigate } from "./setup.ts";
 
-  let { onsaved }: { onsaved: () => Promise<void> } = $props();
+  let { overview, onsaved }: { overview: Overview; onsaved: () => Promise<void> } = $props();
 
   let text = $state("");
   let found = $state.raw<Candidates>();
@@ -13,7 +15,12 @@
   /** Those that have been asked for, so that a mistake can be corrected. */
   let asked = $state<string[]>([]);
   let chosen = $state<string[]>([]);
-  let takeDays = $state(true);
+  /** Cameras that are there already keep what they have, unless somebody wants it otherwise. */
+  const others = $derived(overview.cameras.length);
+  // svelte-ignore state_referenced_locally
+  let takeDays = $state(!others);
+  /** The cameras were added, only the rest is missing. */
+  let taken = $state(false);
   let problem = $state("");
   let busy = $state(false);
 
@@ -52,16 +59,21 @@
     busy = true;
     problem = "";
     try {
-      // Cameras that are there already would be refused when this is tried again.
+      // They would be refused if this is tried again.
+      if (!taken) await takeFrigate(text, variables, chosen);
+      taken = true;
       if (takeDays && days) await saveGeneral({ storage: found?.storage ?? {} });
-      await takeFrigate(text, variables, chosen);
       await onsaved();
       location.hash = "setup";
     } catch (e) {
-      problem = sentence(e);
+      problem = (taken ? "The cameras were added, but not how long recordings stay. " : "") + sentence(e);
       busy = false;
     }
   }
+  $effect(() => {
+    menu.unsaved = () => (text.trim() && !busy && !taken ? "No camera has been added yet. Leave anyway?" : "");
+    return () => void (menu.unsaved = nothing);
+  });
   function again() {
     [found, asked, variables, chosen, problem] = [undefined, [], {}, [], ""];
   }
@@ -146,7 +158,8 @@
         <li>
           <label>
             <input type="checkbox" bind:checked={takeDays} />
-            <span class="text"><b>How long recordings stay</b><span class="small mute">{days} This counts for all cameras.</span></span>
+            <span class="text"><b>How long recordings stay</b><span class="small mute">{days}
+              {others ? `This would also change the ${many(others, "camera")} you already have.` : "This counts for all cameras."}</span></span>
           </label>
         </li>
       {/if}

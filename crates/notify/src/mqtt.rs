@@ -9,6 +9,7 @@
 //! | `CAMERA/picture` | JPEG of the last event |
 
 use std::collections::{BTreeMap, HashMap};
+use std::hash::{BuildHasher, RandomState};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -67,10 +68,11 @@ impl Link {
     pub fn open(settings: &Mqtt) -> Option<Self> {
         let (host, port) = settings.host_and_port()?;
         // Two installations on one broker must not throw each other out.
+        // Numbers of processes are often the same in containers.
         let id = format!(
-            "{}-{}",
-            settings.topic.replace('/', "-"),
-            std::process::id()
+            "{}-{:016x}",
+            config::APP_NAME,
+            RandomState::new().hash_one(0)
         );
         let mut options = MqttOptions::new(id, host, port);
         options.set_keep_alive(Duration::from_secs(30));

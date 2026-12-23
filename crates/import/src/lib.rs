@@ -126,6 +126,8 @@ fn texts(value: Option<&Value>) -> Vec<&str> {
     }
 }
 
+const ODD: &str = "it is received in a way that is not supported here";
+
 /// The address of the camera itself, also if Frigate goes through its go2rtc.
 fn direct(all: &Value, path: &str, depth: u32) -> Result<String, &'static str> {
     // What follows is meant for go2rtc.
@@ -150,7 +152,7 @@ fn direct(all: &Value, path: &str, depth: u32) -> Result<String, &'static str> {
         return if streams.and_then(|s| s.get(bare)).is_some() {
             through(bare)
         } else {
-            Err("it is not received over RTSP, the only way supported here")
+            Err(ODD)
         };
     }
     // A variable whose value is not known would make the address invalid.
@@ -160,9 +162,8 @@ fn direct(all: &Value, path: &str, depth: u32) -> Result<String, &'static str> {
         return through(url.path().trim_matches('/'));
     }
     match url.scheme() {
-        "rtsp" => Ok(bare.to_owned()),
-        "rtsps" | "rtspx" => Err("it uses encrypted RTSP, which is not supported"),
-        _ => Err("it is not received over RTSP, the only way supported here"),
+        scheme if config::receives(scheme) => Ok(bare.to_owned()),
+        _ => Err(ODD),
     }
 }
 
@@ -454,7 +455,7 @@ go2rtc:
       - rtsp://me:p%23w@10.0.0.1:554/main#backchannel=0
       - ffmpeg:gate#audio=aac
     gate_sub: rtsp://me:p%23w@10.0.0.1:554/sub
-    door: ffmpeg:https://10.0.0.7/flv
+    door: ffmpeg:device?video=0
 x: &inputs
   input_args: preset-rtsp-udp
 camera_groups:
@@ -508,6 +509,23 @@ cameras:
     }
 
     #[test]
+    fn cameras_without_rtsp_are_taken_over_as_well() {
+        for address in [
+            "https://10.0.0.7/flv",
+            "rtsps://10.0.0.7:7441/a",
+            "rtmp://10.0.0.7/b",
+        ] {
+            let import = read(&format!(
+                "go2rtc: {{ streams: {{ door: 'ffmpeg:{address}#video=copy' }} }}\n\
+                 cameras: {{ door: {{ ffmpeg: {{ inputs: [\
+                 {{ path: 'rtsp://127.0.0.1:8554/door', roles: [record] }}] }} }} }}"
+            ));
+            let settings = import.cameras[0].settings.as_ref().unwrap();
+            assert_eq!(settings["main"], address);
+        }
+    }
+
+    #[test]
     fn cameras_are_translated() {
         let import = read(CONFIG);
         assert_eq!(import.missing, ["FRIGATE_RTSP_PASSWORD"]);
@@ -515,7 +533,7 @@ cameras:
         assert_eq!(names, ["door", "gate", "yard"]);
 
         assert!(import.cameras[0].settings.is_none());
-        assert!(import.cameras[0].notes[0].contains("RTSP"));
+        assert!(import.cameras[0].notes[0].contains("not supported"));
 
         let expected = json!({
             "name": "gate",
@@ -636,7 +654,7 @@ cameras:
             assert!(!error.contains("hunter2"), "{error}");
         }
         let import = read(
-            "cameras: { a: { ffmpeg: { inputs: [{ path: 'http://u:hunter2@h/', roles: [record] }] } }, b: 5 }",
+            "cameras: { a: { ffmpeg: { inputs: [{ path: 'ftp://u:hunter2@h/', roles: [record] }] } }, b: 5 }",
         );
         assert!(import.cameras.iter().all(|c| c.settings.is_none()));
         assert!(!format!("{import:?}").contains("hunter2"));

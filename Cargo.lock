@@ -1127,6 +1127,7 @@ dependencies = [
 name = "import"
 version = "0.1.0"
 dependencies = [
+ "config",
  "serde-saphyr",
  "serde_json",
  "url",

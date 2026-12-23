@@ -1,6 +1,7 @@
 //! Turning a camera from the page.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use axum::Json;
@@ -24,13 +25,13 @@ struct Turner {
     place: Turning,
     /// One order after another, or a stop could overtake the move before it.
     orders: tokio::sync::Mutex<Known>,
+    /// Counts orders as they arrive, to know whether another one came.
+    newest: AtomicU64,
 }
 
 #[derive(Default)]
 struct Known {
     camera: Option<Arc<Movable>>,
-    /// Counts orders, to know whether another one came.
-    count: u64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -69,6 +70,7 @@ impl Turners {
         let turner = Arc::new(Turner {
             place,
             orders: tokio::sync::Mutex::default(),
+            newest: AtomicU64::new(0),
         });
         known.insert(name.to_owned(), turner.clone());
         Ok(turner)
@@ -124,10 +126,11 @@ pub async fn order(
 ) -> Result<StatusCode, Refusal> {
     check_camera(&camera).map_err(|_| failed("there is no such camera"))?;
     let turner = app.turners.of(&app, &camera)?;
+    let count = turner.newest.fetch_add(1, Ordering::Relaxed) + 1;
     let mut state = turner.orders.lock().await;
-    state.count += 1;
-    let count = state.count;
     match order {
+        // While it waited for a slow camera, something newer was wanted.
+        Order::Move { .. } if turner.newest.load(Ordering::Relaxed) != count => {}
         Order::Move { pan, tilt, zoom } => {
             let speed = Speed { pan, tilt, zoom };
             // Some cameras do not stop by themselves, whatever they are told.
@@ -135,7 +138,7 @@ pub async fn order(
             tokio::spawn(async move {
                 tokio::time::sleep(MOVES_FOR).await;
                 let mut state = later.orders.lock().await;
-                if state.count == count {
+                if later.newest.load(Ordering::Relaxed) == count {
                     let _ = later.run(&mut state, Movable::stop).await;
                 }
             });
