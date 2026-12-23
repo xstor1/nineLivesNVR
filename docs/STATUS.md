@@ -34,6 +34,23 @@ pieces: private memory fell from 1.68 to 1.34 GB.
 After the last changes of the analysis the same test passed again: [report](reports/2026-12-23-nvr-detect-final.md),
 95 % stored within 0.25 s, 0.11 % dropped, 679 MB of graphics memory, 1.8 GB of memory and 0.98 threads for both.
 
+### Four hours without a hand
+
+The final version ran for 4.2 hours on the reference server with four simulated cameras (3840×2160, 15 pictures/s),
+searching and descriptions, next to the production Frigate. No faults were caused, so this does not replace the tests
+over 24 and 72 hours.
+
+- No process restarted. The analysis dropped no frame and lost no event.
+- The recorder received 15.0 pictures/s from each camera over one connection for the whole time, with no lost packet and
+  no failed write. The index itself could be checked for gaps only in two windows of 90 minutes, because the demo may use
+  only 20 GB and deletes older recordings: none.
+- The disk was slow seven times, syncing took up to 19 s. The recordings did not suffer.
+- Private memory of `analyze` grew by 71 MB after the first hour. Most of that, 65 MB, came within ten minutes after
+  1.9 hours, and in the last 80 minutes there was no growth. The cause of the step is **not known**. Refilled holes in
+  the heap would look like this, but that is a guess, and the longer tests have to watch it.
+- `record` and `api` grew by less than 1 MB and the graphics memory of the analysis not at all (482 MB). The server of
+  the language model, llama.cpp, grew by 45 MB. Together with it the growth is 116 MB.
+
 ## The web since then
 
 Two simulated people, a householder and a guard, were asked to do their work with the page, and a third looked for what
@@ -81,7 +98,7 @@ Real cameras have not been contacted. Reports: [detection with 17 faults](report
 | unplanned crashes: 0 | 0 |
 | gaps in recordings outside planned outages: 0 | 0, also while the analysis was killed twice |
 | graphics memory of `analyze` at most 3.5 GB | 677 MB at most |
-| growth of memory after the first hour at most 100 MB | **Not measured**, it needs hours |
+| growth of memory after the first hour at most 100 MB | **Not measured in this test.** In 4 quiet hours with 4 cameras 71 MB, see below |
 | at least 80 pictures/s through the model | 138.9 |
 | 95 % of detections stored within 500 ms | 95 % within 200 ms |
 | dropped frames below 1 % | 0.16 % |
