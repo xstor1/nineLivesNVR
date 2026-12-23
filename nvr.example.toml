@@ -4,6 +4,7 @@
 [storage]
 recordings = "/recordings"  # must exist, so that an unmounted disk is noticed
 data = "/data"              # databases, preferably on an SSD
+exports = "/exports"        # parts of recordings that are kept for good
 min_free_gb = 50            # the oldest recordings are deleted to keep this free
 # max_gb = 2000             # and to stay below this size in total
 keep_days = 14              # and once they are older than this

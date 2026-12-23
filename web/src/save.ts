@@ -1,9 +1,11 @@
 /** What saving a part of a recording needs and no browser is involved in. */
 
-import { clock, HOUR, MINUTE, type Range, SECOND } from "./time.ts";
+import { clock, DAY, HOUR, MINUTE, type Range, SECOND } from "./time.ts";
 
 /** The server gives out at most this much at once. */
 export const LONGEST = HOUR;
+/** The most that it keeps as one export. */
+export const LONGEST_KEPT = DAY;
 const AROUND = 30 * SECOND;
 
 /** Half a minute on both sides of what is on the screen, but nothing from the future. */
@@ -29,6 +31,18 @@ export function moveEnd([from, to]: Range, at: number): Range {
   const ms = Math.floor(at);
   const kept = Math.min(Math.max(to - from, SECOND), LONGEST);
   return ms > from ? [from, ms] : [ms - kept, ms];
+}
+
+/** Why a part cannot be downloaded or kept; empty if it can. */
+export function refused(ms: number, recorded: boolean, keeps: boolean): { download: string; keep: string } {
+  if (!recorded) {
+    const nothing = "Nothing was recorded in this part.";
+    return { download: nothing, keep: nothing };
+  }
+  return {
+    download: ms <= LONGEST ? "" : keeps ? "More than an hour can only be kept on the server." : "At most one hour at once.",
+    keep: ms <= LONGEST_KEPT ? "" : "At most 24 hours at once.",
+  };
 }
 
 export function lasts(ms: number): string {

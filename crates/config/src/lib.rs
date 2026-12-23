@@ -63,6 +63,9 @@ pub struct Storage {
     pub recordings: PathBuf,
     /// Directory for databases, preferably on an SSD.
     pub data: PathBuf,
+    /// Directory for parts of recordings that are kept until somebody deletes
+    /// them. Without it nothing can be exported on the server.
+    pub exports: Option<PathBuf>,
     #[serde(default = "default_min_free_gb")]
     pub min_free_gb: f64,
     pub max_gb: Option<f64>,
@@ -377,6 +380,15 @@ fn check_storage(s: &Storage, problems: &mut Vec<String>) {
     for (name, path) in [("recordings", &s.recordings), ("data", &s.data)] {
         if !path.is_absolute() {
             problems.push(format!("storage: {name} must be an absolute path"));
+        }
+    }
+    if let Some(exports) = &s.exports {
+        if !exports.is_absolute() {
+            problems.push("storage: exports must be an absolute path".into());
+        }
+        // The recorder takes directories there for cameras and deletes files.
+        if exports.starts_with(&s.recordings) || s.recordings.starts_with(exports) {
+            problems.push("storage: exports must not share a directory with recordings".into());
         }
     }
 }

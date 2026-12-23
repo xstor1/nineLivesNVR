@@ -60,6 +60,8 @@ export interface Overview {
     /** Whether the language model works, missing if there is none. */
     describe: boolean | null;
   } | null;
+  /** Parts of recordings can be kept on the server. */
+  exports: boolean;
   cameras: Camera[];
 }
 
@@ -183,3 +185,41 @@ export async function getActivity(query: string, from: number, to: number, step:
 
 /** Changes with the moment of the best picture, so that a better one is loaded. */
 export const thumbnailUrl = (e: Found): string => `/api/events/${e.id}/thumbnail.jpg?${e.best_ms}-${Math.round(e.score * 1000)}`;
+
+/** A part of a recording that is kept until somebody deletes it. */
+export interface Export {
+  id: string;
+  camera: string;
+  /** What the camera was called then. */
+  title: string;
+  /** Given by a person. */
+  name: string | null;
+  start_ms: number;
+  end_ms: number;
+  created_ms: number;
+  bytes: number;
+  picture: boolean;
+  /** From 0 to 1, less while it is being made. */
+  done: number;
+  error: string | null;
+}
+const JSON_BODY = { "Content-Type": "application/json" };
+const exportUrl = (id: string): string => `/api/exports/${id}`;
+export const exportVideoUrl = (id: string): string => `${exportUrl(id)}/video.mp4`;
+export const exportPictureUrl = (id: string): string => `${exportUrl(id)}/picture`;
+
+export const getExports = async (): Promise<Export[]> => (await (await request("/api/exports")).json()).exports;
+
+export async function createExport(camera: string, from: number, to: number): Promise<string> {
+  const body = JSON.stringify({ camera, from: Math.floor(from), to: Math.ceil(to) });
+  return (await (await request("/api/exports", { method: "POST", headers: JSON_BODY, body })).json()).id;
+}
+export async function setExportPicture(id: string, picture: Blob): Promise<void> {
+  await request(exportPictureUrl(id), { method: "PUT", body: picture });
+}
+export async function renameExport(id: string, name: string): Promise<void> {
+  await request(exportUrl(id), { method: "PATCH", headers: JSON_BODY, body: JSON.stringify({ name }) });
+}
+export async function deleteExport(id: string): Promise<void> {
+  await request(exportUrl(id), { method: "DELETE" });
+}

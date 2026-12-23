@@ -71,6 +71,7 @@
         Auto saves power: with more than 9 cameras, only those with motion or under the pointer move. The others are
         renewed every few seconds.
       </p>
+      <a class="item" href="#exports" onclick={() => (open = false)}>Exports</a>
       <a class="item" href="#storage" onclick={() => (open = false)}>Storage</a>
       <a class="item" href="#zones" onclick={() => (open = false)}>Zones</a>
       <button

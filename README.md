@@ -31,7 +31,7 @@ It has seen a real camera only for minutes, and tests longer than minutes are st
 You need Linux with Docker Compose and cameras with RTSP.
 
 ```bash
-mkdir -p data && cp nvr.example.toml nvr.toml && chmod 600 nvr.toml   # then fill in your cameras
+mkdir -p data exports && cp nvr.example.toml nvr.toml && chmod 600 nvr.toml   # then fill in your cameras
 export NVR_RECORDINGS=/path/to/a/big/disk
 docker compose build
 docker compose run --rm record check                   # explains mistakes in the file

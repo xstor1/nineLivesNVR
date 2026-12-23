@@ -26,6 +26,7 @@ services:
       - "${NVR_CONFIG:-./nvr.toml}:/etc/nvr/nvr.toml:ro"
       - "${NVR_DATA:-./data}:/data"
       - "${NVR_RECORDINGS:?set NVR_RECORDINGS to a directory for video}:/recordings"
+      - "${NVR_EXPORTS:-./exports}:/exports"
 
   api:
     <<: *common

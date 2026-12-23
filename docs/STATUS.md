@@ -77,6 +77,9 @@ other recorders can do and this one cannot. These were language models, not peop
   picture in full size. Three clips of 4K video from the demo, 1, 5 and 60 minutes long, were made. `ffmpeg` decoded the
   first two whole without a complaint, and a piece near the end of the third. The hour had 3.2 GB; preparing it took
   20 s because the recordings lie on a slow disk. Other players have not been tried.
+- Keeping a part of up to 24 hours on the server, where nothing deletes it: a page to watch, download, rename and
+  delete such exports. Each is an MP4 file with a small description beside it, so files from other recorders can be
+  added. They are written at 40 MB/s at most, together with all downloads.
 - Filters by several days, hours such as last night, several cameras or a group of them, and length.
 - Previous and next event while watching, also across cameras and for results of a search.
 - Events that follow closely are one card. A page shows how many events began in which hour on which camera.

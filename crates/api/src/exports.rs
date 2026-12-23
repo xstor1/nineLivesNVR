@@ -1,0 +1,492 @@
+//! Parts of recordings that are kept for good.
+//!
+//! Each is an ordinary MP4 file with a small description beside it, in a
+//! directory where nothing is ever deleted on its own. There is no database, so
+//! the directory can be copied, and files from elsewhere can be added to it:
+//!
+//! ```text
+//! gate-1798012800000.mp4    the video
+//! gate-1798012800000.json   {"camera":"gate","title":"Gate","name":"Parcel",
+//!                            "start_ms":1798012800000,"end_ms":1798012860000,"created_ms":1798013000000}
+//! gate-1798012800000.jpg    a small picture, or .webp; may be missing
+//! ```
+
+use std::collections::BTreeMap;
+use std::fs::File;
+use std::io;
+use std::path::{Path as FilePath, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use axum::Json;
+use axum::body::{Body, Bytes};
+use axum::extract::{Path, Request, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use index::{Index, Segment};
+use media::Clip;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::sync::Semaphore;
+use tower::ServiceExt;
+use tower_http::services::ServeFile;
+use tracing::{info, warn};
+
+use crate::{DAY_MS, Failure, NOT_FOUND, Period, Shared, check_camera, clip, now_ms, playlist};
+
+pub const LONGEST_PICTURE: usize = 512 << 10;
+const LONGEST_NAME: usize = 100;
+const MOST_WAITING: usize = 20;
+/// Never filled up by exports, so that the recorder has time to make room.
+const LEFT_FREE: u64 = 1_000_000_000;
+const PICTURES: [&str; 2] = ["jpg", "webp"];
+
+const BAD_NAME: Failure = Failure(StatusCode::BAD_REQUEST, "bad name");
+const NOT_SAVED: Failure = Failure(
+    StatusCode::INTERNAL_SERVER_ERROR,
+    "the directory for exports does not work",
+);
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Kept {
+    camera: String,
+    /// What the camera was called then.
+    title: String,
+    /// Given by a person.
+    #[serde(default)]
+    name: Option<String>,
+    start_ms: i64,
+    end_ms: i64,
+    #[serde(default)]
+    created_ms: i64,
+}
+
+/// An export that is not finished.
+struct Job {
+    kept: Kept,
+    bytes: AtomicU64,
+    done: AtomicU64,
+    cancelled: AtomicBool,
+    error: Mutex<Option<&'static str>>,
+}
+
+pub struct Exports {
+    directory: Option<PathBuf>,
+    jobs: Mutex<BTreeMap<String, Arc<Job>>>,
+    /// One after another: they read and write the disk of the recorder.
+    turn: Semaphore,
+}
+
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Ends up in paths.
+fn check_id(id: &str) -> Result<(), Failure> {
+    let good = (1..=100).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    good.then_some(()).ok_or(NOT_FOUND)
+}
+
+/// The name a person gave, or `None` for an empty one.
+fn tidy(name: &str) -> Result<Option<String>, Failure> {
+    let name = name.trim();
+    if name.chars().count() > LONGEST_NAME || name.chars().any(char::is_control) {
+        return Err(BAD_NAME);
+    }
+    Ok((!name.is_empty()).then(|| name.to_owned()))
+}
+
+fn read(directory: &FilePath, id: &str) -> io::Result<Kept> {
+    let text = std::fs::read(directory.join(format!("{id}.json")))?;
+    Ok(serde_json::from_slice(&text)?)
+}
+
+/// Either the old or the new description exists, never a half of one.
+fn write(directory: &FilePath, id: &str, kept: &Kept) -> io::Result<()> {
+    let part = directory.join(format!("{id}.json.part"));
+    let file = File::create(&part)?;
+    serde_json::to_writer(&file, kept)?;
+    file.sync_all()?;
+    std::fs::rename(part, directory.join(format!("{id}.json")))
+}
+
+fn remove(directory: &FilePath, id: &str) -> io::Result<()> {
+    // The description goes first: without it the rest is not shown.
+    for ending in ["json", "mp4", "jpg", "webp", "mp4.part", "json.part"] {
+        match std::fs::remove_file(directory.join(format!("{id}.{ending}"))) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn picture(directory: &FilePath, id: &str) -> Option<PathBuf> {
+    let paths = PICTURES.map(|ending| directory.join(format!("{id}.{ending}")));
+    paths.into_iter().find(|p| p.is_file())
+}
+
+fn describe(directory: &FilePath, id: &str, kept: &Kept, bytes: u64) -> Value {
+    json!({
+        "id": id,
+        "camera": kept.camera,
+        "title": kept.title,
+        "name": kept.name,
+        "start_ms": kept.start_ms,
+        "end_ms": kept.end_ms,
+        "created_ms": kept.created_ms,
+        "bytes": bytes,
+        "picture": picture(directory, id).is_some(),
+        "done": 1.0,
+        "error": null,
+    })
+}
+
+fn finished(directory: &FilePath) -> io::Result<Vec<Value>> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(directory)? {
+        let path = entry?.path();
+        if path.extension().is_none_or(|e| e != "json") {
+            continue;
+        }
+        let Some(id) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if check_id(id).is_err() {
+            continue;
+        }
+        // One unreadable export must not hide the others.
+        let video = std::fs::metadata(directory.join(format!("{id}.mp4")));
+        match (read(directory, id), video) {
+            (Ok(kept), Ok(video)) => found.push(describe(directory, id, &kept, video.len())),
+            (Err(e), _) | (_, Err(e)) => warn!("cannot read the export {id}: {e}"),
+        }
+    }
+    Ok(found)
+}
+
+impl Exports {
+    pub fn new(directory: Option<PathBuf>) -> Self {
+        if let Some(directory) = &directory {
+            tidy_up(directory);
+        }
+        Self {
+            directory,
+            jobs: Mutex::default(),
+            turn: Semaphore::new(1),
+        }
+    }
+
+    pub fn enabled(&self) -> bool {
+        self.directory.is_some()
+    }
+
+    fn directory(&self) -> Result<PathBuf, Failure> {
+        self.directory.clone().ok_or(NOT_FOUND)
+    }
+
+    fn job(&self, id: &str) -> Option<Arc<Job>> {
+        locked(&self.jobs).get(id).cloned()
+    }
+}
+
+/// What an interrupted export left behind.
+fn tidy_up(directory: &FilePath) {
+    let entries = match std::fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(e) => return warn!("exports do not work, {}: {e}", directory.display()),
+    };
+    for path in entries.flatten().map(|e| e.path()) {
+        if path.extension().is_some_and(|e| e == "part")
+            && let Err(e) = std::fs::remove_file(&path)
+        {
+            warn!("cannot delete {}: {e}", path.display());
+        }
+    }
+}
+
+/// Files are read and written on a thread where that may take long.
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> io::Result<T> + Send + 'static,
+) -> io::Result<T> {
+    let done = tokio::task::spawn_blocking(work).await;
+    done.unwrap_or_else(|e| Err(io::Error::other(e)))
+}
+
+fn failed(e: &io::Error) -> Failure {
+    if e.kind() == io::ErrorKind::NotFound {
+        return NOT_FOUND;
+    }
+    warn!("exports: {e}");
+    NOT_SAVED
+}
+
+pub async fn list(State(app): State<Shared>) -> Result<Json<Value>, Failure> {
+    let directory = app.exports.directory()?;
+    // First these: one that ends now is found in the directory afterwards.
+    let jobs = locked(&app.exports.jobs).clone();
+    let read = move || {
+        let mut found = finished(&directory)?;
+        for (id, job) in jobs {
+            if found.iter().any(|f| f["id"] == *id) {
+                continue;
+            }
+            let bytes = job.bytes.load(Ordering::Relaxed);
+            let mut value = describe(&directory, &id, &job.kept, bytes);
+            let done = job.done.load(Ordering::Relaxed) as f64 / bytes.max(1) as f64;
+            value["done"] = json!(done.min(0.99));
+            value["error"] = json!(*locked(&job.error));
+            found.push(value);
+        }
+        Ok(found)
+    };
+    let mut found = blocking(read).await.map_err(|e| {
+        warn!("exports: {e}");
+        NOT_SAVED
+    })?;
+    found.sort_by_key(|f| std::cmp::Reverse(f["start_ms"].as_i64()));
+    Ok(Json(json!({ "exports": found })))
+}
+
+#[derive(Deserialize)]
+pub struct Wanted {
+    camera: String,
+    from: i64,
+    to: i64,
+    #[serde(default)]
+    name: String,
+}
+
+pub async fn create(
+    State(app): State<Shared>,
+    Json(wanted): Json<Wanted>,
+) -> Result<(StatusCode, Json<Value>), Failure> {
+    let directory = app.exports.directory()?;
+    let Wanted {
+        camera, from, to, ..
+    } = wanted;
+    check_camera(&camera)?;
+    Period { from, to }.check(DAY_MS)?;
+    let name = tidy(&wanted.name)?;
+    let title = app.config.cameras.iter().find(|c| c.name == camera);
+    let title = title.map_or_else(|| camera.clone(), |c| c.title.clone());
+    let (wanted, now) = (camera.clone(), now_ms());
+    let run = move |index: &Index| index.playable(&wanted, from, to);
+    let segments = playlist::decodable(app.index.query(run).await?);
+    if segments.is_empty() {
+        return Err(NOT_FOUND);
+    }
+    let job = Arc::new(Job {
+        kept: Kept {
+            title,
+            name,
+            start_ms: from,
+            end_ms: to,
+            created_ms: now,
+            camera,
+        },
+        bytes: AtomicU64::new(0),
+        done: AtomicU64::new(0),
+        cancelled: AtomicBool::new(false),
+        error: Mutex::new(None),
+    });
+    let id = {
+        let mut jobs = locked(&app.exports.jobs);
+        if jobs.len() >= MOST_WAITING {
+            return Err(Failure(StatusCode::TOO_MANY_REQUESTS, "too many exports"));
+        }
+        // The number tells two exports of the same moment apart.
+        let free = (now..).map(|n| format!("{}-{from}-{n}", job.kept.camera));
+        let id = free.into_iter().find(|id| !jobs.contains_key(id));
+        let id = id.ok_or(NOT_SAVED)?;
+        jobs.insert(id.clone(), job.clone());
+        id
+    };
+    tokio::spawn(work(app.clone(), directory, id.clone(), job, segments));
+    Ok((StatusCode::ACCEPTED, Json(json!({ "id": id }))))
+}
+
+async fn work(app: Shared, directory: PathBuf, id: String, job: Arc<Job>, parts: Vec<Segment>) {
+    let _turn = app.exports.turn.acquire().await;
+    let result = make(&app, &directory, &id, &job, parts).await;
+    if job.cancelled.load(Ordering::Relaxed) {
+        let gone = id.clone();
+        if let Err(e) = blocking(move || remove(&directory, &gone)).await {
+            warn!("cannot remove a cancelled export: {e}");
+        }
+        locked(&app.exports.jobs).remove(&id);
+        return;
+    }
+    match result {
+        Ok(()) => {
+            info!("exported {id}");
+            locked(&app.exports.jobs).remove(&id);
+        }
+        Err((words, e)) => {
+            warn!("cannot export {id}: {e}");
+            *locked(&job.error) = Some(words);
+            let _ =
+                blocking(move || std::fs::remove_file(directory.join(format!("{id}.mp4.part"))))
+                    .await;
+        }
+    }
+}
+
+type Broken = (&'static str, io::Error);
+
+async fn make(
+    app: &Shared,
+    directory: &FilePath,
+    id: &str,
+    job: &Arc<Job>,
+    parts: Vec<Segment>,
+) -> Result<(), Broken> {
+    const UNREADABLE: &str = "the recording cannot be read";
+    const UNWRITTEN: &str = "it could not be written";
+    if job.cancelled.load(Ordering::Relaxed) {
+        return Ok(());
+    }
+    let root = app.config.storage.recordings.clone();
+    let (from, to) = (job.kept.start_ms, job.kept.end_ms);
+    let cut = move || {
+        let parts: Vec<_> = parts.into_iter().map(|s| (s.path(&root), s)).collect();
+        Clip::cut(&parts, from, to)
+    };
+    let clip = blocking(cut).await.map_err(|e| (UNREADABLE, e))?;
+    let clip = clip.ok_or_else(|| (UNREADABLE, io::Error::other("nothing is left of it")))?;
+    let bytes = clip.bytes();
+    job.bytes.store(bytes, Ordering::Relaxed);
+    let kept = Kept {
+        start_ms: clip.start_ms,
+        end_ms: clip.end_ms,
+        ..job.kept.clone()
+    };
+
+    let space = rustix::fs::statvfs(directory).map_err(|e| (UNWRITTEN, e.into()))?;
+    if bytes + LEFT_FREE > space.f_bavail * space.f_frsize {
+        return Err((
+            "there is not enough space",
+            io::ErrorKind::StorageFull.into(),
+        ));
+    }
+    let part = directory.join(format!("{id}.mp4.part"));
+    let new = part.clone();
+    let file = blocking(move || File::create(new)).await;
+    let file = file.map_err(|e| (UNWRITTEN, e))?;
+    let (step, watched) = (job.clone(), job.clone());
+    clip::copy(
+        clip,
+        app.pace.clone(),
+        file,
+        move |n| {
+            step.done.fetch_add(n, Ordering::Relaxed);
+        },
+        move || watched.cancelled.load(Ordering::Relaxed),
+    )
+    .await
+    .map_err(|e| (UNWRITTEN, e))?;
+    if job.cancelled.load(Ordering::Relaxed) {
+        return Ok(());
+    }
+    let (directory, id) = (directory.to_owned(), id.to_owned());
+    let finish = move || {
+        std::fs::rename(part, directory.join(format!("{id}.mp4")))?;
+        write(&directory, &id, &kept)
+    };
+    blocking(finish).await.map_err(|e| (UNWRITTEN, e))
+}
+
+#[derive(Deserialize)]
+pub struct Renamed {
+    name: String,
+}
+
+pub async fn rename(
+    State(app): State<Shared>,
+    Path(id): Path<String>,
+    Json(renamed): Json<Renamed>,
+) -> Result<StatusCode, Failure> {
+    let directory = app.exports.directory()?;
+    check_id(&id)?;
+    let name = tidy(&renamed.name)?;
+    let change = move || {
+        let kept = read(&directory, &id)?;
+        write(&directory, &id, &Kept { name, ..kept })
+    };
+    blocking(change).await.map_err(|e| failed(&e))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Deletes a finished one, and stops one that is being made.
+pub async fn delete(
+    State(app): State<Shared>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, Failure> {
+    let directory = app.exports.directory()?;
+    check_id(&id)?;
+    if let Some(job) = app.exports.job(&id) {
+        job.cancelled.store(true, Ordering::Relaxed);
+        if locked(&job.error).is_none() {
+            // Who makes it removes what there is of it.
+            return Ok(StatusCode::NO_CONTENT);
+        }
+        locked(&app.exports.jobs).remove(&id);
+    }
+    let gone = move || remove(&directory, &id);
+    blocking(gone).await.map_err(|e| failed(&e))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn serve(path: PathBuf, request: Request) -> Response {
+    match ServeFile::new(path).oneshot(request).await {
+        Ok(response) => response.map(Body::new),
+        Err(never) => match never {},
+    }
+}
+
+pub async fn video(
+    State(app): State<Shared>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Result<Response, Failure> {
+    let directory = app.exports.directory()?;
+    check_id(&id)?;
+    Ok(serve(directory.join(format!("{id}.mp4")), request).await)
+}
+
+pub async fn show_picture(
+    State(app): State<Shared>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Result<Response, Failure> {
+    let directory = app.exports.directory()?;
+    check_id(&id)?;
+    let path = blocking(move || Ok(picture(&directory, &id))).await;
+    let path = path.map_err(|e| failed(&e))?.ok_or(NOT_FOUND)?;
+    Ok(serve(path, request).await)
+}
+
+/// The page draws it from what is on the screen; the server decodes no video.
+pub async fn take_picture(
+    State(app): State<Shared>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Result<impl IntoResponse, Failure> {
+    let directory = app.exports.directory()?;
+    check_id(&id)?;
+    if !body.starts_with(&[0xff, 0xd8, 0xff]) {
+        return Err(Failure(StatusCode::BAD_REQUEST, "not a JPEG picture"));
+    }
+    let making = app.exports.job(&id).is_some();
+    let save = move || {
+        if !making {
+            read(&directory, &id)?;
+        }
+        std::fs::write(directory.join(format!("{id}.jpg")), body)
+    };
+    blocking(save).await.map_err(|e| failed(&e))?;
+    Ok(StatusCode::NO_CONTENT)
+}

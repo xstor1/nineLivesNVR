@@ -1,10 +1,11 @@
 //! HTTP interface and web server.
 //!
-//! Reads the databases of the recorder and the analysis and never writes to them. Everything here may
-//! fail or restart without any effect on recording.
+//! Reads the databases of the recorder and the analysis and never writes to them; only exports are
+//! written here. Everything may fail or restart without any effect on recording.
 
 mod clip;
 mod database;
+mod exports;
 mod found;
 mod live;
 mod login;
@@ -68,6 +69,7 @@ struct App {
     /// Preparing clips reads all over the disk that the recorder writes to.
     clips: Arc<Semaphore>,
     pace: clip::Pace,
+    exports: exports::Exports,
 }
 
 type Shared = Arc<App>;
@@ -307,6 +309,7 @@ async fn cameras(State(app): State<Shared>) -> Result<impl IntoResponse, Failure
             "error": recorder.error,
         },
         "analyzer": analyzer,
+        "exports": app.exports.enabled(),
         "cameras": cameras,
     })))
 }
@@ -416,6 +419,7 @@ fn router(config: Config, web: &FilePath) -> Result<Router> {
         questions: Arc::new(Semaphore::new(2)),
         clips: Arc::new(Semaphore::new(1)),
         pace: clip::Pace::default(),
+        exports: exports::Exports::new(config.storage.exports.clone()),
         config,
     });
     let pages = ServeDir::new(web);
@@ -436,6 +440,18 @@ fn router(config: Config, web: &FilePath) -> Result<Router> {
         .route("/api/activity", get(found::activity))
         .route("/api/events/{id}", get(found::one))
         .route("/api/events/{id}/thumbnail.jpg", get(found::thumbnail))
+        .route("/api/exports", get(exports::list).post(exports::create))
+        .route(
+            "/api/exports/{id}",
+            axum::routing::patch(exports::rename).delete(exports::delete),
+        )
+        .route("/api/exports/{id}/video.mp4", get(exports::video))
+        .route(
+            "/api/exports/{id}/picture",
+            get(exports::show_picture)
+                .put(exports::take_picture)
+                .layer(DefaultBodyLimit::max(exports::LONGEST_PICTURE)),
+        )
         .route("/manifest.webmanifest", get(manifest))
         .route("/metrics", get(metrics::metrics))
         .route("/api/{*rest}", get(async || NOT_FOUND))
@@ -498,10 +514,15 @@ mod tests {
 
     impl Fixture {
         fn new(extra: &str) -> Self {
+            Self::build("", extra)
+        }
+        fn build(storage: &str, extra: &str) -> Self {
             let dir = tempfile::tempdir().unwrap();
             let root = dir.path().display();
+            let storage = storage.replace("{root}", &root.to_string());
+            std::fs::create_dir(dir.path().join("exports")).unwrap();
             let text = format!(
-                "[storage]\nrecordings='{root}/rec'\ndata='{root}'\n{extra}\n\
+                "[storage]\nrecordings='{root}/rec'\ndata='{root}'\n{storage}\n{extra}\n\
                  [[camera]]\nname='cam'\ntitle='Gate'\nmain='rtsp://user:hunter2@10.9.8.7/x'"
             );
             let config = Config::parse(&text, |_| None).unwrap();
@@ -602,9 +623,8 @@ mod tests {
         assert_eq!(empty.status, StatusCode::NOT_FOUND);
     }
 
-    #[tokio::test]
-    async fn a_part_of_a_recording_becomes_one_file() {
-        let f = Fixture::new("");
+    /// A real file with ten frames, one per second, of 200 kB each: aaa, bbb, ...
+    fn record_ten_seconds(f: &Fixture) {
         let info = media::mp4::StreamInfo {
             entry: b"\0\0\0\x08avc1".to_vec(),
             codec: "avc1.640033".into(),
@@ -635,6 +655,12 @@ mod tests {
         std::fs::write(segment.path(&config.join("rec")), &file).unwrap();
         let mut index = Index::open(&config.join("recorder.db")).unwrap();
         index.save([&segment]).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_part_of_a_recording_becomes_one_file() {
+        let f = Fixture::new("");
+        record_ten_seconds(&f);
 
         let base = "/api/cameras/cam/clip.mp4";
         let uri = format!("{base}?from={}&to={}", T0 + 2000, T0 + 3500);
@@ -651,6 +677,148 @@ mod tests {
         assert_eq!(empty.status, StatusCode::NOT_FOUND);
         let long = f.get(&format!("{base}?from=0&to=3600001")).await;
         assert_eq!(long.status, StatusCode::BAD_REQUEST);
+    }
+
+    async fn exports(f: &Fixture) -> Vec<serde_json::Value> {
+        let a = f.get("/api/exports").await;
+        assert_eq!(a.status, StatusCode::OK, "{}", a.body);
+        let value: serde_json::Value = serde_json::from_str(&a.body).unwrap();
+        value["exports"].as_array().unwrap().clone()
+    }
+
+    fn with_exports() -> Fixture {
+        let f = Fixture::build("exports='{root}/exports'", "");
+        record_ten_seconds(&f);
+        f
+    }
+
+    #[tokio::test]
+    async fn a_part_of_a_recording_is_kept_on_the_server() {
+        let f = with_exports();
+        let json = [("content-type", "application/json")];
+        let body =
+            json!({ "camera": "cam", "from": T0 + 2000, "to": T0 + 3500, "name": " Parcel " });
+        let made = f
+            .send("POST", "/api/exports", &json, &body.to_string())
+            .await;
+        assert_eq!(made.status, StatusCode::ACCEPTED, "{}", made.body);
+        let made: serde_json::Value = serde_json::from_str(&made.body).unwrap();
+        let id = made["id"].as_str().unwrap().to_owned();
+        let mut list = exports(&f).await;
+        for _ in 0..200 {
+            if list.iter().all(|e| e["done"] == 1.0) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            list = exports(&f).await;
+        }
+        assert_eq!(list.len(), 1);
+        let (one, uri) = (&list[0], format!("/api/exports/{id}"));
+        assert_eq!(
+            (&one["name"], &one["title"]),
+            (&json!("Parcel"), &json!("Gate"))
+        );
+        assert_eq!(
+            (&one["done"], &one["error"], &one["picture"]),
+            (&json!(1.0), &json!(null), &json!(false))
+        );
+        // It begins at a keyframe before the wanted moment, and says so.
+        assert_eq!(one["start_ms"], T0);
+
+        // The same file as a download, and players can jump in it.
+        let clip = format!(
+            "/api/cameras/cam/clip.mp4?from={}&to={}",
+            T0 + 2000,
+            T0 + 3500
+        );
+        let video = f.get(&format!("{uri}/video.mp4")).await;
+        assert!(video.body == f.get(&clip).await.body);
+        assert_eq!(
+            one["bytes"],
+            video.headers["content-length"]
+                .to_str()
+                .unwrap()
+                .parse::<u64>()
+                .unwrap()
+        );
+        let range = [("range", "bytes=8-107")];
+        let part = f.send("GET", &format!("{uri}/video.mp4"), &range, "").await;
+        assert_eq!(part.status, StatusCode::PARTIAL_CONTENT);
+        assert_eq!(part.headers["content-length"], "100");
+
+        // Recordings are deleted some day, this is not.
+        std::fs::remove_dir_all(f.dir.path().join("rec/cam")).unwrap();
+        assert_eq!(
+            f.get(&format!("{uri}/video.mp4")).await.status,
+            StatusCode::OK
+        );
+
+        let named = f
+            .send("PATCH", &uri, &json, r#"{"name":"Two parcels"}"#)
+            .await;
+        assert_eq!(named.status, StatusCode::NO_CONTENT);
+        assert_eq!(exports(&f).await[0]["name"], "Two parcels");
+        f.send("PATCH", &uri, &json, r#"{"name":"  "}"#).await;
+        assert_eq!(exports(&f).await[0]["name"], json!(null));
+
+        assert_eq!(
+            f.send("DELETE", &uri, &[], "").await.status,
+            StatusCode::NO_CONTENT
+        );
+        assert!(exports(&f).await.is_empty());
+        assert_eq!(
+            f.get(&format!("{uri}/video.mp4")).await.status,
+            StatusCode::NOT_FOUND
+        );
+    }
+
+    #[tokio::test]
+    async fn exports_accept_no_nonsense() {
+        let f = with_exports();
+        let json = [("content-type", "application/json")];
+        let ask = async |camera: &str, from: i64, to: i64, name: &str| {
+            let body = json!({ "camera": camera, "from": from, "to": to, "name": name });
+            f.send("POST", "/api/exports", &json, &body.to_string())
+                .await
+                .status
+                .as_u16()
+        };
+        assert_eq!(ask("../x", T0, T0 + 1000, "").await, 404);
+        assert_eq!(ask("cam", T0, T0, "").await, 400);
+        assert_eq!(ask("cam", T0, T0 + DAY_MS + 1, "").await, 400);
+        assert_eq!(ask("cam", 5, 6, "").await, 404);
+        assert_eq!(ask("cam", T0, T0 + 1000, &"x".repeat(101)).await, 400);
+        for uri in ["..%2F..%2Fsecret", "a.b", "missing"] {
+            let uri = format!("/api/exports/{uri}");
+            let status = f.send("PATCH", &uri, &json, r#"{"name":"x"}"#).await.status;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
+            let video = f.get(&format!("{uri}/video.mp4")).await;
+            assert_eq!(video.status, StatusCode::NOT_FOUND, "{uri}");
+            assert!(!video.body.contains("hunter2"));
+        }
+        let page = f
+            .send("PUT", "/api/exports/missing/picture", &[], "<html>")
+            .await;
+        assert_eq!(page.status, StatusCode::BAD_REQUEST);
+        assert!(exports(&f).await.is_empty());
+
+        // Without a directory there is nothing of it.
+        let f = Fixture::new("");
+        assert_eq!(f.get("/api/exports").await.status, StatusCode::NOT_FOUND);
+        assert!(
+            f.get("/api/cameras")
+                .await
+                .body
+                .contains("\"exports\":false")
+        );
+        let f = Fixture::new(&with_user());
+        for uri in [
+            "/api/exports",
+            "/api/exports/a/video.mp4",
+            "/api/exports/a/picture",
+        ] {
+            assert_eq!(f.get(uri).await.status, StatusCode::UNAUTHORIZED, "{uri}");
+        }
     }
 
     #[tokio::test]

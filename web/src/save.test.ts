@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { around, aroundEvent, fileName, lasts, LONGEST, moveEnd, moveStart } from "./save.ts";
+import { around, aroundEvent, fileName, lasts, LONGEST, moveEnd, moveStart, refused } from "./save.ts";
 
 const now = 10_000_000;
 
@@ -47,4 +47,13 @@ test("names of files work on every system", () => {
   assert.equal(fileName("Yard: A/B\n?", ms, "jpg"), "Yard A B 2026-12-24 14.30.05.jpg");
   assert.equal(fileName("///", ms, "jpg"), "Camera 2026-12-24 14.30.05.jpg");
   assert.equal(fileName("Příjezd", ms, "jpg"), "Příjezd 2026-12-24 14.30.05.jpg");
+});
+
+test("what is too long for a download may still be kept", () => {
+  const hour = 3_600_000;
+  assert.deepEqual(refused(hour, true, true), { download: "", keep: "" });
+  assert.deepEqual(refused(hour + 1, true, true), { download: "More than an hour can only be kept on the server.", keep: "" });
+  assert.equal(refused(hour + 1, true, false).download, "At most one hour at once.");
+  assert.equal(refused(24 * hour + 1, true, true).keep, "At most 24 hours at once.");
+  assert.equal(refused(hour, false, true).keep, "Nothing was recorded in this part.");
 });

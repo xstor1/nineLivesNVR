@@ -586,6 +586,7 @@
               bind:chosen
               recorded={hasVideo(chosen)}
               {picture}
+              keeps={overview.exports}
               onclose={() => (chosen = undefined)}
             />
           </div>

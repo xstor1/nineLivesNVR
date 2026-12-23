@@ -6,6 +6,7 @@
   import CameraView from "./CameraView.svelte";
   import Cat from "./Cat.svelte";
   import EventList from "./EventList.svelte";
+  import Exports from "./Exports.svelte";
   import Home from "./Home.svelte";
   import { parseChoice } from "./events.ts";
   import Login from "./Login.svelte";
@@ -29,7 +30,7 @@
   let origin = $state("#home");
 
   history.scrollRestoration = "manual";
-  const kind = (hash: string) => /^#(camera|events|wall|activity|storage|zones)/.exec(hash)?.[1] ?? "home";
+  const kind = (hash: string) => /^#(camera|events|wall|activity|storage|zones|exports)/.exec(hash)?.[1] ?? "home";
   let left = { hash: "", y: 0 };
   /** Pages begin at the top, but who comes back from a camera continues where they were. */
   async function moved() {
@@ -146,6 +147,8 @@
         <Activity {overview} address={address[1] ?? ""} {onlogout} />
       {:else if route[0] === "storage"}
         <Storage {overview} {onlogout} />
+      {:else if route[0] === "exports"}
+        <Exports {overview} id={route[1]} {onlogout} />
       {:else if route[0] === "zones"}
         <Areas {overview} camera={route[1]} {onlogout} />
       {:else}

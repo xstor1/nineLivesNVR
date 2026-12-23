@@ -25,6 +25,7 @@ const overview = (cameras: Camera[], running = true): Overview => ({
   now_ms: NOW,
   recorder: { running, seen_ms: NOW, free_bytes: 0, error: null },
   analyzer: null,
+  exports: false,
   cameras,
 });
 

@@ -104,6 +104,7 @@ dependencies = [
  "index",
  "jiff",
  "media",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",

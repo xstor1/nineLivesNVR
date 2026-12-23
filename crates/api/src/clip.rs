@@ -1,7 +1,7 @@
 //! A part of a recording as one file to keep or to give away.
 
 use std::fs::File;
-use std::io;
+use std::io::{self, Write};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -114,6 +114,50 @@ impl Copying {
             self.done = 0;
         }
     }
+}
+
+/// Writes a clip to a file, not faster than all downloads together may be.
+pub async fn copy(
+    clip: Clip,
+    pace: Pace,
+    mut file: File,
+    copied: impl Fn(u64),
+    cancelled: impl Fn() -> bool,
+) -> io::Result<()> {
+    /// So much waits in memory at most, before the disk has it for certain.
+    const SYNC_EVERY: u64 = 64 << 20;
+    let mut copying = Copying {
+        sources: clip.sources.into_iter(),
+        now: None,
+        done: 0,
+    };
+    let mut piece = Some(Bytes::from(clip.header));
+    let mut waiting = 0;
+    while let Some(bytes) = piece.take() {
+        if cancelled() {
+            return Ok(());
+        }
+        let n = bytes.len() as u64;
+        waiting += n;
+        let sync = waiting >= SYNC_EVERY;
+        if sync {
+            waiting = 0;
+        }
+        tokio::time::sleep_until(pace.next(Instant::now())).await;
+        let step = move || {
+            file.write_all(&bytes)?;
+            if sync {
+                file.sync_data()?;
+            }
+            let next = copying.next()?;
+            io::Result::Ok((file, copying, next))
+        };
+        let done = tokio::task::spawn_blocking(step).await;
+        (file, copying, piece) = done.unwrap_or_else(|e| Err(io::Error::other(e)))?;
+        copied(n);
+    }
+    let sync = tokio::task::spawn_blocking(move || file.sync_all()).await;
+    sync.unwrap_or_else(|e| Err(io::Error::other(e)))
 }
 
 /// Read only as fast as the browser takes it. If a file disappears meanwhile, the
