@@ -44,6 +44,8 @@
   } from "./time.ts";
   import TimePanel from "./TimePanel.svelte";
   import Turning from "./Turning.svelte";
+  import { isWhole, toggleAt, WHOLE, zoomAt, zoomText } from "./zoom.ts";
+  import Zoomed from "./Zoomed.svelte";
 
   interface Props {
     overview: Overview;
@@ -131,6 +133,12 @@
   /** The buttons that turn the camera are shown. */
   let turning = $state(false);
   let fullscreen = $state(false);
+  /** The part of the picture that is seen. It stays while the time changes, not on another camera. */
+  let zoom = $state.raw(WHOLE);
+  $effect.pre(() => {
+    void name;
+    zoom = WHOLE;
+  });
   /** Somebody listens. Browsers want a click before they make a sound, so it is never on by itself. */
   let listening = $state(false);
   const sound = $derived(listening && camera.sound);
@@ -161,6 +169,8 @@
 
   const warned = $derived(health.bad && overview.recorder.running && health.camera !== camera);
   const live = $derived(target === undefined);
+  /** No live video has come yet. */
+  const connecting = $derived(live && !offline && !smallShown && !fullShown);
   // Without a picture the last moment that was seen is more useful than now.
   const at = $derived(target ? (current ?? target.ms) : offline ? (lastSeen(camera) ?? now) : now);
   const shown = $derived(preview ?? at);
@@ -454,9 +464,11 @@
   function key(event: KeyboardEvent) {
     if (event.ctrlKey || event.metaKey || event.altKey || event.defaultPrevented) return;
     const element = event.target instanceof HTMLElement ? event.target : undefined;
+    if (element?.closest("dialog")) return;
     if (event.key === "Escape") {
       if (panel) panel = false;
       else if (chosen) closeSave();
+      else if (!isWhole(zoom)) zoom = WHOLE;
       else if (!document.fullscreenElement) location.hash = origin;
       return;
     }
@@ -469,6 +481,9 @@
     else if (press === "." && !live) player?.step(1);
     else if (press === "p") void step(-1);
     else if (press === "n") void step(1);
+    else if (press === "z") zoom = toggleAt(zoom, [0.5, 0.5]);
+    else if (press === "+" || press === "=") zoom = zoomAt(zoom, 1.4, [0.5, 0.5]);
+    else if (press === "-") zoom = zoomAt(zoom, 1 / 1.4, [0.5, 0.5]);
     else if (press === "g") panel = true;
     else if (press === "l") goLive();
     else if (press === "f") toggleFullscreen();
@@ -553,19 +568,7 @@
 <div class={["columns", { warned, saves: chosen !== undefined }]}>
   <section class="card viewer" aria-label={camera.title} bind:this={box}>
     <div class={["screen", live && offline && "empty"]}>
-      {#if target}
-        <Player
-          bind:this={player}
-          bind:playing
-          camera={name}
-          {target}
-          {speed}
-          {sound}
-          ontime={played}
-          onend={(ms) => (repeat ? again() : play(ms + SECOND, { quiet: true }))}
-          onmissing={missing}
-        />
-      {:else if offline}
+      {#if live && offline}
         <div class="help">
           <Cat size={72} asleep />
           <h2>{lastSeen(camera) === null ? "No picture yet" : `No picture since ${moment(lastSeen(camera) ?? 0, now)}`}</h2>
@@ -580,29 +583,51 @@
             <button class="button" type="button" onclick={toggle}>Watch the last recording</button>
           {/if}
         </div>
-      {:else}
-        {#key name}
-          {#if !fullShown}
-            <LiveVideo camera={name} contain ratio={shape} bind:shown={smallShown} bind:status={small} />
+      {/if}
+      {#if !(live && offline) || glimpsed !== undefined}
+        <Zoomed bind:zoom>
+          {#if target}
+            <Player
+              bind:this={player}
+              bind:playing
+              camera={name}
+              {target}
+              {speed}
+              {sound}
+              ontime={played}
+              onend={(ms) => (repeat ? again() : play(ms + SECOND, { quiet: true }))}
+              onmissing={missing}
+            />
+          {:else if !offline}
+            {#key name}
+              {#if !fullShown}
+                <LiveVideo camera={name} contain ratio={shape} bind:shown={smallShown} bind:status={small} />
+              {/if}
+              {#if full !== "unsupported"}
+                <LiveVideo camera={name} full contain {sound} ratio={shape} bind:shown={fullShown} bind:status={full} />
+              {/if}
+            {/key}
+            <!-- Live video starts with a key frame, which some cameras send only every eight seconds. -->
+            {#if connecting && before !== undefined && small !== "unsupported"}<Glimpse camera={name} at={before} />{/if}
           {/if}
-          {#if full !== "unsupported"}
-            <LiveVideo camera={name} full contain {sound} ratio={shape} bind:shown={fullShown} bind:status={full} />
-          {/if}
-        {/key}
-        {#if !smallShown && !fullShown}
-          <!-- Live video starts with a key frame, which some cameras send only every eight seconds. -->
-          {#if before !== undefined && small !== "unsupported"}<Glimpse camera={name} at={before} />{/if}
-          <p class="message">
-            <span>{small === "unsupported"
-              ? "This browser cannot show the picture of this camera. Try another one, such as Safari or Edge."
-              : small === "unavailable"
-                ? "No live picture. Trying again."
-                : "Connecting…"}{#if before !== undefined && small !== "unsupported"}{" "}Last picture from {moment(before, now)}.{/if}</span>
-          </p>
-        {/if}
+          {#if glimpsed !== undefined}<Glimpse camera={name} at={glimpsed} />{/if}
+        </Zoomed>
+      {/if}
+      {#if connecting && glimpsed === undefined}
+        <p class="message">
+          <span>{small === "unsupported"
+            ? "This browser cannot show the picture of this camera. Try another one, such as Safari or Edge."
+            : small === "unavailable"
+              ? "No live picture. Trying again."
+              : "Connecting…"}{#if before !== undefined && small !== "unsupported"}{" "}Last picture from {moment(before, now)}.{/if}</span>
+        </p>
       {/if}
       {#if turning && live && !offline && camera.turns && !watches}{#key name}<Turning camera={name} />{/key}{/if}
-      {#if glimpsed !== undefined}<Glimpse camera={name} at={glimpsed} />{/if}
+      {#if !isWhole(zoom)}
+        <button class="closer digits" type="button" title="Show the whole picture (Z)" onclick={() => (zoom = WHOLE)}>
+          {zoomText(zoom)}<Icon name="close" size={16} />
+        </button>
+      {/if}
       {#if note}
         <div class="note" role="status">
           {#if note.text}<span>{note.text}</span>{/if}
@@ -806,9 +831,26 @@
     display: grid;
     background: var(--fill);
   }
+  .closer {
+    position: absolute;
+    top: 12px;
+    right: 12px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 36px;
+    padding: 0 10px 0 12px;
+    border: 0;
+    border-radius: 10px;
+    background: rgb(17 17 19 / 0.78);
+    color: #f2f2f3;
+    font-weight: 500;
+    cursor: pointer;
+  }
   .message {
     position: absolute;
     inset: 0;
+    pointer-events: none;
     display: grid;
     place-content: center;
     padding: 24px;
@@ -1091,7 +1133,7 @@
     .panel {
       position: fixed;
       right: 12px;
-      bottom: 12px;
+      bottom: calc(var(--tabs) + 12px);
       left: 12px;
       width: auto;
       transform: none;

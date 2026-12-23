@@ -13,10 +13,17 @@
   --alarm: light-dark(#ff8a7a, #c4291c);
   /* Width of the menu on the left. */
   --side: 0px;
+  /* Height of the menu at the bottom of a phone. */
+  --tabs: 0px;
   --shadow: 0 16px 40px rgb(0 0 0 / 0.16);
   font: 400 15px/1.45 "Host Grotesk Variable", system-ui, sans-serif;
   background: var(--bg);
   color: var(--ink);
+}
+@media (max-width: 760px) {
+  :root {
+    --tabs: calc(60px + env(safe-area-inset-bottom));
+  }
 }
 @media (min-width: 761px) {
   :root {
@@ -37,8 +44,10 @@
 * {
   box-sizing: border-box;
 }
+/* The rounded corners and the camera of a phone that lies on its side. */
 body {
   margin: 0;
+  padding: 0 env(safe-area-inset-right) 0 env(safe-area-inset-left);
 }
 h1,
 h2,
