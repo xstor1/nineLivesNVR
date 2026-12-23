@@ -650,9 +650,9 @@ mod tests {
         )
         .unwrap();
         let objects = |i: usize| c.cameras[i].detect.as_ref().map(|d| d.objects.clone());
-        let expected = [(Object::Person, 0.5), (Object::Car, 0.7)];
+        let expected = [(Object::Person, Some(0.5)), (Object::Car, Some(0.7))];
         assert_eq!(objects(0), Some(expected.into()));
-        let expected = [(Object::Dog, 0.4), (Object::Person, 0.5)];
+        let expected = [(Object::Dog, Some(0.4)), (Object::Person, Some(0.5))];
         assert_eq!(objects(1), Some(expected.into()));
         assert_eq!(c.cameras[1].detect.as_ref().unwrap().masks.len(), 1);
         // Without a substream or when switched off there is no detection.
@@ -731,7 +731,7 @@ mod tests {
         config = config.replace("enabled = false\n", "");
         let config = Config::parse(&config, |_| None).unwrap();
         let detect = config.cameras[0].detect.as_ref().unwrap();
-        assert_eq!(detect.objects[&Object::Dog], 0.7);
+        assert_eq!(detect.objects[&Object::Dog], Some(0.7));
         assert_eq!((detect.masks.len(), detect.zones.len()), (1, 1));
     }
 }

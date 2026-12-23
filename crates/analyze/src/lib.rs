@@ -189,8 +189,8 @@ pub async fn run(config: Config, every_picture: bool) -> Result<()> {
                 }
                 let settings = cameras.iter().map(|(c, d)| (c.name.clone(), d.clone()));
                 let mut mind = Mind {
+                    trackers: trackers(settings, detector.min_score),
                     detector,
-                    trackers: trackers(settings),
                     state: state.clone(),
                     messages: messages.clone(),
                     next_id,
@@ -307,8 +307,14 @@ fn prepare(config: &Config, state: &State) -> Result<Prepared> {
     Ok((cuda, kernels, detector, Arc::new(runtime)))
 }
 
-fn trackers(cameras: impl Iterator<Item = (String, CameraDetect)>) -> Vec<Tracker> {
-    cameras.map(|(name, d)| Tracker::new(&name, d)).collect()
+fn trackers(cameras: impl Iterator<Item = (String, CameraDetect)>, min_score: f32) -> Vec<Tracker> {
+    let settings = cameras.map(|(name, mut d)| {
+        for score in d.objects.values_mut() {
+            score.get_or_insert(min_score);
+        }
+        Tracker::new(&name, d)
+    });
+    settings.collect()
 }
 
 /// Looks at pictures and follows what is in them.

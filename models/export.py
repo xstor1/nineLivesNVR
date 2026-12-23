@@ -144,6 +144,8 @@ def main():
         "classes": CLASSES,
         "mean": [0.485, 0.456, 0.406] if imagenet else [0.0, 0.0, 0.0],
         "deviation": [0.229, 0.224, 0.225] if imagenet else [1.0, 1.0, 1.0],
+        # What suits its scores, see docs/reports/2026-12-23-models.md.
+        "min_score": 0.5 if args.name.startswith("rfdetr") else 0.6,
     }
     onnx.helper.set_model_props(graph, {"nvr": json.dumps(facts)})
     onnx.checker.check_model(graph)

@@ -58,8 +58,9 @@ pub struct Detect {
     pub runtime: PathBuf,
     pub fps: f32,
     pub objects: Vec<Object>,
-    /// From 0 to 1. An event needs at least one detection this certain.
-    pub min_score: f32,
+    /// From 0 to 1. An event needs at least one detection this certain. Usually
+    /// the model knows best, as each gives other scores.
+    pub min_score: Option<f32>,
     pub min_scores: BTreeMap<Object, f32>,
     /// Smallest change of brightness, from 0 to 255, that counts as motion.
     pub motion_threshold: f32,
@@ -75,7 +76,7 @@ impl Default for Detect {
             runtime: "/usr/lib/onnxruntime/libonnxruntime.so".into(),
             fps: 5.0,
             objects: Object::ALL.to_vec(),
-            min_score: 0.6,
+            min_score: None,
             min_scores: BTreeMap::new(),
             motion_threshold: 20.0,
             keep_days: 60.0,
@@ -129,8 +130,9 @@ pub(crate) struct RawCameraDetect {
 #[derive(Debug, Clone, PartialEq)]
 pub struct CameraDetect {
     pub fps: f32,
-    /// What to look for, with the lowest accepted score.
-    pub objects: BTreeMap<Object, f32>,
+    /// What to look for, with the lowest accepted score, or none to leave it to
+    /// the model.
+    pub objects: BTreeMap<Object, Option<f32>>,
     pub motion_threshold: f32,
     /// Motion and objects standing here are ignored.
     pub masks: Vec<Polygon>,
@@ -159,7 +161,7 @@ fn check_numbers(
 
 impl Detect {
     pub(crate) fn check(&self, problems: &mut Vec<String>) {
-        let scores = self.min_scores.values().copied().chain([self.min_score]);
+        let scores = self.min_scores.values().copied().chain(self.min_score);
         check_numbers("detect", self.fps, scores, self.motion_threshold, problems);
         if !self.keep_days.is_finite() || self.keep_days <= 0.0 {
             problems.push("detect: keep_days must be greater than zero".into());
@@ -179,7 +181,7 @@ impl Detect {
             of(&raw.min_scores)
                 .or(raw.min_score)
                 .or_else(|| of(&self.min_scores))
-                .unwrap_or(self.min_score)
+                .or(self.min_score)
         };
         let wanted = raw.objects.as_ref().unwrap_or(&self.objects);
         let settings = CameraDetect {
@@ -190,7 +192,7 @@ impl Detect {
             zones: raw.zones,
             only_zones: raw.only_zones,
         };
-        let scores = settings.objects.values().copied();
+        let scores = settings.objects.values().copied().flatten();
         check_numbers(
             &who,
             settings.fps,

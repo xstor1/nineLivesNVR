@@ -11,7 +11,7 @@ use config::{CameraDetect, Object};
 use events::{Area, Change, Event, Point};
 
 use crate::assign::assign;
-use crate::detect::{Detection, overlap};
+use crate::detect::{Detection, USUAL_SCORE, overlap};
 
 /// Detections above this can start following an object.
 const CERTAIN: f32 = 0.5;
@@ -352,8 +352,9 @@ impl Track {
     fn notable(&self, settings: &CameraDetect) -> bool {
         let object = self.object();
         let certain = settings.objects.get(&object).is_some_and(|score| {
-            let still = (score + SURER).min(SUREST).max(*score);
-            self.best.score >= if self.has_moved { *score } else { still }
+            let score = score.unwrap_or(USUAL_SCORE);
+            let still = (score + SURER).min(SUREST).max(score);
+            self.best.score >= if self.has_moved { score } else { still }
         });
         let all: f32 = self.votes.iter().sum();
         let votes = Object::ALL.into_iter().zip(self.votes);
@@ -748,7 +749,7 @@ mod tests {
     fn settings() -> CameraDetect {
         CameraDetect {
             fps: 5.0,
-            objects: Object::ALL.into_iter().map(|o| (o, 0.6)).collect(),
+            objects: Object::ALL.into_iter().map(|o| (o, Some(0.6))).collect(),
             motion_threshold: 20.0,
             masks: vec![],
             zones: vec![],

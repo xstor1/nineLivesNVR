@@ -28,6 +28,8 @@ pub trait Detector: Send {
 /// Uncertain detections are useful for following a known object, but these are
 /// just noise.
 const LOWEST_SCORE: f32 = 0.15;
+/// For models that do not say what suits them.
+pub const USUAL_SCORE: f32 = 0.6;
 /// Boxes that overlap more than this are the same object.
 const SAME_OBJECT: f32 = 0.75;
 
@@ -39,6 +41,7 @@ struct Facts {
     classes: Vec<String>,
     mean: [f32; 3],
     deviation: [f32; 3],
+    min_score: Option<f32>,
 }
 
 struct Runner {
@@ -52,6 +55,8 @@ const ONE_BY_ONE: usize = 2;
 /// Runs a model on the graphics card.
 pub struct CardDetector {
     pub name: String,
+    /// The lowest score that is usually right.
+    pub min_score: f32,
     kernels: Arc<Kernels>,
     /// For one picture and for a whole batch. Each always runs with the same
     /// number of pictures, see [`Model::run`].
@@ -78,6 +83,7 @@ impl CardDetector {
         );
         let mut detector = Self {
             name: facts.model,
+            min_score: facts.min_score.unwrap_or(USUAL_SCORE),
             kernels: kernels.clone(),
             single: Runner {
                 model,
