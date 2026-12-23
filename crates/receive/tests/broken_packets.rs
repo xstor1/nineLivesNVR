@@ -1,0 +1,176 @@
+//! A camera whose packets are sometimes nonsense, as seen on a real one that was
+//! too busy to send everything.
+
+// Clippy knows only functions marked as tests, not what helps them.
+#![allow(clippy::unwrap_used)]
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
+
+use config::{Stream, Transport};
+use receive::{Failure, FrameFormat, Receiver, Sink, VideoFrame, VideoParameters};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::TcpListener;
+use tokio::net::tcp::OwnedWriteHalf;
+
+const SDP: &str = "v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n\
+    m=video 0 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\n\
+    a=fmtp:96 packetization-mode=1;sprop-parameter-sets=Z00AM42NQB4AIfTcBAQFAAAOpgABX5AE,aO48gA==\r\n\
+    a=control:video\r\n";
+const KEY: &[u8] = &[0x65, 0x88, 0x11, 0x11];
+const OTHER: &[u8] = &[0x41, 0x9a, 0x11, 0x11];
+/// No NAL unit begins like this.
+const NONSENSE: &[u8] = &[0xff, 0x11, 0x11, 0x11];
+
+/// Payload and whether it ends a picture.
+type Payload = (&'static [u8], bool);
+
+async fn send(to: &mut OwnedWriteHalf, pictures: &[&[Payload]]) {
+    let mut number = 0u16;
+    for (i, picture) in (0u32..).zip(pictures) {
+        for (payload, end) in *picture {
+            let mut packet = vec![b'$', 0];
+            packet.extend((12 + payload.len() as u16).to_be_bytes());
+            packet.extend([0x80, 96 | (u8::from(*end) << 7)]);
+            packet.extend(number.to_be_bytes());
+            packet.extend((i * 3600).to_be_bytes());
+            packet.extend(7u32.to_be_bytes());
+            packet.extend(*payload);
+            number += 1;
+            if to.write_all(&packet).await.is_err() {
+                return;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+/// Sends the pictures to everybody who connects. Returns the address and the
+/// number of connections so far.
+async fn camera(pictures: &'static [&'static [Payload]]) -> (Stream, Arc<AtomicU32>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("rtsp://{}/main", listener.local_addr().unwrap());
+    let connections = Arc::new(AtomicU32::new(0));
+    let count = connections.clone();
+    tokio::spawn(async move {
+        while let Ok((socket, _)) = listener.accept().await {
+            count.fetch_add(1, Ordering::Relaxed);
+            let (from, mut to) = socket.into_split();
+            tokio::spawn(async move {
+                let mut lines = BufReader::new(from).lines();
+                let (mut method, mut number) = (String::new(), String::new());
+                while let Ok(Some(line)) = lines.next_line().await {
+                    if let Some(n) = line.strip_prefix("CSeq: ") {
+                        number = n.to_owned();
+                    } else if line.ends_with("RTSP/1.0") {
+                        method = line.split(' ').next().unwrap_or_default().to_owned();
+                    } else if line.is_empty() {
+                        let (more, body) = match method.as_str() {
+                            "DESCRIBE" => ("Content-Type: application/sdp\r\n", SDP),
+                            "SETUP" => (
+                                "Session: 1\r\nTransport: RTP/AVP/TCP;unicast;interleaved=0-1\r\n",
+                                "",
+                            ),
+                            _ => ("Session: 1\r\n", ""),
+                        };
+                        let answer = format!(
+                            "RTSP/1.0 200 OK\r\nCSeq: {number}\r\n{more}Content-Length: {}\r\n\r\n{body}",
+                            body.len()
+                        );
+                        if to.write_all(answer.as_bytes()).await.is_err() {
+                            return;
+                        }
+                        if method == "PLAY" {
+                            send(&mut to, pictures).await;
+                        }
+                    }
+                }
+            });
+        }
+    });
+    let stream = Stream {
+        url: url.parse().unwrap(),
+        credentials: None,
+        transport: Transport::Tcp,
+        relayed: None,
+    };
+    (stream, connections)
+}
+
+#[derive(Default)]
+struct Seen {
+    pictures: usize,
+    wanted: usize,
+    broken: usize,
+    ended: Vec<String>,
+}
+
+impl Sink for Seen {
+    fn connecting(&mut self) {}
+    fn broken(&mut self) {
+        self.broken += 1;
+    }
+    async fn frame(&mut self, _: VideoFrame, _: Option<&VideoParameters>) -> Result<(), Failure> {
+        self.pictures += 1;
+        if self.pictures == self.wanted {
+            return Err(Failure::Stopped);
+        }
+        Ok(())
+    }
+    async fn ended(&mut self, reason: Option<&str>) -> Result<(), Failure> {
+        self.ended.extend(reason.map(str::to_owned));
+        Ok(())
+    }
+}
+
+async fn receive(stream: &Stream, wanted: usize) -> Seen {
+    let mut seen = Seen {
+        wanted,
+        ..Seen::default()
+    };
+    let receiver = Receiver {
+        name: "cam",
+        stream,
+        format: FrameFormat::MP4,
+        sound: false,
+    };
+    let _ = tokio::time::timeout(Duration::from_secs(8), receiver.run(&mut seen)).await;
+    seen
+}
+
+#[tokio::test]
+async fn a_broken_packet_costs_one_picture_and_not_the_connection() {
+    const PICTURES: &[&[Payload]] = &[
+        &[(KEY, true)],
+        &[(OTHER, true)],
+        &[(NONSENSE, true)],
+        &[(OTHER, true)],
+        // In the middle of a picture that is sent in parts.
+        &[
+            (&[0x5c, 0x81, 0x9a, 0x11], false),
+            (NONSENSE, false),
+            (&[0x5c, 0x01, 0x11, 0x11], false),
+            (&[0x5c, 0x41, 0x11, 0x11], true),
+        ],
+        &[(OTHER, true)],
+        &[(KEY, true)],
+        &[(OTHER, true)],
+    ];
+    let (stream, connections) = camera(PICTURES).await;
+    let seen = receive(&stream, 6).await;
+    assert_eq!(seen.ended, Vec::<String>::new());
+    assert_eq!((seen.pictures, seen.broken), (6, 2));
+    assert_eq!(connections.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
+async fn nothing_but_broken_packets_is_a_reason_to_connect_again() {
+    const PICTURES: &[&[Payload]] = &[&[(KEY, true)], &[(NONSENSE, true)], &[(NONSENSE, true)]];
+    let (stream, connections) = camera(PICTURES).await;
+    let seen = receive(&stream, 2).await;
+    assert_eq!((seen.pictures, seen.broken), (2, 2));
+    assert_eq!(connections.load(Ordering::Relaxed), 2);
+    // The owner reads what is wrong, not only that nothing comes.
+    assert!(seen.ended[0].contains("F bit"), "{:?}", seen.ended);
+}

@@ -112,6 +112,7 @@ impl Cameras {
             queue,
             space: Arc::new(Semaphore::new(QUEUE_KB)),
             keyframes: 0,
+            broken: 0,
             sound: None,
         };
         let receiver = match stream.transport {

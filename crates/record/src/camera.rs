@@ -27,6 +27,8 @@ pub struct Recording {
     pub space: Arc<Semaphore>,
     /// Keyframes of this connection.
     pub keyframes: u32,
+    /// Packets left out since the last frame.
+    pub broken: u16,
     /// What this connection says about its sound.
     pub sound: Option<Sound>,
 }
@@ -48,6 +50,7 @@ impl Recording {
 impl Sink for Recording {
     fn connecting(&mut self) {
         self.keyframes = 0;
+        self.broken = 0;
         self.sound = None;
         self.state.enter(State::Connecting);
         self.state.update(|s| s.connections += 1);
@@ -56,6 +59,10 @@ impl Sink for Recording {
     fn incomplete(&mut self) {
         self.state
             .update(|s| s.error = Some("waiting for video parameters".into()));
+    }
+
+    fn broken(&mut self) {
+        self.broken = self.broken.saturating_add(1);
     }
 
     fn hears(&mut self, parameters: Option<&AudioParameters>) {
@@ -109,7 +116,10 @@ impl Sink for Recording {
             }
         };
         if let Some(info) = &info {
-            info!(camera = %self.camera.name, "recording {} {}x{}", info.codecs(), info.width, info.height);
+            // Some cameras repeat this all day.
+            if self.keyframes == 0 {
+                info!(camera = %self.camera.name, "recording {} {}x{}", info.codecs(), info.width, info.height);
+            }
             self.state.update(|s| {
                 s.error = None;
                 s.codec = info.codecs();
@@ -118,7 +128,9 @@ impl Sink for Recording {
             });
             self.state.enter(State::Recording);
         }
-        let lost_packets = frame.loss();
+        let lost_packets = frame
+            .loss()
+            .saturating_add(std::mem::take(&mut self.broken));
         let key = frame.is_random_access_point();
         self.keyframes = self.keyframes.saturating_add(u32::from(key));
         // The first one comes with the connection and proves nothing.

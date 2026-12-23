@@ -28,6 +28,9 @@ pub use timeline::{Arrival, JUMP_MS, Timeline, to_ms};
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Longest time without a frame before the connection counts as dead.
 const FRAME_TIMEOUT: Duration = Duration::from_secs(10);
+/// Longest time without a frame once a packet made no sense. One such packet
+/// costs a picture, and connecting again would cost a second of video.
+const BROKEN_TIMEOUT: Duration = Duration::from_secs(2);
 /// Longest time without a whole picture while packets get lost. What follows a
 /// lost keyframe is decoded with faults that add up, nobody can jump into it,
 /// and a file that begins there cannot be played at all. Cameras send a
@@ -142,6 +145,12 @@ fn explain(stream: &Stream, error: &retina::Error) -> Failure {
     Failure::Temporary(text)
 }
 
+/// Whether a single packet is at fault and the next one may be good again. The
+/// library tells this only in the text, where it names the packet.
+fn is_broken_packet(error: &retina::Error) -> bool {
+    error.to_string().lines().any(|l| l.starts_with("seq: "))
+}
+
 /// The video track to receive, or why there is none.
 fn choose(tracks: &[(&str, &str)]) -> Result<usize, String> {
     let video: Vec<_> = tracks
@@ -170,6 +179,8 @@ pub trait Sink: Send {
     fn connecting(&mut self);
     /// The camera sends video, but not yet what is needed to decode it.
     fn incomplete(&mut self) {}
+    /// A packet made no sense and was left out. A picture is missing or damaged.
+    fn broken(&mut self) {}
     /// `parameters` come with the first frame and whenever they change. Frames
     /// are not read from the camera while this waits.
     fn frame(
@@ -356,12 +367,18 @@ impl Receiver<'_> {
         });
         let mut first = true;
         let mut whole = Wholeness::new(Instant::now());
+        // Since the last frame, and what was wrong with the last of them.
+        let mut broken = 0u16;
+        let mut complaint = None;
+        let mut left_out = 0u32;
+        let mut heard = false;
         // Other items, such as sender reports, must not keep a dead video alive.
         let mut deadline = tokio::time::Instant::now() + FRAME_TIMEOUT;
         loop {
             let frame = match tokio::time::timeout_at(deadline, session.next()).await {
                 Ok(Some(Ok(CodecItem::VideoFrame(frame)))) => frame,
                 Ok(Some(Ok(CodecItem::AudioFrame(frame)))) => {
+                    heard = true;
                     // Before the first picture there is nothing it belongs to.
                     let pts = frame.timestamp().timestamp();
                     if hears
@@ -379,16 +396,45 @@ impl Receiver<'_> {
                     continue;
                 }
                 Ok(Some(Ok(_))) => continue,
+                // Sound that never came may be of a kind that cannot be understood.
+                Ok(Some(Err(e))) if is_broken_packet(&e) && (sound.is_none() || heard) => {
+                    let now = tokio::time::Instant::now();
+                    if broken == 0 {
+                        deadline = deadline.min(now + BROKEN_TIMEOUT);
+                    }
+                    let failure = explain(self.stream, &e);
+                    if now >= deadline {
+                        return failure;
+                    }
+                    if left_out.is_multiple_of(LOG_EVERY)
+                        && let Failure::Temporary(text) = &failure
+                    {
+                        warn!(camera = %self.name, "left out a broken packet: {text}");
+                    }
+                    left_out = left_out.saturating_add(1);
+                    broken = broken.saturating_add(1);
+                    complaint = Some(failure);
+                    sink.broken();
+                    continue;
+                }
                 Ok(Some(Err(e))) => {
                     if sound.is_some() {
                         hearing.failed(self.name, Instant::now());
                     }
                     return explain(self.stream, &e);
                 }
-                Ok(None) => return Failure::Temporary("the camera ended the stream".into()),
-                Err(_) => return Failure::Temporary("the camera stopped sending video".into()),
+                Ok(None) => {
+                    let ended = || Failure::Temporary("the camera ended the stream".into());
+                    return complaint.unwrap_or_else(ended);
+                }
+                Err(_) => {
+                    let silent = || Failure::Temporary("the camera stopped sending video".into());
+                    return complaint.unwrap_or_else(silent);
+                }
             };
-            if whole.is_hopeless(frame.is_random_access_point(), frame.loss(), Instant::now()) {
+            let lost = frame.loss().saturating_add(std::mem::take(&mut broken));
+            complaint = None;
+            if whole.is_hopeless(frame.is_random_access_point(), lost, Instant::now()) {
                 return Failure::Temporary(DAMAGED.into());
             }
             let parameters = if first || frame.has_new_parameters() {
