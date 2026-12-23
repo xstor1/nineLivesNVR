@@ -174,6 +174,13 @@ A second look at these corrections found six more, also corrected. The worst: th
 working after hours or days, because SQLite sorts larger results in a temporary file and the container is read-only.
 With an index of four million recordings the old image failed and the new one answers in 0.75 s.
 
+### Using it
+
+On 23 December 2026 the page got a closer look at pictures, recordings that play in the list of events, the news on the
+first page, one field that finds everything, and a menu at the bottom of phones. Tried with seven simulated cameras in
+Chromium and, except for the mouse, in Safari of an iPhone simulator. On a real phone it was not tried.
+[What was found](ux-review.md#the-second-look-23-december-2026).
+
 ### A review of everything
 
 Three language models read the code for recording, detection and the web on 23 December 2026, each looking for what could

@@ -23,15 +23,29 @@ second draft.
 | Sixteen cameras need scrolling | A wall that always fits the screen |
 | Too bright at night | Dark colours by the setting of the computer, or chosen in the menu |
 
+## The second look, 23 December 2026
+
+This time the finished pages were used instead of drawings, by the language model that builds them, on a desktop, on the
+width of a phone and in Safari of an iPhone simulator. Again no real person was watched.
+
+| Finding | Answer |
+|---|---|
+| A face or a plate is too small to see | Looking closer with the wheel, two fingers or two taps, up to ten times |
+| One has to open every event to see what happened | The recording plays under the pointer, in the list |
+| The first page does not say what happened meanwhile | "Since you looked last" |
+| On a phone all pages were behind one button at the top | A menu at the bottom, where the thumb is |
+| With 16 cameras a laptop showed two columns and eight rows | Four columns |
+| Many clicks to a camera, a time or a setting | One field that finds them |
+| Keys were only listed in the settings | `?` shows them anywhere |
+| A moment could only be shared by copying the address | "Copy link" |
+
 ## Asked for, not built
 
-These go beyond milestone M1 and wait for the owner's decision:
+Most wishes of the first round exist by now: saving a part, messages to a phone, several users and groups of cameras.
+Left are:
 
-- saving a part of a recording as a file (parent, manager),
-- a message to a phone or by e-mail when recording stops or a camera is lost (parent, manager, guard),
+- playing several cameras at the same moment (manager, guard); there are only small still pictures of the others,
 - the reason for each gap and a history of outages (guard, manager),
-- several users with different rights (manager),
-- playing several cameras at the same moment (manager, guard),
-- own order and groups of cameras (guard, manager).
+- times with AM and PM.
 
-Finding people and vehicles in a recording was the most frequent wish. It is milestone M2.
+Finding people and vehicles in a recording was the most frequent wish. It came with milestone M2.

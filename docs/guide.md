@@ -4,10 +4,21 @@ Everything here can be set on the page, unless it says otherwise. [nvr.example.t
 settings for those who prefer a file. What the page saves replaces the same part of `nvr.toml`; see
 [what is where](by-hand.md#what-is-where).
 
-[Cameras](#cameras) · [Recordings](#recordings) · [Detection](#detection) · [Searching](#searching) ·
+[Finding your way](#finding-your-way) · [Cameras](#cameras) · [Recordings](#recordings) · [Detection](#detection) · [Searching](#searching) ·
 [Descriptions](#descriptions) · [Models for your card](#models-for-your-card) · [Number plates and faces](#number-plates-and-faces) ·
 [Messages](#messages-to-your-phone) · [Home Assistant and MQTT](#home-assistant-and-mqtt) · [Measurements](#measurements) ·
 [When something does not work](#when-something-does-not-work)
+
+## Finding your way
+
+- **Find** in the menu, or `Ctrl K` or `/`, leads anywhere from one field: the name of a camera, a page, `14:30` or
+  `gate yesterday 9:05` for a recording, `people last night` for events. Anything else is searched in the pictures.
+- **Look closer:** turn the wheel over the picture of a camera, spread two fingers or press twice. Drag to move. It works
+  live and in recordings; a saved picture is always the whole one.
+- **Since you looked last** on the first page shows what is new. Rest the mouse on an event, there or in the list, and its
+  recording plays in place. That needs a format your browser can play, as the recording itself does.
+- **Copy link**, among the buttons for saving, leads to the moment on the screen, for somebody who can open the page.
+- `?` shows all keys.
 
 ## Cameras
 
