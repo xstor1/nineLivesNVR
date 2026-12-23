@@ -95,6 +95,9 @@
           {/each}
         </ul>
       {/if}
+      {#if home.phones.some((p) => !p.home)}
+        <p class="small mute">Somebody is at home but shown as away? The phone may have got another address. Open this page on it once.</p>
+      {/if}
       {#if (home.here && !mine) || other}
         <form class="row" onsubmit={add}>
           <input class="input" aria-label="Whose device it is" maxlength="40" placeholder="Whose is it?" bind:value={name} />

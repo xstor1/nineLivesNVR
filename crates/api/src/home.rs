@@ -172,6 +172,11 @@ fn router(table: &str) -> Option<Ipv4Addr> {
     })
 }
 
+/// Without a cable there is no way out any more, or nobody answers there.
+fn online(router: Option<Ipv4Addr>, near: &[(Ipv4Addr, String)]) -> bool {
+    router.is_some_and(|r| near.iter().any(|(address, _)| *address == r))
+}
+
 fn near() -> Vec<(Ipv4Addr, String)> {
     neighbours(&std::fs::read_to_string("/proc/net/arp").unwrap_or_default())
 }
@@ -242,6 +247,13 @@ impl Home {
         Ok(result)
     }
 
+    fn forget(&self) {
+        let _turn = self.changing.lock();
+        let mut auto = self.now();
+        auto.away = None;
+        self.set(auto);
+    }
+
     /// One look at the clock and at the network.
     fn look(
         &self,
@@ -297,15 +309,18 @@ pub async fn run(app: Shared) {
             if by == By::Phones {
                 found = near();
                 let router = way_out();
-                let online = router.is_none_or(|r| found.iter().any(|(a, _)| *a == r));
-                seen.see(now, online);
+                seen.see(now, online(router, &found));
                 let phones = mine.home.now().phones;
                 call(phones.iter().map(|p| p.address).chain(router));
             }
             if let Some((away, since)) = mine.home.look(now, &found, seen.since_ms) {
                 match mine.mode.turn(away, since, now) {
                     Ok(mode) => info!(mode = mode.name(), ?by, "switched by itself"),
-                    Err(e) => warn!("cannot remember whether somebody is at home: {e}"),
+                    Err(e) => {
+                        warn!("cannot remember whether somebody is at home: {e}");
+                        // The next look tries it again.
+                        mine.home.forget();
+                    }
                 }
             }
             seen
@@ -563,6 +578,11 @@ mod tests {
         let later = auto.turn(again + 10 * MINUTE, Some(again));
         assert_eq!(later, Some((true, again)));
 
+        let router = Ipv4Addr::new(192, 168, 1, 1);
+        assert!(online(Some(router), &[at("aa:bb:cc:00:00:ff", 1)]));
+        assert!(!online(Some(router), &[at(ANNA, 5)]), "it does not answer");
+        assert!(!online(None, &[at(ANNA, 5)]), "the cable was pulled");
+
         let mut steady = Steady::default();
         assert_eq!(steady.see(T0, true), Some(T0));
         assert_eq!(steady.see(T0 + 15_000, true), Some(T0));
@@ -571,6 +591,18 @@ mod tests {
         // The computer was asleep.
         let morning = T0 + 500 * MINUTE;
         assert_eq!(steady.see(morning, true), Some(morning));
+    }
+
+    #[test]
+    fn a_switch_that_was_not_kept_is_tried_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::new(dir.path().join("home.json"));
+        home.set(phones());
+        let near = [at(ANNA, 5)];
+        assert_eq!(home.look(T0, &near, None), Some((false, T0)));
+        assert_eq!(home.look(T0 + 1, &near, None), None);
+        home.forget();
+        assert_eq!(home.look(T0 + 2, &near, None), Some((false, T0 + 2)));
     }
 
     #[test]

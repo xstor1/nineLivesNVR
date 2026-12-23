@@ -59,7 +59,8 @@
         // It only comes again the next time.
       }
     }
-    await markSeen(until).catch(() => {});
+    // Later ones may have been seen in the list already.
+    await markSeen(Math.max(until, overview.new?.until_ms ?? 0)).catch(() => {});
     onseen();
   }
 </script>
