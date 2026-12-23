@@ -1,6 +1,7 @@
 <script lang="ts">
   /** Choosing a part of the recording by moving through it, and keeping it as a file. */
   import { clipUrl, createExport, setExportPicture } from "./api.ts";
+  import { copyText } from "./copy.ts";
   import Icon from "./Icon.svelte";
   import { fileName, lasts, moveEnd, moveStart, refused, SPEEDS } from "./save.ts";
   import { clock, dayName, parseClock, type Range, startOfDay, withClock } from "./time.ts";
@@ -83,6 +84,13 @@
     }
     busy = false;
   }
+  let copied = $state(false);
+  /** Leads to the moment on the screen. */
+  async function copyLink() {
+    copied = await copyText(`${location.origin}${location.pathname}#camera/${camera}/${Math.floor(at)}`);
+    if (!copied) note = "The browser does not allow copying. The address of this page leads here, too.";
+    setTimeout(() => (copied = false), 2500);
+  }
   async function savePicture() {
     const [ms, blob] = [at, await picture()];
     if (!blob) return void (note = "There is no picture to save right now.");
@@ -131,6 +139,7 @@
     <span class={["small", !kept && (note || problem) ? "red" : "mute"]} role="status">
       {#if kept}Being kept. <a href="#exports">Show exports</a>{:else}{note || problem || (speed > 1 ? `${lasts(length)} in ${lasts(length / speed)}` : lasts(length))}{/if}
     </span>
+    <button class="button" type="button" title="For somebody who can open this page, too" onclick={copyLink}>{copied ? "Link copied" : "Copy link"}</button>
     <button class="button" type="button" onclick={savePicture}>Save picture</button>
     {#if keeps && speeds.length}
       <select class="button" aria-label="Speed of the video" bind:value={speed}>
@@ -163,6 +172,7 @@
     gap: 8px 12px;
   }
   .save {
+    position: relative;
     justify-content: space-between;
     padding: 10px;
     border-radius: 12px;
@@ -189,18 +199,21 @@
   label {
     margin-right: 8px;
   }
+  /* Otherwise it would get a line of its own. */
+  .icon {
+    position: absolute;
+    top: 10px;
+    right: 10px;
+  }
+  .ends:first-child {
+    padding-right: 56px;
+  }
   @media (max-width: 760px) {
-    .save {
-      position: relative;
-    }
     .ends {
       width: 100%;
     }
-    /* Otherwise it would get a line of its own. */
-    .icon {
-      position: absolute;
-      top: 10px;
-      right: 10px;
+    .ends:first-child {
+      padding-right: 0;
     }
     .one {
       width: 100%;
