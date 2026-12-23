@@ -7,11 +7,12 @@
   import Picture from "./Picture.svelte";
   import Groups from "./Groups.svelte";
   import { numberKeys } from "./numbers.ts";
-  import { history, inGroup, isOffline, present, summary, trouble } from "./status.ts";
+  import { history, inGroups, isOffline, present, summary, trouble } from "./status.ts";
+  import { groupLink } from "./groups.ts";
   import { clock, gridColumns } from "./time.ts";
 
-  let { overview, group }: { overview: Overview; group?: string } = $props();
-  const cameras = $derived(inGroup(overview.cameras, group));
+  let { overview, groups }: { overview: Overview; groups: string[] } = $props();
+  const cameras = $derived(inGroups(overview.cameras, groups));
   let width = $state(1200);
   const columns = $derived(gridColumns(cameras.length, width, 300, 16));
   const numbers = numberKeys(
@@ -40,12 +41,12 @@
   {#snippet actions()}
     <time class="desk digits"><span class="mute">Live</span> {clock(now)}</time>
     {#if overview.analyzer?.seen_ms}<a class="button phone" href="#events">Events</a>{/if}
-    <a class="button icon" href="#wall{group ? `?${new URLSearchParams({ group })}` : ''}" aria-label="Pictures only" title="Pictures only"><Icon name="full" /></a>
+    <a class="button icon" href={groupLink("wall", groups)} aria-label="Pictures only" title="Pictures only"><Icon name="full" /></a>
   {/snippet}
 </Header>
 {#if blind}<p class="card blind">{blind}</p>{/if}
 
-<Groups cameras={overview.cameras} page="home" {group} />
+<Groups cameras={overview.cameras} page="home" {groups} />
 <div
   class={["grid", cameras.length < 5 && "few", cameras.length === 1 && "one"]}
   bind:clientWidth={width}
@@ -61,6 +62,12 @@
     </a>
   {/each}
 </div>
+{#if !overview.cameras.length}
+  <div class="none">
+    <a class="button main" href="#setup/new">Add a camera</a>
+    <a class="button" href="#setup/frigate">Import from Frigate</a>
+  </div>
+{/if}
 <p class="phone mute end">{back}</p>
 
 <style>
@@ -125,6 +132,13 @@
   time .mute {
     font-size: 15px;
     font-weight: 400;
+  }
+  .none {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 10px;
+    padding: 72px 16px;
   }
   .end {
     text-align: center;

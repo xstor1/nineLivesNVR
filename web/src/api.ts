@@ -11,7 +11,7 @@ export interface Camera {
   name: string;
   title: string;
   /** Cameras with the same one can be shown together. */
-  group: string | null;
+  groups: string[];
   state: "connecting" | "recording" | "waiting";
   error: string | null;
   /** Whole pictures are missing because data gets lost on the way. */

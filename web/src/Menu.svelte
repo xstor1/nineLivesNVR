@@ -46,6 +46,7 @@
     ["exports", "Exports", overview.exports],
   ]);
   const TOOLS: [name: string, title: string, shown: boolean][] = [
+    ["setup", "Camera setup", true],
     ["zones", "Zones", true],
     ["storage", "Storage", true],
     ["system", "System", true],

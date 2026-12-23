@@ -47,7 +47,7 @@ in `/usr/share/doc/nvr` of the image.
 | [jpeg-encoder](https://github.com/vstroebel/jpeg-encoder) | (MIT or Apache-2.0) and IJG | thumbnails |
 | rusqlite with bundled SQLite | MIT; SQLite is in the public domain | index |
 | argon2, getrandom, base64 | MIT or Apache-2.0 | passwords and sessions |
-| serde, serde_json, toml, clap, jiff, url, anyhow, tracing | MIT or Apache-2.0 | configuration, time, errors, logging |
+| serde, serde_json, serde-saphyr, toml, clap, jiff, url, anyhow, tracing | MIT or Apache-2.0 | configuration, time, errors, logging |
 
 The full list with exact versions is in `Cargo.lock`; `deny.toml` enforces the licences in CI.
 
@@ -69,8 +69,9 @@ others has to follow the terms of NVIDIA for redistribution.
 | Model | Licence | Data it was trained on |
 |---|---|---|
 | [D-FINE-S](https://huggingface.co/ustc-community/dfine-small-coco), COCO only ([D-FINE](https://github.com/Peterande/D-FINE)) | Apache-2.0 | COCO 2017 |
-| [RF-DETR Medium](https://huggingface.co/Roboflow/rf-detr-medium), only if chosen when the image is built ([RF-DETR](https://github.com/roboflow/rf-detr)) | Apache-2.0 | COCO 2017; pretrained on Objects365 according to [the paper](https://arxiv.org/abs/2511.09554) |
+| [RF-DETR](https://huggingface.co/Roboflow/rf-detr-medium) Small, Medium and Large, only if chosen when the image is built ([RF-DETR](https://github.com/roboflow/rf-detr)) | Apache-2.0 | COCO 2017; pretrained on Objects365 according to [the paper](https://arxiv.org/abs/2511.09554) |
 | [SigLIP 2](https://huggingface.co/collections/google/siglip2-67b5dcef38c175486e240107) base, with its tokenizer | Apache-2.0 | WebLI, a collection of Google that is not public |
+| [Qwen3-VL-4B](https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct-GGUF), only if chosen when the image is built, with 4 bits by its authors | Apache-2.0 | not published in detail |
 | [Qwen3.5-2B](https://huggingface.co/Qwen/Qwen3.5-2B), [quantised](https://huggingface.co/unsloth/Qwen3.5-2B-GGUF) to 4 bits by Unsloth | Apache-2.0 | not published in detail |
 
 The weights are downloaded and converted when the image is built (`models/export.py`, `models/export_search.py`); the

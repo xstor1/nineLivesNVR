@@ -1,19 +1,21 @@
 <script lang="ts">
-  /** Drawing where a camera looks for something. The recorder reads it from its file. */
+  /** Drawing where a camera looks for something. */
   import { tick, untrack } from "svelte";
-  import { type Area, fromConfig, place, problem, snapped, toToml } from "./areas.ts";
+  import { type Area, forConfig, fromConfig, place, problem, snapped } from "./areas.ts";
   import { getAreas, type Overview } from "./api.ts";
   import Header from "./Header.svelte";
   import { menu } from "./menu.svelte.ts";
   import Icon from "./Icon.svelte";
   import LiveVideo from "./LiveVideo.svelte";
+  import { changeCamera, sentence } from "./setup.ts";
 
   interface Props {
     overview: Overview;
     /** From the address. */
     camera?: string;
+    onsaved: () => Promise<void>;
   }
-  let { overview, camera: wanted }: Props = $props();
+  let { overview, camera: wanted, onsaved }: Props = $props();
 
   const cameras = $derived(overview.cameras.filter((c) => c.detect));
   const camera = $derived(cameras.find((c) => c.name === wanted) ?? cameras[0]);
@@ -26,9 +28,10 @@
   let before = $state("");
   let loaded = $state<string>();
   let failed = $state(false);
-  let copied = $state(false);
+  let saving = $state(false);
+  let refused = $state("");
+  let saved = $state(false);
   let picture = $state<HTMLElement>();
-  let text = $state<HTMLElement>();
   let attempt = $state(0);
 
   $effect(() => {
@@ -42,7 +45,7 @@
         if (!active) return;
         areas = fromConfig(found);
         onlyZones = found.only_zones;
-        before = toToml(fromConfig(found), found.only_zones);
+        before = JSON.stringify(forConfig(fromConfig(found), found.only_zones));
         loaded = asked;
       },
       () => {
@@ -52,13 +55,13 @@
     return () => (active = false);
   });
 
-  const lines = $derived(toToml(areas, onlyZones));
+  const lines = $derived(JSON.stringify(forConfig(areas, onlyZones)));
   const changed = $derived(lines !== before);
   const wrong = $derived(problem(areas));
   const current = $derived(chosen === undefined ? undefined : areas[chosen]);
   $effect(() => {
     void lines;
-    untrack(() => (copied = false));
+    untrack(() => ([refused, saved] = ["", false]));
   });
 
   function add(kind: Area["kind"]) {
@@ -109,7 +112,7 @@
     await tick();
     [...(picture?.querySelectorAll<HTMLElement>(".corner") ?? [])].at(-1)?.focus();
   }
-  const mayLeave = () => !changed || confirm("Your changes to the zones have not been copied. Leave them?");
+  const mayLeave = () => !changed || confirm("Your changes to the zones have not been saved. Leave them?");
   $effect(() => {
     menu.mayLeave = mayLeave;
     return () => void (menu.mayLeave = () => true);
@@ -118,14 +121,25 @@
     if (mayLeave()) location.replace(`#zones/${select.value}`);
     else select.value = name ?? "";
   }
-  async function copy() {
+  async function save() {
+    if (!name || saving) return;
+    saving = true;
+    refused = "";
+    const [asked, sent] = [name, lines];
     try {
-      await navigator.clipboard.writeText(lines);
-      copied = true;
-    } catch {
-      // Only allowed with https or on the same computer, so make it easy by hand.
-      if (text) getSelection()?.selectAllChildren(text);
+      await changeCamera(asked, { detect: forConfig(areas, onlyZones) });
+      if (asked === name) before = sent;
+      chosen = undefined;
+      await onsaved();
+      await tick();
+      saved = true;
+    } catch (e) {
+      refused = sentence(e);
     }
+    saving = false;
+  }
+  function undo() {
+    attempt += 1;
   }
   const label = (a: Area, i: number) =>
     a.kind === "zone" ? a.name.trim() || "Zone without a name" : `Ignored area ${areas.slice(0, i + 1).filter((x) => x.kind === "mask").length}`;
@@ -245,27 +259,19 @@
       {#if areas.some((a) => a.kind === "zone")}
         <label><input type="checkbox" bind:checked={onlyZones} /> Only report what was in a zone</label>
       {/if}
+      {#if changed}
+        {#if wrong || refused}<p class="small red" role="alert">{wrong ?? refused}</p>{/if}
+        <div class="row">
+          <button class="button" type="button" disabled={saving} onclick={undo}>Discard</button>
+          <button class="button main" type="button" disabled={saving || Boolean(wrong)} onclick={save}
+            >{saving ? "Saving…" : "Save"}</button
+          >
+        </div>
+      {:else if saved}
+        <p class="small mute" role="status">Saved. Detection starts again with it in a few seconds.</p>
+      {/if}
     </aside>
 
-    {#if changed}
-      <section class="card">
-        <h2>Use it</h2>
-        {#if wrong}
-          <p class="mute">{wrong}</p>
-        {:else}
-          <p class="mute">
-            This page does not change the settings. Put these lines into <code>nvr.toml</code>, under
-            <code>[camera.detect]</code> of the camera <code>{camera.name}</code>, in place of those with the same names. If there
-            is no such section yet, write that line above them. Then restart
-            the analysis and this web server. Recording goes on meanwhile.
-          </p>
-          <pre bind:this={text}>{lines}</pre>
-          <div class="row">
-            <button class="button main" type="button" onclick={copy}>{copied ? "Copied" : "Copy"}</button>
-          </div>
-        {/if}
-      </section>
-    {/if}
   </div>
 {/if}
 
@@ -350,15 +356,10 @@
     outline-offset: -4px;
     border-radius: 50%;
   }
-  aside,
-  section {
+  aside {
     display: grid;
     gap: 14px;
     padding: 16px;
-  }
-  section {
-    grid-column: 1 / -1;
-    padding: 20px 24px;
   }
   ul {
     display: grid;
@@ -408,15 +409,6 @@
     height: 18px;
     margin: 0;
     accent-color: var(--ink);
-  }
-  pre {
-    margin: 0;
-    padding: 14px 16px;
-    border-radius: 12px;
-    background: var(--fill);
-    font-size: 13px;
-    line-height: 20px;
-    overflow-x: auto;
   }
   .empty {
     display: grid;

@@ -126,8 +126,13 @@ other recorders can do and this one cannot. These were language models, not peop
   sends, over up to 24 hours. The history is saved every ten minutes and when the web
   server stops.
 - A page tells what the recordings take, by camera, and for how many days the disk is enough.
-- Zones and ignored areas are drawn on the live picture. The page writes the lines for `nvr.toml`; it changes nothing
-  by itself. Lines made by it were put into the demo, and new events carried the name of the zone.
+- Zones and ignored areas are drawn on the live picture and saved there.
+- Cameras are added, changed, tried, sorted, switched off and removed on the web, in groups and with their own detection
+  ([decision](adr/0012-cameras.md)). They can be taken over from the configuration of Frigate.
+  Tried on the reference server beside the production, with four simulated cameras: a new camera was recorded 1.4 s after
+  it had been saved. While others were added, removed, switched off and on, the two untouched cameras had no gap. The
+  configuration of the owner's Frigate was read in a preview: all 16 cameras and both groups were found, and no password
+  came back. It has not been tried with a file of another person.
 - 32 live cameras in one tab need 14 % of a processor core instead of 67 % while nothing happens:
   [report](reports/2026-12-23-browser.md).
 

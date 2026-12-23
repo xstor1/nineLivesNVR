@@ -27,19 +27,14 @@ export function problem(areas: Area[]): string | undefined {
   return undefined;
 }
 
-/** Lines for `[camera.detect]`. */
-export function toToml(areas: Area[], onlyZones: boolean): string {
-  const points = (list: Points) =>
-    `[${list.map(([x, y]) => `[${place(x).toFixed(3)}, ${place(y).toFixed(3)}]`).join(", ")}]`;
+/** What the server saves for the camera. */
+export function forConfig(areas: Area[], onlyZones: boolean): Areas {
+  const points = (list: Points): Points => list.map(([x, y]) => [place(x), place(y)]);
   const zones = areas.filter((a) => a.kind === "zone");
-  const masks = areas.filter((a) => a.kind === "mask");
-  const list = (name: string, items: string[]) =>
-    items.length ? [`${name} = [`, ...items.map((i) => `  ${i},`), "]"] : [`${name} = []`];
-  return [
+  return {
     // Without zones the recorder would refuse it.
-    `only_zones = ${onlyZones && zones.length > 0}`,
-    ...list("masks", masks.map((m) => points(m.points))),
-    // What JSON writes is valid in TOML, too.
-    ...list("zones", zones.map((z) => `{ name = ${JSON.stringify(z.name.trim())}, area = ${points(z.points)} }`)),
-  ].join("\n");
+    only_zones: onlyZones && zones.length > 0,
+    masks: areas.filter((a) => a.kind === "mask").map((m) => points(m.points)),
+    zones: zones.map((z) => ({ name: z.name.trim(), area: points(z.points) })),
+  };
 }

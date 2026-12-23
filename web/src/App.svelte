@@ -13,6 +13,9 @@
   import Menu from "./Menu.svelte";
   import { runClock, setServerTime, time } from "./now.svelte.ts";
   import { summary } from "./status.ts";
+  import Setup from "./Setup.svelte";
+  import SetupCamera from "./SetupCamera.svelte";
+  import SetupFrigate from "./SetupFrigate.svelte";
   import Storage from "./Storage.svelte";
   import System from "./System.svelte";
   import { moment } from "./time.ts";
@@ -24,15 +27,15 @@
   let hash = $state(location.hash);
 
   // `#camera/NAME` is live, `#camera/NAME/TIME` a moment that can be bookmarked or sent,
-  // `#events?object=dog` a list of events, `#wall?group=Outside` some of the cameras.
+  // `#events?object=dog` a list of events, `#wall?group=Outside&group=Yard` some of the cameras.
   const address = $derived(hash.slice(1).split("?"));
   const route = $derived((address[0] ?? "").split("/"));
-  const group = $derived(new URLSearchParams(address[1]).get("group") ?? undefined);
+  const groups = $derived(new URLSearchParams(address[1]).getAll("group"));
   /** The page that a camera was opened from. */
   let origin = $state("#home");
 
   history.scrollRestoration = "manual";
-  const kind = (hash: string) => /^#(camera|events|wall|activity|storage|system|zones|exports)/.exec(hash)?.[1] ?? "home";
+  const kind = (hash: string) => /^#(camera|events|wall|activity|storage|system|zones|exports|setup)/.exec(hash)?.[1] ?? "home";
   let left = { hash: "", y: 0 };
   /** Pages begin at the top, but who comes back from a camera continues where they were. */
   async function moved() {
@@ -138,7 +141,7 @@
   {#if route[0] === "wall"}
     <div class="screen">
       {@render alarms()}
-      <Wall {overview} {group} />
+      <Wall {overview} {groups} />
     </div>
   {:else}
     <Menu app={session.app} {overview} {page} {onlogout} />
@@ -156,10 +159,18 @@
         <System />
       {:else if route[0] === "exports"}
         <Exports {overview} id={route[1]} />
+      {:else if route[0] === "setup"}
+        {#if route[1] === "camera" || route[1] === "new"}
+          {#key hash}<SetupCamera {overview} name={route[1] === "new" ? undefined : route[2]} onsaved={refresh} />{/key}
+        {:else if route[1] === "frigate"}
+          <SetupFrigate onsaved={refresh} />
+        {:else}
+          <Setup {overview} onsaved={refresh} />
+        {/if}
       {:else if route[0] === "zones"}
-        <Areas {overview} camera={route[1]} />
+        <Areas {overview} camera={route[1]} onsaved={refresh} />
       {:else}
-        <Home {overview} {group} />
+        <Home {overview} {groups} />
       {/if}
     </main>
   {/if}

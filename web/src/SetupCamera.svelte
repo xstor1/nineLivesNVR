@@ -1,0 +1,508 @@
+<script lang="ts">
+  /** Adding a camera or changing one. */
+  import { untrack } from "svelte";
+  import type { Overview } from "./api.ts";
+  import { type ObjectName, OBJECTS } from "./events.ts";
+  import Header from "./Header.svelte";
+  import Icon from "./Icon.svelte";
+  import { menu } from "./menu.svelte.ts";
+  import {
+    addCamera,
+    advice,
+    type CameraSetup,
+    changeCamera,
+    codecName,
+    type Form,
+    formOf,
+    getSetup,
+    groupsOf,
+    patchOf,
+    removeCamera,
+    type Seen,
+    sentence,
+    type Setup,
+    shortName,
+    type Trial,
+    tryCamera,
+  } from "./setup.ts";
+  import Switch from "./Switch.svelte";
+
+  interface Props {
+    overview: Overview;
+    /** Missing for a new camera. */
+    name?: string;
+    onsaved: () => Promise<void>;
+  }
+  let { overview, name, onsaved }: Props = $props();
+
+  let setup = $state.raw<Setup>();
+  let camera = $state.raw<CameraSetup>();
+  let form = $state<Form>();
+  let before = $state.raw<Form>();
+  let problem = $state("");
+  let busy = $state(false);
+  /** The short name follows the title until somebody writes one. */
+  let ownName = $state(false);
+  let newGroup = $state("");
+  let removing = $state<HTMLDialogElement>();
+
+  getSetup().then(
+    (s) => {
+      camera = s.cameras.find((c) => c.name === name);
+      if (name && !camera) return void (problem = "This camera does not exist any more.");
+      before = formOf(camera, s.defaults);
+      form = formOf(camera, s.defaults);
+      setup = s;
+    },
+    (e) => (problem = sentence(e)),
+  );
+
+  const taken = $derived((setup?.cameras ?? []).map((c) => c.name));
+  const groups = $derived([...new Set([...groupsOf(setup?.cameras ?? []).map((g) => g.name), ...(form?.groups ?? [])])]);
+  const patch = $derived(form && before ? patchOf({ ...form, name: nameNow() }, before, !name) : {});
+  const changed = $derived(name ? Object.keys(patch).length > 0 : Boolean(form && (form.title || form.main)));
+  const title = $derived(name ? (camera?.title ?? name) : "Add camera");
+  function nameNow() {
+    if (!form || name) return name ?? "";
+    return ownName ? form.name.trim() : shortName(form.title, taken);
+  }
+
+  const SURE = ["30", "40", "50", "60", "70", "80", "90"];
+  const sures = $derived([...new Set([...SURE, ...(form?.sure ? [form.sure] : [])])].sort((a, b) => Number(a) - Number(b)));
+
+  const mayLeave = () => !changed || busy || confirm("Your changes have not been saved. Leave them?");
+  $effect(() => {
+    menu.mayLeave = mayLeave;
+    return () => void (menu.mayLeave = () => true);
+  });
+  function leave() {
+    if (mayLeave()) location.hash = "setup";
+  }
+
+  let trial = $state.raw<Trial>();
+  let trying = $state(false);
+  let trialProblem = $state("");
+  const connection = $derived(form && [form.main, form.sub, form.username, form.password, form.transport].join("\n"));
+  // What was tried no longer counts once the address is another one.
+  $effect(() => {
+    void connection;
+    untrack(() => ([trial, trialProblem] = [undefined, ""]));
+  });
+  async function attempt() {
+    if (!form || trying) return;
+    const asked = connection;
+    trying = true;
+    [trial, trialProblem] = [undefined, ""];
+    const { main, sub, username, password, transport } = patch;
+    const wanted = Object.fromEntries(
+      Object.entries({ main, sub, username, password, transport }).filter(([, v]) => v !== undefined),
+    );
+    try {
+      const seen = await tryCamera(wanted, name);
+      if (asked === connection) trial = seen;
+    } catch (e) {
+      if (asked === connection) trialProblem = sentence(e);
+    }
+    trying = false;
+  }
+  /** Pages may show videos from memory, but not from an address with data in it. */
+  const video = (picture: string) => (node: HTMLVideoElement) => {
+    const bytes = Uint8Array.from(atob(picture), (c) => c.charCodeAt(0));
+    const url = URL.createObjectURL(new Blob([bytes], { type: "video/mp4" }));
+    node.src = url;
+    return () => URL.revokeObjectURL(url);
+  };
+
+  function toggle<T>(list: T[], item: T): T[] {
+    return list.includes(item) ? list.filter((i) => i !== item) : [...list, item];
+  }
+  function addGroup() {
+    const group = newGroup.trim();
+    if (form && group && !form.groups.includes(group)) form.groups.push(group);
+    newGroup = "";
+  }
+
+  async function save() {
+    if (!form || busy) return;
+    addGroup();
+    if (!form.main.trim()) return void (problem = "Enter the address of the main stream.");
+    if (!name && !form.title.trim()) return void (problem = "Give the camera a name.");
+    if (form.detect && !form.objects.length) return void (problem = "Choose what to look for, or switch detection off.");
+    if (form.keep && !(Number(form.keep.replace(",", ".")) > 0)) return void (problem = "Days have to be a number above zero.");
+    busy = true;
+    problem = "";
+    try {
+      await (name ? changeCamera(name, patch) : addCamera(patch));
+      await onsaved();
+      location.hash = "setup";
+    } catch (e) {
+      problem = sentence(e).replace(/^Camera "[^"]*": (.)/, (_, c: string) => c.toUpperCase());
+      busy = false;
+    }
+  }
+  async function remove() {
+    if (!name || busy) return;
+    busy = true;
+    try {
+      await removeCamera(name);
+      await onsaved();
+      location.hash = "setup";
+    } catch (e) {
+      problem = sentence(e);
+      busy = false;
+    }
+    removing?.close();
+  }
+  const live = $derived(overview.cameras.find((c) => c.name === name));
+</script>
+
+<svelte:window
+  onkeydown={(e) => {
+    if (e.key === "Escape" && !(e.target instanceof HTMLElement && e.target.closest("dialog, input, select"))) leave();
+  }}
+/>
+
+{#snippet stream(what: string, seen: Seen)}
+  <figure>
+    {#if seen.error !== undefined}
+      <div class="picture failed"><p class="red">{seen.error.charAt(0).toUpperCase() + seen.error.slice(1)}.</p></div>
+    {:else}
+      <!-- svelte-ignore a11y_media_has_caption -->
+      <video class="picture" muted playsinline preload="auto" {@attach video(seen.picture)}></video>
+    {/if}
+    <figcaption>
+      <b>{what}</b>
+      {#if seen.error === undefined}
+        <span class="small mute digits">{seen.width}×{seen.height}, {codecName(seen.codec)}, {seen.fps} pictures/s</span>
+      {/if}
+    </figcaption>
+  </figure>
+{/snippet}
+
+<Header {title} top={false}>
+  {#snippet lead()}
+    <button class="button icon" type="button" aria-label="Back to all cameras" title="Back to all cameras" onclick={leave}>
+      <Icon name="back" />
+    </button>
+  {/snippet}
+  {#snippet detail()}
+    {#if name}{#if live}<a href="#camera/{name}">Open the camera</a>{:else}Settings{/if}{:else}It is recorded as soon as you save it{/if}
+  {/snippet}
+</Header>
+
+{#if !form || !setup}
+  <p class="mute empty">{problem || "Loading…"}</p>
+{:else}
+  <form
+    onsubmit={(e) => {
+      e.preventDefault();
+      void save();
+    }}
+  >
+    <section class="card">
+      <h2>Connection</h2>
+      <label class="field"
+        >Main stream
+        <input class="input" placeholder="rtsp://192.168.1.20/stream1" autocomplete="off" autocapitalize="off" spellcheck="false" bind:value={form.main} />
+        <span class="small mute">Recorded exactly as the camera sends it. The manual of the camera tells the address.</span>
+      </label>
+      <label class="field"
+        >Second stream
+        <input class="input" placeholder="rtsp://192.168.1.20/stream2" autocomplete="off" autocapitalize="off" spellcheck="false" bind:value={form.sub} />
+        <span class="small mute">A smaller picture for detection and the overview, such as 640×480.</span>
+      </label>
+      <div class="two">
+        <label class="field">User<input class="input" autocomplete="off" autocapitalize="off" spellcheck="false" bind:value={form.username} /></label>
+        <label class="field"
+          >Password<input
+            class="input"
+            type="password"
+            autocomplete="new-password"
+            placeholder={camera?.has_password ? "Unchanged" : ""}
+            bind:value={form.password}
+          /></label
+        >
+      </div>
+      <label class="field narrow"
+        >Transport
+        <select class="button" bind:value={form.transport}>
+          <option value="tcp">TCP, loses nothing</option>
+          <option value="udp">UDP, for cameras that need it</option>
+        </select>
+      </label>
+      <div class="row">
+        <button class="button" type="button" disabled={trying || !form.main.trim()} onclick={attempt}
+          >{trying ? "Connecting…" : "Try it"}</button
+        >
+        {#if trialProblem}<p class="small red" role="alert">{trialProblem}</p>{/if}
+      </div>
+      {#if trial}
+        <div class="two" role="status">
+          {@render stream("Main stream", trial.main)}
+          {#if trial.sub}{@render stream("Second stream", trial.sub)}{/if}
+        </div>
+        {#each advice(trial) as text (text)}<p class="small">{text}</p>{/each}
+      {/if}
+    </section>
+
+    <section class="card">
+      <h2>Name</h2>
+      <div class="two">
+        <label class="field">Name<input class="input" placeholder="Front gate" maxlength="100" bind:value={form.title} /></label>
+        {#if name}
+          <div class="field">
+            Short name
+            <p class="fixed">{name}</p>
+          </div>
+        {:else}
+          <label class="field"
+            >Short name<input
+              class="input"
+              autocapitalize="off"
+              spellcheck="false"
+              maxlength="64"
+              value={form.title || ownName ? nameNow() : ""}
+              oninput={(e) => {
+                if (!form) return;
+                form.name = e.currentTarget.value;
+                ownName = form.name !== "";
+              }}
+            /></label
+          >
+        {/if}
+      </div>
+      <p class="small mute">
+        {name ? "Recordings are stored under the short name, so it cannot change." : "Recordings are stored under the short name. It cannot change later."}
+      </p>
+      <div class="field" role="group" aria-label="Groups">
+        Groups
+        <div class="chips">
+          {#each groups as g (g)}
+            <button
+              class={["button", form.groups.includes(g) && "main"]}
+              type="button"
+              aria-pressed={form.groups.includes(g)}
+              onclick={() => form && (form.groups = toggle(form.groups, g))}>{g}</button
+            >
+          {/each}
+          <input
+            class="input new"
+            aria-label="New group"
+            placeholder="New group"
+            maxlength="60"
+            bind:value={newGroup}
+            onkeydown={(e) => {
+              if (e.key !== "Enter") return;
+              e.preventDefault();
+              addGroup();
+            }}
+          />
+          {#if newGroup.trim()}<button class="button" type="button" onclick={addGroup}>Add</button>{/if}
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="title">
+        <h2>Detection</h2>
+        <Switch
+          on={form.detect && Boolean(form.sub.trim()) && setup.defaults.detect}
+          disabled={!form.sub.trim() || !setup.defaults.detect}
+          label="Detection"
+          onchange={(on) => form && (form.detect = on)}
+        />
+      </div>
+      {#if !setup.defaults.detect}
+        <p class="mute">It is switched off for all cameras in <code>nvr.toml</code>.</p>
+      {:else if !form.sub.trim()}
+        <p class="mute">Enter the second stream to detect people, cars and animals.</p>
+      {:else if !form.detect}
+        <p class="mute">Nothing is looked for. The camera is still recorded.</p>
+      {:else}
+        <div class="field" role="group" aria-label="What to look for">
+          What to look for
+          <div class="chips">
+            {#each Object.entries(OBJECTS) as [object, [, many]] (object)}
+              {const on = $derived(form.objects.includes(object as ObjectName))}
+              <button
+                class={["button", on && "main"]}
+                type="button"
+                aria-pressed={on}
+                onclick={() => form && (form.objects = toggle(form.objects, object as ObjectName))}>{many}</button
+              >
+            {/each}
+          </div>
+        </div>
+        <label class="field narrow"
+          >How sure it has to be
+          <select class="button" bind:value={form.sure}>
+            <option value="">Usual</option>
+            {#each sures as s (s)}<option value={s}>{s} %</option>{/each}
+          </select>
+          <span class="small mute">More means fewer mistakes, but also fewer people found.</span>
+        </label>
+        {#if name && live?.detect}
+          <p class="small"><a class="link" href="#zones/{name}">Draw zones and areas to ignore</a></p>
+        {/if}
+      {/if}
+    </section>
+
+    <section class="card">
+      <h2>Recordings</h2>
+      <label class="field narrow"
+        >Keep for days
+        <input
+          class="input"
+          inputmode="decimal"
+          placeholder={setup.defaults.keep_days ? `${setup.defaults.keep_days}, as other cameras` : "As long as there is space"}
+          bind:value={form.keep}
+        />
+        <span class="small mute">Older ones are deleted, sooner if the disk is full.</span>
+      </label>
+    </section>
+
+    {#if problem}<p class="card problem red" role="alert">{problem}</p>{/if}
+    <div class="row end">
+      {#if name}<button class="button first" type="button" onclick={() => removing?.showModal()}>Remove camera</button>{/if}
+      <button class="button" type="button" onclick={leave}>Cancel</button>
+      <button class="button main" type="submit" disabled={busy || !changed}>{busy ? "Saving…" : name ? "Save" : "Add camera"}</button>
+    </div>
+  </form>
+{/if}
+
+<dialog bind:this={removing} class="card" aria-labelledby="removing">
+  <h2 id="removing">Remove {title}?</h2>
+  <p class="mute">
+    It is no longer recorded or shown. Its recordings and events stay until they are old enough to be deleted, and come back
+    if you add a camera with the short name <code>{name}</code>.
+  </p>
+  <div class="row end">
+    <button class="button" type="button" onclick={() => removing?.close()}>Keep</button>
+    <button class="button main" type="button" disabled={busy} onclick={remove}>Remove</button>
+  </div>
+</dialog>
+
+<style>
+  form {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+    max-width: 860px;
+  }
+  section {
+    display: grid;
+    gap: 18px;
+    padding: 20px 24px 24px;
+  }
+  .field {
+    display: grid;
+    align-content: start;
+    gap: 6px;
+    font-weight: 500;
+  }
+  .field .small {
+    font-weight: 400;
+  }
+  .narrow {
+    max-width: 340px;
+  }
+  .fixed {
+    padding: 11px 0;
+    font-weight: 400;
+    overflow-wrap: anywhere;
+  }
+  .two {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+  }
+  select.button {
+    justify-items: start;
+    text-align: left;
+  }
+  .title,
+  .row,
+  .chips {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+  .title {
+    justify-content: space-between;
+    min-height: 44px;
+    margin: -9px 0;
+  }
+  .row p {
+    flex: 1;
+  }
+  .new {
+    width: 150px;
+    height: 44px;
+  }
+  figure {
+    min-width: 0;
+    margin: 0;
+  }
+  figcaption {
+    display: grid;
+    padding-top: 8px;
+  }
+  figcaption b {
+    font-weight: 500;
+  }
+  .picture {
+    display: block;
+    width: 100%;
+    aspect-ratio: 16 / 9;
+    border-radius: 12px;
+    background: var(--fill);
+    object-fit: contain;
+  }
+  .failed {
+    display: grid;
+    place-content: center;
+    padding: 16px;
+    text-align: center;
+  }
+  .link {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+  .problem {
+    padding: 12px 16px;
+  }
+  .end {
+    justify-content: flex-end;
+  }
+  .first {
+    margin-right: auto;
+  }
+  .empty {
+    padding: 72px 16px;
+    text-align: center;
+  }
+  dialog {
+    width: min(440px, 100% - 32px);
+    padding: 24px;
+    color: inherit;
+    box-shadow: var(--shadow);
+  }
+  dialog::backdrop {
+    background: rgb(0 0 0 / 0.4);
+  }
+  dialog h2 {
+    margin-bottom: 14px;
+  }
+  dialog .row {
+    padding-top: 20px;
+  }
+  @media (max-width: 760px) {
+    section {
+      padding: 16px;
+    }
+    .two {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+</style>

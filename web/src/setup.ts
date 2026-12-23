@@ -1,0 +1,215 @@
+/** Cameras as people set them up. Passwords only go to the server, never back. */
+
+import type { Points } from "./api.ts";
+import type { ObjectName } from "./events.ts";
+
+export interface DetectSetup {
+  enabled?: boolean;
+  objects?: ObjectName[];
+  min_score?: number;
+  only_zones?: boolean;
+  zones?: { name: string; area: Points }[];
+  masks?: Points[];
+}
+export interface CameraSetup {
+  name: string;
+  title: string | null;
+  groups: string[];
+  enabled: boolean;
+  /** Without the login. What looks like a password inside is replaced by "[hidden]". */
+  main: string;
+  sub: string | null;
+  username: string | null;
+  has_password: boolean;
+  transport: "tcp" | "udp";
+  keep_days: number | null;
+  detect: DetectSetup;
+}
+export interface Setup {
+  cameras: CameraSetup[];
+  /** What counts for a camera that says nothing else. */
+  defaults: { keep_days: number | null; detect: boolean; objects: ObjectName[]; min_score: number | null };
+}
+export interface Group {
+  name: string;
+  cameras: string[];
+}
+/** Only what changes. `null` removes a setting. */
+export type Patch = { [key: string]: unknown };
+
+/** What a camera sends, or why it sends nothing. */
+export type Seen =
+  | { error: string }
+  | { error?: undefined; codec: string; width: number; height: number; fps: number; picture: string };
+export interface Trial {
+  main: Seen;
+  sub: Seen | null;
+}
+
+export interface Candidate {
+  name: string;
+  title: string | null;
+  host: string | null;
+  groups: string[];
+  possible: boolean;
+  /** A camera with this name, or one at this address, exists here. */
+  known: "name" | "device" | null;
+  enabled: boolean;
+  detect: boolean;
+  objects: string[] | null;
+  zones: number;
+  masks: number;
+  notes: string[];
+}
+export interface Candidates {
+  cameras: Candidate[];
+  /** Variables of Frigate whose values are not in its file. */
+  missing: string[];
+}
+
+/** The server says in words what is wrong. */
+export class Refused extends Error {}
+
+async function send<T>(method: string, path: string, body?: unknown, seconds = 15): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetch(`/api/settings/${path}`, {
+      method,
+      signal: AbortSignal.timeout(seconds * 1000),
+      ...(body === undefined ? {} : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
+    });
+  } catch {
+    throw new Refused("the server does not answer, try again");
+  }
+  const answer = await response.json().catch(() => undefined);
+  if (response.ok) return answer;
+  if (response.status === 401) throw new Refused("you are logged out, reload the page");
+  throw new Refused(answer?.error ?? "this did not work, try again");
+}
+
+export const getSetup = () => send<Setup>("GET", "cameras");
+export const addCamera = (camera: Patch) => send<Setup>("POST", "cameras", camera);
+export const changeCamera = (name: string, patch: Patch) => send<Setup>("PATCH", `cameras/${name}`, patch);
+export const removeCamera = (name: string) => send<Setup>("DELETE", `cameras/${name}`);
+export const arrangeCameras = (names: string[]) => send<Setup>("PUT", "order", names);
+export const saveGroups = (groups: Group[]) => send<Setup>("PUT", "groups", groups);
+export const tryCamera = (camera: Patch, name?: string) => send<Trial>("POST", "try", { name, camera }, 40);
+export const readFrigate = (text: string, variables: Record<string, string>) =>
+  send<Candidates>("POST", "frigate", { text, variables });
+export const takeFrigate = (text: string, variables: Record<string, string>, take: string[]) =>
+  send<Setup>("POST", "frigate", { text, variables, take });
+
+/** The server begins with a small letter, a sentence on a page does not. */
+export const sentence = (e: unknown): string => {
+  const text = e instanceof Refused ? e.message : "this did not work, try again";
+  return `${text.charAt(0).toUpperCase()}${text.slice(1)}${/[.?!]$/.test(text) ? "" : "."}`;
+};
+
+/** A name for files, made from what people call the camera. */
+export function shortName(title: string, taken: string[]): string {
+  const plain = title.normalize("NFD").replace(/\p{M}/gu, "");
+  const base = plain.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40).toLowerCase() || "camera";
+  const used = new Set(taken.map((t) => t.toLowerCase()));
+  for (let i = 1; ; i++) {
+    const name = i === 1 ? base : `${base}-${i}`;
+    if (!used.has(name)) return name;
+  }
+}
+
+/** Every group with its cameras, in the order in which they appear. */
+export function groupsOf(cameras: { name: string; groups: string[] }[]): Group[] {
+  const all = new Map<string, string[]>();
+  for (const c of cameras) for (const g of c.groups) all.set(g, [...(all.get(g) ?? []), c.name]);
+  return [...all].map(([name, cameras]) => ({ name, cameras }));
+}
+
+/** What a form holds; empty fields mean that nothing is set. */
+export interface Form {
+  title: string;
+  name: string;
+  groups: string[];
+  main: string;
+  sub: string;
+  username: string;
+  password: string;
+  transport: "tcp" | "udp";
+  keep: string;
+  detect: boolean;
+  objects: ObjectName[];
+  /** In per cent, or empty to leave it to the model. */
+  sure: string;
+}
+
+export function formOf(c: CameraSetup | undefined, defaults: Setup["defaults"]): Form {
+  return {
+    title: c?.title ?? c?.name ?? "",
+    name: c?.name ?? "",
+    groups: [...(c?.groups ?? [])],
+    main: c?.main ?? "",
+    sub: c?.sub ?? "",
+    username: c?.username ?? "",
+    password: "",
+    transport: c?.transport ?? "tcp",
+    keep: c?.keep_days == null ? "" : String(c.keep_days),
+    detect: c?.detect.enabled ?? true,
+    objects: [...(c?.detect.objects ?? defaults.objects)],
+    sure: c?.detect.min_score === undefined ? "" : String(Math.round(c.detect.min_score * 100)),
+  };
+}
+
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
+/** What has to be sent to make a camera match the form. */
+export function patchOf(form: Form, before: Form, isNew: boolean): Patch {
+  const patch: Patch = {};
+  const text = (key: string, now: string, was: string) => {
+    if (now.trim() !== was.trim()) patch[key] = now.trim() || null;
+  };
+  if (isNew) patch.name = form.name;
+  if (form.title.trim() !== before.title.trim()) patch.title = form.title.trim() || null;
+  text("main", form.main, before.main);
+  text("sub", form.sub, before.sub);
+  text("username", form.username, before.username);
+  // An empty field keeps the password. Nobody can see that there is one, so it says so beside.
+  if (form.password) patch.password = form.password;
+  if (form.transport !== before.transport) patch.transport = form.transport;
+  if (!same(form.groups, before.groups)) patch.group = form.groups.length ? form.groups : null;
+  if (form.keep !== before.keep) patch.keep_days = form.keep.trim() ? Number(form.keep.replace(",", ".")) : null;
+  const detect: Patch = {};
+  if (form.detect !== before.detect) detect.enabled = form.detect;
+  if (!same([...form.objects].sort(), [...before.objects].sort())) detect.objects = form.objects;
+  if (form.sure !== before.sure) detect.min_score = form.sure ? Number(form.sure) / 100 : null;
+  if (Object.keys(detect).length) patch.detect = detect;
+  return patch;
+}
+
+/** Moves one item of a list to another place. */
+export function moved<T>(list: T[], from: number, to: number): T[] {
+  const rest = list.filter((_, i) => i !== from);
+  const item = list[from];
+  if (item === undefined) return list;
+  rest.splice(Math.min(Math.max(to, 0), rest.length), 0, item);
+  return rest;
+}
+
+const CODECS: [RegExp, string][] = [
+  [/^avc/, "H.264"],
+  [/^h(vc|ev)/, "H.265"],
+];
+export const codecName = (codec: string): string => CODECS.find(([r]) => r.test(codec))?.[1] ?? codec;
+
+/** What people should know about the streams before they save. */
+export function advice(trial: Trial): string[] {
+  const { main, sub } = trial;
+  const found: string[] = [];
+  if (main.error === undefined && codecName(main.codec) === "H.265")
+    found.push("Not every browser can play H.265. H.264 works everywhere.");
+  if (sub && sub.error === undefined && main.error === undefined) {
+    if (sub.width * sub.height > 1920 * 1080)
+      found.push("The second stream is very large, which costs power. Set the camera to something like 640×480 or 1280×720.");
+    else if (sub.width * sub.height > main.width * main.height)
+      found.push("The second stream is larger than the main one. Are the addresses swapped?");
+  }
+  if (sub === null) found.push("Without a second, smaller stream nothing is detected and the live view needs more power.");
+  return found;
+}

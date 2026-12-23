@@ -1,0 +1,68 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { advice, type CameraSetup, formOf, groupsOf, moved, patchOf, type Seen, shortName } from "./setup.ts";
+
+const defaults = { keep_days: 7, detect: true, objects: ["person", "cat"] as const, min_score: null };
+const usual = { ...defaults, objects: [...defaults.objects] };
+const gate: CameraSetup = {
+  name: "gate",
+  title: "Front gate",
+  groups: ["Outside"],
+  enabled: true,
+  main: "rtsp://10.0.0.1/main",
+  sub: null,
+  username: "me",
+  has_password: true,
+  transport: "tcp",
+  keep_days: null,
+  detect: { min_score: 0.7 },
+};
+
+test("names for files come from the title", () => {
+  assert.equal(shortName("Přední brána 2", []), "predni-brana-2");
+  assert.equal(shortName("Gate", ["GATE", "gate-2"]), "gate-3");
+  assert.equal(shortName("猫", []), "camera");
+});
+
+test("only what changed is sent", () => {
+  const before = formOf(gate, usual);
+  assert.deepEqual(patchOf({ ...before }, before, false), {});
+  const after = { ...before, title: " Gate ", sub: "rtsp://10.0.0.1/sub", keep: "1,5", detect: false, sure: "" };
+  assert.deepEqual(patchOf(after, before, false), {
+    title: "Gate",
+    sub: "rtsp://10.0.0.1/sub",
+    keep_days: 1.5,
+    detect: { enabled: false, min_score: null },
+  });
+  const cleared = patchOf({ ...before, username: "", groups: [], objects: ["cat", "person"] }, before, false);
+  assert.deepEqual(cleared, { username: null, group: null });
+  assert.deepEqual(patchOf({ ...before, password: "x" }, before, false), { password: "x" });
+});
+
+test("a new camera has a name", () => {
+  const empty = formOf(undefined, usual);
+  const patch = patchOf({ ...empty, title: "Yard", name: "yard", main: "rtsp://h/" }, empty, true);
+  assert.deepEqual(patch, { name: "yard", title: "Yard", main: "rtsp://h/" });
+});
+
+test("groups list their cameras", () => {
+  const cameras = [gate, { ...gate, name: "yard", groups: ["Street", "Outside"] }];
+  assert.deepEqual(groupsOf(cameras), [
+    { name: "Outside", cameras: ["gate", "yard"] },
+    { name: "Street", cameras: ["yard"] },
+  ]);
+});
+
+test("things move to another place", () => {
+  assert.deepEqual(moved(["a", "b", "c"], 0, 2), ["b", "c", "a"]);
+  assert.deepEqual(moved(["a", "b", "c"], 2, -5), ["c", "a", "b"]);
+  assert.deepEqual(moved(["a"], 4, 0), ["a"]);
+});
+
+test("streams are commented", () => {
+  const seen = (width: number, height: number, codec = "avc1.640033"): Seen => ({ codec, width, height, fps: 12, picture: "" });
+  assert.deepEqual(advice({ main: seen(3840, 2160), sub: seen(640, 480) }), []);
+  assert.match(advice({ main: seen(640, 480), sub: seen(1280, 720) }).join(), /swapped/);
+  assert.match(advice({ main: seen(3840, 2160, "hvc1.1"), sub: null }).join(), /H\.265.*Without a second/s);
+  assert.deepEqual(advice({ main: { error: "x" }, sub: seen(640, 480) }), []);
+});

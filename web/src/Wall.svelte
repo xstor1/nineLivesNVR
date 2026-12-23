@@ -6,11 +6,11 @@
   import Picture from "./Picture.svelte";
   import Groups from "./Groups.svelte";
   import { numberKeys } from "./numbers.ts";
-  import { inGroup, isOffline, present, summary, trouble } from "./status.ts";
+  import { inGroups, isOffline, present, summary, trouble } from "./status.ts";
   import { clock, wallColumns } from "./time.ts";
 
-  let { overview, group }: { overview: Overview; group?: string } = $props();
-  const cameras = $derived(inGroup(overview.cameras, group));
+  let { overview, groups }: { overview: Overview; groups: string[] } = $props();
+  const cameras = $derived(inGroups(overview.cameras, groups));
   const numbers = numberKeys(
     () => overview.cameras.length,
     (i) => (location.hash = `camera/${overview.cameras[i]?.name}`),
@@ -48,7 +48,7 @@
     </button>
     <Cat size={28} asleep={!overview.recorder.running} />
     <p><b class={{ red: health.bad }}>{health.title}.</b> <span class="mute">{health.detail}</span></p>
-    <Groups cameras={overview.cameras} page="wall" {group} />
+    <Groups cameras={overview.cameras} page="wall" {groups} />
     <time class="digits">{clock(time.now)}</time>
     <button class="button icon" type="button" aria-label="Full screen" title="Full screen" onclick={toggle}>
       <Icon name={full ? "leave" : "full"} />

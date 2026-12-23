@@ -33,8 +33,8 @@
         .flatMap((c) => c.detect?.zones ?? []),
     ),
   ]);
-  const groups = $derived([...new Set(overview.cameras.map((c) => c.group).filter((g) => g !== null))]);
-  const members = (group: string) => overview.cameras.filter((c) => c.group === group).map((c) => c.name);
+  const groups = $derived([...new Set(overview.cameras.flatMap((c) => c.groups))]);
+  const members = (group: string) => overview.cameras.filter((c) => c.groups.includes(group)).map((c) => c.name);
   const camerasText = $derived.by(() => {
     const [first, second] = choice.cameras;
     if (!first) return "All cameras";

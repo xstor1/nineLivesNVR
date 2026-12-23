@@ -29,10 +29,10 @@ export function offlineSince(c: Camera, now: number): string {
 export const present = (c: Camera): string =>
   (c.detect?.present ?? []).map((o, i) => (i ? OBJECTS[o][0].toLowerCase() : OBJECTS[o][0])).join(", ");
 
-/** The cameras of a group; all of them if nobody belongs to it. */
-export function inGroup(list: Camera[], group: string | undefined): Camera[] {
-  const some = list.filter((c) => c.group === group);
-  return group === undefined || some.length === 0 ? list : some;
+/** The cameras of some groups; all of them if nobody belongs to any. */
+export function inGroups(list: Camera[], groups: string[]): Camera[] {
+  const some = list.filter((c) => c.groups.some((g) => groups.includes(g)));
+  return some.length === 0 ? list : some;
 }
 
 export interface Summary {
@@ -48,7 +48,7 @@ const cameras = (n: number) => (n === 1 ? "1 camera" : `${n} cameras`);
 
 export function summary({ cameras: list, recorder }: Overview): Summary {
   if (list.length === 0) {
-    return { title: "No cameras yet", detail: "Add them to the configuration file.", bad: false };
+    return { title: "No cameras yet", detail: "Add the first one, or take them over from Frigate.", bad: false };
   }
   if (!recorder.running) {
     return { title: "Not recording", detail: "Live view still works.", bad: true };

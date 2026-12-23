@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Camera, Overview } from "./api.ts";
-import { history, inGroup, isOffline, offlineSince, present, summary, trouble } from "./status.ts";
+import { history, inGroups, isOffline, offlineSince, present, summary, trouble } from "./status.ts";
 
 const NOW = new Date(2026, 11, 22, 14, 32).getTime();
 
 const camera = (title: string, change: Partial<Camera> = {}): Camera => ({
   name: title.toLowerCase(),
   title,
-  group: null,
+  groups: [],
   state: "recording",
   error: null,
   damaged: false,
@@ -55,7 +55,7 @@ test("the headline says what is wrong, and where", () => {
   const full = camera("Shop", { error: "cannot write the recording" });
   assert.equal(say(a, full), "Shop is not recording|The other camera is recording.|true");
   assert.equal(say(a, full, dead("X")), "Shop and X are not recording|The other camera is recording.|true");
-  assert.equal(say(), "No cameras yet|Add them to the configuration file.|false");
+  assert.equal(say(), "No cameras yet|Add the first one, or take them over from Frigate.|false");
   assert.equal(summary(overview([a], false)).title, "Not recording");
   assert.equal(summary(overview([a, dead("Shop")])).camera?.title, "Shop");
 });
@@ -90,9 +90,11 @@ test("what is in front of a camera is one short text", () => {
   assert.equal(present(camera("Gate")), "");
 });
 
-test("a group that does not exist hides nothing", () => {
-  const list = [camera("Gate", { group: "Outside" }), camera("Hall")];
-  assert.deepEqual(inGroup(list, "Outside").map((c) => c.title), ["Gate"]);
-  assert.equal(inGroup(list, "Garage").length, 2);
-  assert.equal(inGroup(list, undefined).length, 2);
+test("groups choose cameras, one that does not exist hides nothing", () => {
+  const list = [camera("Gate", { groups: ["Outside", "Street"] }), camera("Hall", { groups: ["Inside"] }), camera("Shed")];
+  const names = (groups: string[]) => inGroups(list, groups).map((c) => c.title);
+  assert.deepEqual(names(["Outside"]), ["Gate"]);
+  assert.deepEqual(names(["Inside", "Street"]), ["Gate", "Hall"]);
+  assert.deepEqual(names([]), ["Gate", "Hall", "Shed"]);
+  assert.deepEqual(names(["Garden"]), ["Gate", "Hall", "Shed"]);
 });

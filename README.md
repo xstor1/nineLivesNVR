@@ -23,15 +23,18 @@ It has seen a real camera only for minutes, and tests longer than minutes are st
 - Saving a part of a recording as an MP4 file or one picture.
 - Events filtered by kind, camera, zone, days, hours and length, and an overview of which hour was busy.
 - What the recordings take and for how many days the disk is enough.
-- Zones and ignored areas drawn on the live picture; the page gives you the lines for `nvr.toml`.
-- Groups: `group = "Outside"` in `nvr.toml` lets you show some of the cameras together.
+- Adding, changing, trying and removing cameras. Each has its own detection, objects, days to keep and order. The other
+  cameras are recorded without a gap meanwhile.
+- Import of cameras from the configuration of Frigate, with groups, zones, masks and objects.
+- Zones and ignored areas drawn on the live picture.
+- Groups such as Inside and Outside, to look at some of the cameras only.
 
 ## Try it
 
 You need Linux with Docker Compose and cameras with RTSP.
 
 ```bash
-mkdir -p data exports && cp nvr.example.toml nvr.toml && chmod 600 nvr.toml   # then fill in your cameras
+mkdir -p data exports && cp nvr.example.toml nvr.toml && chmod 600 nvr.toml   # cameras can be added later on the web
 export NVR_RECORDINGS=/path/to/a/big/disk
 docker compose build
 docker compose run --rm record check                   # explains mistakes in the file
@@ -53,8 +56,7 @@ docker compose build                                   # downloads about 4 GB
 docker compose up -d
 ```
 
-Another model can be chosen before building, for example with `echo DETECTOR=rfdetr-m >> .env`. It is more precise, but
-read [why it is not the default](docs/adr/0003-detection-model.md) first.
+The models can be [chosen for your card](#models-for-your-card).
 
 Cameras with a second stream (`sub`) are analysed. Objects, scores, zones and masks are set in `nvr.toml`,
 [nvr.example.toml](nvr.example.toml) shows them all. Events are at <http://localhost:8080/#events>.
@@ -84,7 +86,26 @@ server = "http://127.0.0.1:8081"
 ```
 
 Everything runs on your computer. Any other server that speaks the protocol of OpenAI and understands pictures should
-work as well. Events where the model does not see the object are marked with a question mark, never deleted.
+work as well. The model gets pictures cut out of the recording, so it sees more than the detector. Events where it does
+not see the object are marked with a question mark, never deleted.
+
+### Models for your card
+
+A stronger card can use better models. Two lines in `.env` choose them before `docker compose build`:
+
+| Memory of the card | `DETECTOR=` | `DESCRIBER=` | Together they take |
+|---|---|---|---|
+| 4 GB | `dfine-s` (default) | `small` (default) | 3.0 GB |
+| 6 GB | `rfdetr-m` | `small` | 3.2 GB |
+| 8 GB and more | `rfdetr-m` | `medium` | 5.3 GB |
+
+To save more, leave `describe` out of `COMPOSE_PROFILES`: detection alone takes 0.7 to 1 GB. The memory was measured on
+an RTX 2060 Super with 8 GB, the only card tried so far.
+There is no larger choice for descriptions on purpose: models of twice the size were slower and made more mistakes.
+`DETECTOR` can also be `dfine-n`, `dfine-m`, `dfine-l` or `rfdetr-s`. Each model knows how sure it has to be, so
+`min_score` need not be changed. RF-DETR is more precise, but read [why it is not the default](docs/adr/0003-detection-model.md)
+first. What was measured: [detection](docs/reports/2026-12-23-models.md),
+[descriptions](docs/reports/2026-12-23-second-opinion.md).
 
 ### Metrics
 
@@ -93,6 +114,14 @@ password (`basic_auth` in the configuration of Prometheus).
 
 ### Cameras
 
+Add them on the page Camera setup or write them into `nvr.toml`. The first change on the web copies all cameras into
+`cameras.toml` in the data directory, and from then on that file counts instead of the `[[camera]]` sections. Deleting
+it returns to `nvr.toml`. It contains passwords and only its owner may read it; the web never shows them.
+Every user who can log in can change cameras.
+
+To come from Frigate, open Import from Frigate and choose its `config.yml`. You see what was found, and what works
+differently here, before anything is saved. Recordings and events of Frigate are not taken over.
+
 TCP is the default and the recommended way to receive cameras. With UDP a busy network or computer can lose
 single frames; `nvr` then marks the segment and continues.
 
@@ -100,6 +129,7 @@ single frames; `nvr` then marks the segment and continues.
 
 | Path | |
 |---|---|
+| `crates/import` | cameras from the configuration of Frigate |
 | `crates/config`, `crates/index` | configuration, database of segments |
 | `crates/media` | video files: writing, checking, cutting clips |
 | `crates/receive`, `crates/record` | receiving; writing, retention, recovery |
