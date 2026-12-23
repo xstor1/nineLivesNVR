@@ -20,6 +20,11 @@ the detection, and graphics cards with little memory are no obstacle.
   and no other known plate fits as well.
 - A face belongs to the most similar person, if it is similar enough and clearly more so than to anybody else. Otherwise
   it has no name. A stranger who is called Anna is worse than Anna without a name.
+- **A person is the average of their faces**, not the most similar one of them. Each face carries the light and the blur of
+  its moment, and with every picture more strangers found one that suited them. The average keeps what the faces have in
+  common. Poor faces of strangers still resemble everybody, so a face has to be at least half as clear as one that asks
+  for a name. Weights by quality, taking away what all faces share, and [AuraFace](https://huggingface.co/fal/AuraFace-v1)
+  (Apache-2.0, 249 MB) were tried and were not clearly better, see the [report](../reports/2026-12-23-plates-and-faces.md).
 - **The name belongs to the one in the event.** A picture often shows two people. Only a face at the place of a head
   within the object counts, others who were seen at that moment are left out, and two similar faces give no name. The same
   holds for plates of cars that stand behind.
@@ -31,7 +36,7 @@ the detection, and graphics cards with little memory are no obstacle.
   Once the event is deleted, only the picture is left, and one on which no face is found no longer helps.
 - **Only clear faces ask for a name:** the model for comparing has to be certain that it is a face, and there has to be
   detail around the eyes and the mouth. Both limits were chosen by looking at 51 faces from one home, so they may have to
-  change. All faces are still compared, and the filter for unknown faces finds the others.
+  change. The filter for unknown faces finds the others.
 
 ## Models
 

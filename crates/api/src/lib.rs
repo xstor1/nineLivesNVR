@@ -1537,7 +1537,7 @@ mod tests {
         );
 
         // What the analysis does then.
-        db.who_is_who(|_| (Some(1), 0.9)).unwrap();
+        db.who_is_who(|_, _| (Some(1), 0.9)).unwrap();
         let event = get("/api/events/1").await["event"]["recognised"].clone();
         assert_eq!(
             (&event["person"], &event["name"]),

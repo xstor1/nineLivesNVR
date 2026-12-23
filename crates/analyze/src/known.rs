@@ -53,7 +53,10 @@ const CERTAIN: f32 = 0.55;
 /// Pictures given by people may show smaller faces. They know who it is.
 const LEAST_GIVEN: f32 = 18.0;
 /// The second most similar person has to be clearly less similar.
-const APART: f32 = 0.04;
+const APART: f32 = 0.1;
+/// Quality from which on a face is compared. Poor faces of strangers resemble
+/// each other, and so they resemble everybody.
+const COMPARED: f32 = 0.5;
 
 pub struct Observer {
     pub path: PathBuf,
@@ -79,31 +82,61 @@ struct Experts {
 /// Numbers of a face and whose it is.
 type Sample = (i64, Vec<f32>);
 
-/// Whose face it is and how similar the most similar one is.
-fn who(samples: &[Sample], face: &[f32]) -> (Option<i64>, f32) {
-    // Somebody has said it about this very face, so there is nothing to compare.
-    if let Some((person, _)) = samples.iter().rev().find(|(_, s)| s == face) {
-        return (Some(*person), 1.0);
-    }
-    let mut people: HashMap<i64, f32> = HashMap::new();
-    for (person, sample) in samples {
-        let best = people.entry(*person).or_insert(-1.0);
-        *best = best.max(likeness(sample, face));
-    }
-    let mut best = (None, -1.0);
-    let mut second = -1.0;
-    for (person, likeness) in people {
-        if likeness > best.1 {
-            second = best.1;
-            best = (Some(person), likeness);
-        } else if likeness > second {
-            second = likeness;
+/// The faces that people have given a name.
+#[derive(Default)]
+struct Named {
+    given: Vec<Sample>,
+    /// One for each person. What the faces of one person have in common stays, and
+    /// what the light and the camera did to a single one does not.
+    average: Vec<Sample>,
+}
+
+impl Named {
+    fn new(given: Vec<Sample>) -> Self {
+        // Another model may have given another count of numbers.
+        let mut sums: HashMap<(i64, usize), Vec<f32>> = HashMap::new();
+        for (i, (person, face)) in given.iter().enumerate() {
+            if given[..i].contains(&given[i]) {
+                continue;
+            }
+            let sum = sums
+                .entry((*person, face.len()))
+                .or_insert_with(|| vec![0.0; face.len()]);
+            sum.iter_mut().zip(face).for_each(|(s, f)| *s += f);
+        }
+        let average = sums.into_iter().filter_map(|((person, _), mut sum)| {
+            let length = likeness(&sum, &sum).sqrt();
+            sum.iter_mut().for_each(|s| *s /= length);
+            (length > 1e-3).then_some((person, sum))
+        });
+        Self {
+            average: average.collect(),
+            given,
         }
     }
-    if best.1 < ALIKE || best.1 - second < APART {
-        best.0 = None;
+
+    /// Whose face it is and how similar the most similar person is.
+    fn who(&self, face: &[f32], quality: f32) -> (Option<i64>, f32) {
+        // Somebody has said it about this very face, so there is nothing to compare.
+        if let Some((person, _)) = self.given.iter().rev().find(|(_, s)| s == face) {
+            return (Some(*person), 1.0);
+        }
+        let mut best = (None, -1.0);
+        let mut second = -1.0;
+        for (person, average) in &self.average {
+            let likeness = likeness(average, face);
+            if likeness > best.1 {
+                second = best.1;
+                best = (Some(*person), likeness);
+            } else if likeness > second {
+                second = likeness;
+            }
+        }
+        if quality < COMPARED || best.1 < ALIKE || best.1 - second < APART {
+            best.0 = None;
+        }
+        best
     }
-    best
 }
 
 fn shared(a: &Area, b: &Area) -> f32 {
@@ -196,7 +229,7 @@ struct Ask<P, L, F> {
 /// be looked at does not spoil the others.
 fn examine(
     moments: &[(i64, Area)],
-    samples: &[Sample],
+    named: &Named,
     before: Look,
     mut ask: Ask<
         impl FnMut(i64, &Area) -> Result<Option<Scene>>,
@@ -236,7 +269,7 @@ fn examine(
                 read.push(*ms);
             }
             if let Some(f) = (ask.face)(&scene)? {
-                let (person, likeness) = who(samples, &f.vector);
+                let (person, likeness) = named.who(&f.vector, f.quality());
                 let new = FaceSeen {
                     time_ms: *ms,
                     jpeg: crate::thumbnail::photo_jpeg(&f.picture)?,
@@ -270,7 +303,7 @@ struct Album {
     version: Option<i64>,
     /// By the picture and its number. Nothing for a picture without a face.
     vectors: HashMap<(i64, u64), Option<Vec<f32>>>,
-    samples: Vec<Sample>,
+    named: Named,
 }
 
 impl Album {
@@ -292,7 +325,7 @@ impl Album {
         let pictures = people.pictures()?;
         let there: HashSet<_> = pictures.iter().map(|(id, _, j)| key(*id, j)).collect();
         self.vectors.retain(|key, _| there.contains(key));
-        self.samples.clear();
+        let mut given = Vec::new();
         for (id, person, jpeg) in pictures {
             let vector = self.vectors.entry(key(id, &jpeg)).or_insert_with(|| {
                 look(&jpeg).unwrap_or_else(|e| {
@@ -301,9 +334,10 @@ impl Album {
                 })
             });
             if let Some(vector) = vector {
-                self.samples.push((person, vector.clone()));
+                given.push((person, vector.clone()));
             }
         }
+        self.named = Named::new(given);
         self.version = Some(version);
         Ok(true)
     }
@@ -425,6 +459,10 @@ impl Observer {
                 let found = Photo::from_jpeg(&face.jpeg).and_then(|p| faces.look(&p, LEAST_GIVEN));
                 let quality = found.ok().flatten().map_or(0.0, |f| f.quality());
                 events.measured(event, quality)?;
+                if unmeasured.is_empty() {
+                    // Without a quality none of them could be compared.
+                    album.version = None;
+                }
             }
             if people.is_none() && self.known.exists() {
                 people = Some(People::open_read_only(&self.known)?);
@@ -440,7 +478,7 @@ impl Observer {
                     Ok(face.map(|f| f.vector))
                 };
                 if album.update(people, look)? {
-                    let changed = events.who_is_who(|v| who(&album.samples, v))?;
+                    let changed = events.who_is_who(|v, quality| album.named.who(v, quality))?;
                     lock(&self.state.analyzer).recognise.faceless = album.faceless();
                     if changed > 0 {
                         info!("{changed} faces belong to somebody else now");
@@ -463,7 +501,7 @@ impl Observer {
             let mut look = Look::default();
             if self.cameras.contains(&event.camera) {
                 self.doing.store(event.id, Ordering::Relaxed);
-                let (found, problem) = self.look(&events, &event, experts, &album.samples);
+                let (found, problem) = self.look(&events, &event, experts, &album.named);
                 self.doing.store(0, Ordering::Relaxed);
                 look = found;
                 if let Some(e) = problem {
@@ -496,7 +534,7 @@ impl Observer {
         events: &Events,
         event: &Event,
         experts: &mut Experts,
-        samples: &[Sample],
+        named: &Named,
     ) -> (Look, Option<anyhow::Error>) {
         let person = event.object == Object::Person;
         let known = || -> Result<_> {
@@ -534,7 +572,7 @@ impl Observer {
             },
         };
         let moments = moments(event, &points, &before.moments);
-        examine(&moments, samples, before, ask)
+        examine(&moments, named, before, ask)
     }
 }
 
@@ -607,6 +645,7 @@ mod tests {
             (1, vec![0.0, 1.0]),
             (2, vec![-1.0, 0.0]),
         ];
+        let who = |given: &[Sample], face: &[f32]| Named::new(given.to_vec()).who(face, 1.0);
         assert_eq!(who(&samples, &[0.0, 1.0]), (Some(1), 1.0));
         assert_eq!(who(&samples, &[-0.8, -0.6]).0, Some(2));
         assert_eq!(who(&samples[2..], &[0.6, 0.8]).0, None);
@@ -618,6 +657,39 @@ mod tests {
         assert_eq!(who(&twins, &[1.0, 0.0]), (Some(1), 1.0));
         let again = [(1, vec![1.0, 0.0]), (2, vec![1.0, 0.0])];
         assert_eq!(who(&again, &[1.0, 0.0]).0, Some(2));
+    }
+
+    #[test]
+    fn a_person_is_what_their_faces_have_in_common() {
+        // The first number is the person, the others are light and blur.
+        let anna = [
+            (1, vec![0.5, 0.866, 0.0, 0.0]),
+            (1, vec![0.5, 0.0, 0.866, 0.0]),
+        ];
+        let named = Named::new(anna.to_vec());
+        // Hardly similar to any single face, but to what they have in common.
+        let face = [0.72, 0.0, 0.0, 0.694];
+        assert!(anna.iter().all(|(_, f)| likeness(f, &face) < ALIKE));
+        assert_eq!(named.who(&face, 1.0).0, Some(1));
+        // A stranger who has nothing but the light of one picture.
+        let stranger = [0.0, 0.5, 0.0, 0.866];
+        assert!(likeness(&anna[0].1, &stranger) > ALIKE);
+        assert_eq!(named.who(&stranger, 1.0).0, None);
+        // The same face given twice does not count twice.
+        let twice = [&anna[..], &anna[..1], &anna[..1]].concat();
+        let average = |n: &Named| n.average[0].1.clone();
+        assert_eq!(average(&Named::new(twice)), average(&named));
+        // Numbers of another model, and faces that cancel each other out.
+        let odd = [(1, vec![1.0]), (2, vec![1.0, 0.0]), (2, vec![-1.0, 0.0])];
+        assert_eq!(Named::new(odd.to_vec()).who(&[0.0, 1.0], 1.0).0, None);
+    }
+
+    #[test]
+    fn a_poor_face_gets_a_name_only_from_people() {
+        let named = Named::new(vec![(1, vec![1.0, 0.0])]);
+        assert_eq!(named.who(&[0.8, 0.6], 0.6).0, Some(1));
+        assert_eq!(named.who(&[0.8, 0.6], 0.4).0, None);
+        assert_eq!(named.who(&[1.0, 0.0], 0.4), (Some(1), 1.0));
     }
 
     fn seen(text: &str, sure: f32) -> PlateSeen {
@@ -675,7 +747,7 @@ mod tests {
             plate: read,
             face: |_: &Scene| Ok(None),
         };
-        let (first, problem) = examine(&moments, &[], Look::default(), ask);
+        let (first, problem) = examine(&moments, &Named::default(), Look::default(), ask);
         assert!(problem.is_none());
         assert_eq!((pictures, &first.face), (3, &None));
         assert_eq!(first.moments, [1000, 2000]);
@@ -693,7 +765,7 @@ mod tests {
             plate: read,
             face: |_: &Scene| Ok(None),
         };
-        let (second, _) = examine(&moments[1..], &[], old, ask);
+        let (second, _) = examine(&moments[1..], &Named::default(), old, ask);
         assert_eq!((pictures, second.moments), (1, vec![500, 1000]));
         // Everything that was read counts, also the next time.
         assert!((second.plate.unwrap().votes - 1.85).abs() < 1e-6);
@@ -717,7 +789,7 @@ mod tests {
                 },
                 face: |_: &Scene| Ok(None),
             };
-            examine(&moments, &[], Look::default(), ask)
+            examine(&moments, &Named::default(), Look::default(), ask)
         };
         let (found, problem) = look(0.9);
         assert!(problem.is_some());
@@ -774,13 +846,13 @@ mod tests {
         };
         assert!(album.update(&reader, look).unwrap());
         assert!(!album.update(&reader, look).unwrap());
-        assert_eq!(album.samples, [(anna, vec![1.0])]);
+        assert_eq!(album.named.given, [(anna, vec![1.0])]);
         assert_eq!(album.faceless(), [bad]);
         writer.add_picture(anna, &[3]).unwrap();
         assert!(album.update(&reader, look).unwrap());
-        assert_eq!((album.samples.len(), looks.get()), (2, 3));
+        assert_eq!((album.named.given.len(), looks.get()), (2, 3));
         writer.remove(anna).unwrap();
         assert!(album.update(&reader, look).unwrap());
-        assert!(album.samples.is_empty() && album.faceless().is_empty());
+        assert!(album.named.given.is_empty() && album.faceless().is_empty());
     }
 }

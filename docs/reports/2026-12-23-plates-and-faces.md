@@ -1,8 +1,8 @@
 # Reading number plates and recognising faces
 
 23 December 2026, i5-10600, on the processor with 2 threads. Measured with the program itself
-(`cargo run --release -p recognise --example measure`) on published pictures. **No pictures of security cameras were
-measured**, so nothing here says how often it works at night, in rain or from a steep angle.
+(`cargo run --release -p recognise --example measure`) on published pictures. **Number plates were not measured on
+security cameras**, so nothing here says how often reading works at night, in rain or from a steep angle.
 
 ## Number plates
 
@@ -39,6 +39,35 @@ Nobody was mixed up at any size. So faces below 30 pixels are left out. That tri
 cutting out faces, which is why 123 pixels give less than the table above.
 
 These are photographs of well-known people, mostly from the front. A camera under the roof sees the top of a head.
+
+### On security cameras
+
+At first a face belonged to the person with the most similar single picture. That worked badly on real cameras, so it is
+now compared with the average of all pictures of a person. The second person has to be less similar by 0.1 instead of 0.04,
+and a face with a quality below 0.5 gets no name. The limit of 0.4 stayed.
+
+| | the most similar picture | the average |
+|---|---|---|
+| 26 faces of two people from one home: right name | 5 | 9 |
+| wrong name | 1 | 0 |
+| no name | 20 | 17 |
+| strangers in a hall, MEVA clips, 137 faces: got a name | 31 | 5 |
+| strangers in a doorway, ChokePoint, 1799 faces | 8 | 0 |
+| strangers, photographs made as poor as those of cameras, 1595 faces | 4 | 2 |
+
+The 26 faces had been named by hand, and each was compared with the 25 others. The strangers were compared with these two
+people. What this does not show:
+
+- The rule was chosen on the same faces, so the results are flattered. Two people and one home are few.
+- The 137 faces are only some people, seen many times from far away and from the side. They were much harder than the
+  others. The name of a stranger stays possible.
+- **It needs several pictures.** With one picture of each person 2 % of the clear faces at home got their name, with three
+  15 %, with five 24 %.
+- On ChokePoint, where 25 people walk towards the camera, 98.5 % were recognised with three pictures, and 0.5 % of the
+  strangers got a name. The most similar picture gave 98.8 % and 0.8 %, so the average helps where pictures are poor.
+- The faces of ChokePoint went through the same models, but not through this program.
+
+The [ChokePoint dataset](https://zenodo.org/records/815657) is CC BY-NC 4.0 and was used for measuring only.
 
 ## In an installation
 

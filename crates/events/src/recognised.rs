@@ -266,19 +266,20 @@ impl Events {
         tx.commit()
     }
 
-    /// Decides again who all the faces belong to. Returns how many changed.
-    pub fn who_is_who(&mut self, who: impl Fn(&[f32]) -> (Option<i64>, f32)) -> Result<usize> {
+    /// Decides again who all the faces belong to, from their numbers and their
+    /// quality. Returns how many changed.
+    pub fn who_is_who(&mut self, who: impl Fn(&[f32], f32) -> (Option<i64>, f32)) -> Result<usize> {
         // Comparing takes a while, so nobody has to wait for it.
         let mut changed = Vec::new();
         {
             let mut statement = self
                 .conn
-                .prepare("SELECT event, vector, person FROM face")?;
+                .prepare("SELECT event, vector, person, quality FROM face")?;
             let mut rows = statement.query([])?;
             while let Some(row) = rows.next()? {
                 let vector: Vec<u8> = row.get(1)?;
                 let before: Option<i64> = row.get(2)?;
-                let (person, likeness) = who(&from_bytes(&vector));
+                let (person, likeness) = who(&from_bytes(&vector), row.get(3)?);
                 if person != before {
                     changed.push((row.get::<_, i64>(0)?, person, likeness));
                 }
@@ -443,7 +444,7 @@ mod tests {
         events.looked(1, &found).unwrap();
         // The store writes while the faces are being compared.
         let store = std::cell::RefCell::new(&mut store);
-        let who = |_: &[f32]| {
+        let who = |_: &[f32], _: f32| {
             let event = seen(2, Object::Person, None);
             store.borrow_mut().apply(&[event]).unwrap();
             (Some(7), 0.9)
@@ -519,8 +520,8 @@ mod tests {
             .unwrap();
         // Somebody is given a name.
         let anna = |v: &[f32]| (v[0] > 0.5).then_some(7);
-        assert_eq!(events.who_is_who(|v| (anna(v), v[0])).unwrap(), 1);
-        assert_eq!(events.who_is_who(|v| (anna(v), v[0])).unwrap(), 0);
+        assert_eq!(events.who_is_who(|v, _| (anna(v), v[0])).unwrap(), 1);
+        assert_eq!(events.who_is_who(|v, _| (anna(v), v[0])).unwrap(), 0);
         let ids = |change: &dyn Fn(&mut Filter)| {
             let mut filter = Filter {
                 limit: 9,
