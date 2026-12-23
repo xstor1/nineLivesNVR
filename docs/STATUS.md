@@ -92,6 +92,9 @@ Frigate is switched off. The numbers below come from the first half hour, so the
   before it followed objects, so a cat that the model took for a person now and then was left with only those votes. Now
   everything votes and the choice comes after. And the model itself was often wrong, so the server now uses RF-DETR
   Medium ([measurement](reports/2026-12-23-models.md), [decision](adr/0003-detection-model.md)).
+- **One person made dozens of events**, and a coat, a bag and flower pots were reported again and again. Who is seen at
+  the same place again within 30 s now continues the event, and what only stands where an event ended is not reported
+  again until it was gone for an hour ([rules](adr/0004-tracker.md)).
 - The accuracy of detection on these cameras has **not been measured**, because nobody has annotated their pictures.
 
 ## The web since then
