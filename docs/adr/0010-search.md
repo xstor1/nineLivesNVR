@@ -34,6 +34,11 @@ are first. If more than 20,000 wait, the oldest are dropped and counted.
 once. An event is as similar as the best of its pictures; the scene counts for a tenth less, because an object that
 fits is a better answer than an object that merely was in a fitting place.
 
+**Examples instead of words.** An event can be compared with others, and answers *same* and *different* change the question:
+the middle of what is the same, minus half of the middle of what is not. The half was
+[measured](../reports/2026-12-23-similar.md). Something drawn around in a picture is turned into a vector by the same model on
+request, by the thread that does it for events, so it is not loaded twice. The picture is not kept.
+
 **Where vectors are kept.** In `events.db`, as 8-bit numbers, about 800 bytes for a picture. A search compares all
 vectors that pass the filter. With 400,000 vectors, 100,000 events, that takes 0.26 s.
 

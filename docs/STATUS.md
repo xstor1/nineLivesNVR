@@ -204,6 +204,11 @@ phone, light and dark, and in Safari of an iPhone simulator:
 - With a rule for *When away*, a webhook got nothing in a minute at home, four messages in 50 s away and nothing in 50 s of a
   pause. People walked in front of the cameras all the time.
 
+**Similar events** can be refined with what is the same and what is different, they start from anything drawn around in a picture,
+and make a trail from camera to camera. Tried with simulated cameras in Chromium, on the width of a phone as well: an answer
+came in 16 to 43 ms, for a drawn picture in 0.15 to 0.43 s, with 300 events. On real cameras the search itself was
+[measured](reports/2026-12-23-similar.md) and finds the same person on another camera badly; answers help, but not enough.
+
 **Playing together** got a row of events for each camera, up to 16 cameras of which four play, a large picture that follows what
 happens, playing without quiet times, and saving from all cameras at once. Tried with eight simulated cameras in Chromium:
 four played, the clock ran 22 s in 22.2 s and 26 s in 26.2 s while the players changed, and the large picture went to the

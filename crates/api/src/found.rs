@@ -3,11 +3,12 @@
 use std::time::Duration;
 
 use axum::Json;
+use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::IntoResponse;
 use config::Object;
-use events::{Event, Events, Filter};
+use events::{Event, Events, Examples, Filter};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::OwnedSemaphorePermit;
@@ -23,6 +24,8 @@ const MAX_NAMES: usize = 200;
 /// The nights of two months.
 const MAX_PERIODS: usize = 62;
 const MAX_WORDS: usize = 8;
+/// Nobody presses more buttons than this for one question.
+const MAX_EXAMPLES: usize = 100;
 const MAX_OVERVIEW_MS: i64 = 100 * DAY_MS;
 /// More than fits on a screen.
 const MAX_PARTS: i64 = 2500;
@@ -62,9 +65,11 @@ pub struct Wanted {
     /// What should be in the picture, in English. The most similar events come
     /// first and there are no further pages.
     text: Option<String>,
-    /// Number of an event. Those with the most similar object come first, also
+    /// Numbers of events. Those with the most similar object come first, also
     /// without further pages.
-    like: Option<i64>,
+    like: Option<String>,
+    /// Numbers of events that look similar and are something else.
+    unlike: Option<String>,
     /// All of these words have to be in the description.
     words: Option<String>,
     /// Numbers of people, or `unknown` for faces without a name, or `clear` for those
@@ -87,6 +92,15 @@ fn names(list: Option<&str>) -> Result<Vec<&str>, Failure> {
 }
 
 /// Two numbers with a dash between them.
+fn numbers(list: Option<&str>) -> Result<Vec<i64>, Failure> {
+    let numbers = names(list)?.into_iter().map(|n| n.parse().map_err(|_| BAD));
+    let numbers: Vec<_> = numbers.collect::<Result<_, _>>()?;
+    if numbers.len() > MAX_EXAMPLES {
+        return Err(BAD);
+    }
+    Ok(numbers)
+}
+
 fn pair(text: &str) -> Option<(i64, i64)> {
     let (a, b) = text.split_once('-')?;
     Some((a.parse().ok()?, b.parse().ok()?))
@@ -110,6 +124,14 @@ fn words(text: &str) -> Vec<String> {
 }
 
 impl Wanted {
+    fn examples(&self) -> Result<Examples, Failure> {
+        Ok(Examples {
+            like: numbers(self.like.as_deref())?,
+            unlike: numbers(self.unlike.as_deref())?,
+            look: None,
+        })
+    }
+
     fn filter(&self) -> Result<Filter, Failure> {
         let object = |name: &str| Object::from_name(name).ok_or(BAD);
         let event = |text: &Option<String>| match text {
@@ -181,17 +203,8 @@ pub async fn list(
     if !text.is_empty() {
         return search(&app, filter, text).await;
     }
-    if let Some(like) = wanted.like {
-        if filter.before.is_some() || filter.after.is_some() {
-            return Err(BAD);
-        }
-        let turn = turn(&app).await?;
-        let run = move |db: &Events| {
-            let _turn = &turn;
-            db.alike(&filter, like)
-        };
-        let found = app.search.query(run).await?.ok_or(NOT_YET)?;
-        return Ok(ranked(&app, found).await);
+    if wanted.like.is_some() {
+        return compare(&app, filter, wanted.examples()?).await;
     }
     // Only little words, which are in every description.
     if wanted.words.is_some() && filter.words.is_empty() {
@@ -219,6 +232,35 @@ pub async fn list(
         .map(|e| format!("{}-{}", e.start_ms, e.id));
     let events = named(&app, events).await;
     Ok(Json(json!({ "events": events, "next": next })))
+}
+
+async fn compare(app: &Shared, filter: Filter, by: Examples) -> Result<Json<Value>, Failure> {
+    if filter.before.is_some() || filter.after.is_some() {
+        return Err(BAD);
+    }
+    let turn = turn(app).await?;
+    let run = move |db: &Events| {
+        let _turn = &turn;
+        db.alike(&filter, &by)
+    };
+    let found = app.search.query(run).await?.ok_or(NOT_YET)?;
+    Ok(ranked(app, found).await)
+}
+
+/// The same for something that was drawn around in a picture, which nobody has to have
+/// detected. The picture is only looked at and not kept.
+pub async fn compare_picture(
+    State(app): State<Shared>,
+    Query(wanted): Query<Wanted>,
+    picture: Bytes,
+) -> Result<Json<Value>, Failure> {
+    if !picture.starts_with(&question::JPEG) {
+        return Err(Failure(StatusCode::BAD_REQUEST, "not a JPEG"));
+    }
+    let (filter, mut by) = (wanted.filter()?, wanted.examples()?);
+    let socket = app.config().storage.questions_socket();
+    by.look = Some(ask(&socket, &picture).await?);
+    compare(&app, filter, by).await
 }
 
 impl Wanted {
@@ -312,7 +354,7 @@ async fn search(app: &Shared, filter: Filter, text: &str) -> Result<Json<Value>,
         return Err(BAD);
     }
     let turn = turn(app).await?;
-    let vector = ask(&app.config().storage.questions_socket(), text).await?;
+    let vector = ask(&app.config().storage.questions_socket(), text.as_bytes()).await?;
     let run = move |db: &Events| {
         let _turn = &turn;
         db.find(&filter, &vector)

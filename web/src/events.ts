@@ -1,6 +1,7 @@
 /** What the list of events needs and no browser is involved in. */
 
 import type { Found, Mark, Overview, Page } from "./api.ts";
+import { spotFrom } from "./spot.ts";
 import {
   dayName,
   MINUTE,
@@ -57,8 +58,12 @@ export interface Choice {
   long?: number;
   /** What should be in the picture. */
   text?: string;
-  /** Number of an event. What looks most like it comes first. */
-  like?: number;
+  /** Numbers of events. What looks most like them comes first. */
+  like?: number[];
+  /** Numbers of events that are something else. */
+  unlike?: number[];
+  /** Something drawn around in a picture, see `spot.ts`. */
+  spot?: string;
   /** Without events the language model doubts. */
   sure?: boolean;
   /** Number of a known person, or "unknown" for faces without a name. */
@@ -91,6 +96,10 @@ export const hoursText = (minutes: number): string => `${two(Math.floor(minutes 
 export function parseChoice(address: string): Choice {
   const values = new URLSearchParams(address);
   const list = (name: string) => (values.get(name) ?? "").split(",").filter(Boolean);
+  const numbers = (name: string) => {
+    const all = list(name).filter((n) => /^\d{1,15}$/.test(n)).map(Number);
+    return all.length ? [...new Set(all)].slice(0, MOST_EXAMPLES) : undefined;
+  };
   let [day, until] = [parseDay(values.get("day") ?? ""), parseDay(values.get("until") ?? "")];
   if (day !== undefined && until !== undefined && until < day) [day, until] = [until, day];
   return {
@@ -102,7 +111,9 @@ export function parseChoice(address: string): Choice {
     hours: parseHours(values.get("hours") ?? ""),
     long: Math.floor(Math.max(Number(values.get("long")) || 0, 0)) || undefined,
     text: values.get("text")?.trim() || undefined,
-    like: Number(/^\d{1,15}$/.exec(values.get("like") ?? "")?.[0]) || undefined,
+    like: numbers("like"),
+    unlike: numbers("unlike"),
+    spot: spotFrom(values.get("spot") ?? "") && (values.get("spot") ?? undefined),
     sure: values.has("sure") || undefined,
     person: /^(\d+|unknown)$/.exec(values.get("person") ?? "")?.[0],
     plate: values.get("plate")?.trim() || undefined,
@@ -116,10 +127,12 @@ export function dateText(ms: number): string {
 }
 
 export function choiceAddress(choice: Choice): string {
-  const { objects, cameras, zone, day, until, hours, long, text: question, like, sure, person, plate } = choice;
+  const { objects, cameras, zone, day, until, hours, long, text: question, like, unlike, spot, sure, person, plate } = choice;
   const values = new URLSearchParams();
   if (question) values.set("text", question);
-  if (like) values.set("like", String(like));
+  if (spot) values.set("spot", spot);
+  if (like) values.set("like", like.join(","));
+  if (unlike) values.set("unlike", unlike.join(","));
   if (objects.length) values.set("object", objects.join(","));
   if (cameras.length) values.set("camera", cameras.join(","));
   if (zone) values.set("zone", zone);
@@ -130,15 +143,40 @@ export function choiceAddress(choice: Choice): string {
   if (sure) values.set("sure", "1");
   if (person) values.set("person", person);
   if (plate) values.set("plate", plate);
-  const text = values.toString().replaceAll("%2C", ",").replaceAll("%3A", ":");
+  const text = values.toString().replaceAll("%2C", ",").replaceAll("%3A", ":").replaceAll("%40", "@");
   return text && `?${text}`;
 }
 
 /** Whether the best results come first instead of the newest. Such a list has no further pages. */
-export const isRanked = ({ text, like }: Choice): boolean => text !== undefined || like !== undefined;
+export const isRanked = (choice: Choice): boolean => choice.text !== undefined || isCompared(choice);
+/** With examples. A description that is typed then counts instead. */
+export const isCompared = ({ text, like, spot }: Choice): boolean =>
+  text === undefined && (like !== undefined || spot !== undefined);
+
+/** The server takes no more. */
+const MOST_EXAMPLES = 100;
+/** Says of an event that it fits, that it does not, or nothing any more. */
+export function exemplify(choice: Choice, id: number, fits?: boolean): Choice {
+  const change = (list: number[] | undefined, add: boolean) => {
+    const others = (list ?? []).filter((i) => i !== id);
+    const all = add ? [...others, id].slice(-MOST_EXAMPLES) : others;
+    return all.length ? all : undefined;
+  };
+  return { ...choice, like: change(choice.like, fits === true), unlike: change(choice.unlike, fits === false) };
+}
+
+/** Whoever was seen somewhere is soon seen by the camera beside it. */
+const NEARBY = 5 * MINUTE;
+/** What cameras saw shortly before and after the examples. */
+export function nearbyQuery(choice: Choice, seen: Range[]): string {
+  const values = new URLSearchParams(choiceQuery({ ...choice, like: undefined, unlike: undefined, spot: undefined }, 0));
+  const times = seen.slice(-MOST_DAYS).map(([a, b]) => `${Math.floor(a - NEARBY)}-${Math.ceil(b + NEARBY)}`);
+  values.set("periods", times.join(","));
+  return values.toString().replaceAll("%2C", ",");
+}
 
 /** Leads to what looks like this event. People are not compared with cars. */
-export const similarLink = (e: Found): string => `#events${choiceAddress({ objects: [e.object], cameras: [], like: e.id })}`;
+export const similarLink = (e: Found): string => `#events${choiceAddress({ objects: [e.object], cameras: [], like: [e.id] })}`;
 
 /** How many days are searched if only hours are chosen. */
 export const DAYS = 31;
@@ -177,10 +215,14 @@ export function cutTo({ day, until, hours }: Choice): number | undefined {
 
 /** The same choice as the server understands it. */
 export function choiceQuery(choice: Choice, now: number): string {
-  const { objects, cameras, zone, long, text, like, sure, person, plate } = choice;
+  const { objects, cameras, zone, long, text, like, unlike, spot, sure, person, plate } = choice;
   const values = new URLSearchParams();
   if (text) values.set("text", text);
-  else if (like) values.set("like", String(like));
+  else if (isCompared(choice)) {
+    if (spot) values.set("spot", spot);
+    if (like) values.set("like", like.join(","));
+    if (unlike) values.set("unlike", unlike.join(","));
+  }
   if (objects.length) values.set("object", objects.join(","));
   if (cameras.length) values.set("camera", cameras.join(","));
   if (zone) values.set("zone", zone);
@@ -190,7 +232,7 @@ export function choiceQuery(choice: Choice, now: number): string {
   if (sure) values.set("hide_doubtful", "true");
   if (person) values.set("person", person);
   if (plate) values.set("plate", plate);
-  return values.toString().replaceAll("%2C", ",");
+  return values.toString().replaceAll("%2C", ",").replaceAll("%40", "@");
 }
 
 /** The night that ended this morning, or the one before if this one has only begun. */

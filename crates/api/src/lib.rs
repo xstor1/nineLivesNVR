@@ -168,7 +168,11 @@ fn allowed(request: &Request) -> bool {
     let path = request.uri().path();
     match *request.method() {
         Method::GET | Method::HEAD => !path.starts_with("/api/settings"),
-        _ => matches!(path, "/api/login" | "/api/logout" | "/api/seen"),
+        // Comparing a picture is a question, only too long for an address.
+        _ => matches!(
+            path,
+            "/api/login" | "/api/logout" | "/api/seen" | "/api/events/alike"
+        ),
     }
 }
 
@@ -600,6 +604,10 @@ fn router(config: Config, place: Place, web: &FilePath) -> Result<(Router, Share
         .route("/api/cameras/{camera}/live", get(live_view))
         .route("/api/events", get(found::list))
         .route("/api/events/marks", get(found::marks))
+        .route(
+            "/api/events/alike",
+            post(found::compare_picture).layer(DefaultBodyLimit::max(question::LARGEST_PICTURE)),
+        )
         .route("/api/activity", get(found::activity))
         .route("/api/events/{id}", get(found::one))
         .route("/api/events/{id}/thumbnail.jpg", get(found::thumbnail))
@@ -755,7 +763,7 @@ mod tests {
             method: &str,
             uri: &str,
             headers: &[(&str, &str)],
-            body: &str,
+            body: impl AsRef<[u8]>,
         ) -> Answer {
             let mut request = Request::builder().method(method).uri(uri);
             if !headers.iter().any(|h| h.0 == "host") {
@@ -764,7 +772,7 @@ mod tests {
             for (name, value) in headers {
                 request = request.header(*name, *value);
             }
-            let request = request.body(Body::from(body.to_owned())).unwrap();
+            let request = request.body(Body::from(body.as_ref().to_vec())).unwrap();
             let response = self.router.clone().oneshot(request).await.unwrap();
             let (parts, body) = response.into_parts();
             let bytes = axum::body::to_bytes(body, 1 << 20).await.unwrap();
@@ -1385,11 +1393,11 @@ mod tests {
         let listener = tokio::net::UnixListener::bind(socket).unwrap();
         tokio::spawn(async move {
             while let Ok((mut stream, _)) = listener.accept().await {
-                let mut question = String::new();
-                stream.read_to_string(&mut question).await.unwrap();
-                let answer: &[u8] = match question.as_str() {
-                    "brown dog" => br#"{"vector":[0.0,1.0]}"#,
-                    "nonsense" => b"{",
+                let mut question = Vec::new();
+                stream.read_to_end(&mut question).await.unwrap();
+                let answer: &[u8] = match question.as_slice() {
+                    b"brown dog" | b"\xff\xd8dog" => br#"{"vector":[0.0,1.0]}"#,
+                    b"nonsense" => b"{",
                     _ => br#"{"error":"broken"}"#,
                 };
                 stream.write_all(answer).await.unwrap();
@@ -1447,6 +1455,31 @@ mod tests {
         assert_eq!(ids("/api/events?like=1&object=dog").await.len(), 1);
         let a = f.get("/api/events?like=77").await;
         assert_eq!(a.status, StatusCode::CONFLICT);
+        // Not like the second one, so what looks like both comes later.
+        let found = ids("/api/events?like=1&unlike=2").await;
+        assert_eq!(found.iter().map(|f| f.0).collect::<Vec<_>>(), [3]);
+        assert!(found[0].1 < 0.8, "{found:?}");
+        for wrong in ["like=x", "like=1&unlike=,-", "like=1,2,"] {
+            let a = f.get(&format!("/api/events?{wrong}")).await;
+            let good = wrong.ends_with("2,");
+            assert_eq!(a.status == StatusCode::OK, good, "{wrong}");
+        }
+        let picture = async |query: &str, picture: &str| {
+            let uri = format!("/api/events/alike?{query}");
+            let headers = [("content-type", "image/jpeg")];
+            let body = [&question::JPEG, picture.as_bytes()].concat();
+            f.send("POST", &uri, &headers, body).await
+        };
+        let a = picture("object=dog", "dog").await;
+        assert_eq!(a.status, StatusCode::OK, "{}", a.body);
+        let value: serde_json::Value = serde_json::from_str(&a.body).unwrap();
+        assert_eq!(value["events"][0]["id"], 2);
+        assert_eq!(value["events"].as_array().unwrap().len(), 1);
+        let a = picture("", "cat").await;
+        assert_eq!(a.status, StatusCode::UNPROCESSABLE_ENTITY);
+        let headers = [("content-type", "image/jpeg")];
+        let a = f.send("POST", "/api/events/alike", &headers, "GIF").await;
+        assert_eq!(a.status, StatusCode::BAD_REQUEST);
         let a = f.get("/api/events?like=1&before=1-1").await;
         assert_eq!(a.status, StatusCode::BAD_REQUEST);
         let long = "x".repeat(301);
@@ -1928,6 +1961,9 @@ mod tests {
         }
         let seen = json!({ "until_ms": 5 });
         assert_eq!(as_user(&ben, "PUT", "/api/seen", seen).await, 200);
+        // Asked, and refused only because this is no picture.
+        let alike = "/api/events/alike";
+        assert_eq!(as_user(&ben, "POST", alike, json!({})).await, 400);
         for (method, uri) in [
             ("GET", "/api/settings"),
             ("GET", "/api/settings/cameras"),

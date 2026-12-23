@@ -29,7 +29,7 @@ pub use overview::Mark;
 pub use people::{KnownPlate, People, Person, plain_plate, same_plate};
 use recognised::CLEAR;
 pub use recognised::{FaceSeen, Look, PlateSeen, Recognised};
-pub use search::{MOST_PICTURES, Picture};
+pub use search::{Examples, MOST_PICTURES, Picture};
 pub use status::{
     AnalyzerStatus, DescribeStatus, DetectState, DetectStatus, Histogram, RecogniseStatus,
     SearchStatus,

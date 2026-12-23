@@ -86,9 +86,18 @@ draw over a place: a door, a parked car, a parcel. The page then shows, instead 
   came and went again between two of the pictures it looks at, 45 minutes apart in a day, can be missed; a shorter time
   finds it.
 
-*Similar*, on a card in the list and beside an event that is being played, finds what looks most like that event, on all
-cameras: the same car on another day, or somebody in the same coat. It compares looks, not faces, so it is a way to look
-through many events quickly and no proof.
+**What looks like this.** *Similar*, on a card in the list and beside an event that is being played, finds what looks most
+like that event, on all cameras. For something that is no event, draw around it in a picture, live or in a recording, and
+press *Find similar*: a bag, a van, somebody the detection has missed.
+
+Then say of what you see whether it is the *Same* or *Different*. Each answer makes the search better, and what is the same
+is put in order of time at the top: when it was where. *Just before and after* shows what all cameras saw within five minutes
+of that, which is where somebody is found most easily. *Side by side* plays the cameras of this trail together. The address
+of the page holds the answers, so it can be kept as a bookmark; a picture you have drawn around is only known to the browser
+in which you did it.
+
+It compares looks, not faces, and no more than roughly: it knows a man in dark clothes, but not which one. Expect to need
+your answers, and do not take the order for a proof. [How good it is](reports/2026-12-23-similar.md) was measured.
 
 ## Descriptions
 

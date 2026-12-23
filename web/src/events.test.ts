@@ -7,8 +7,10 @@ import {
   choiceQuery,
   cutTo,
   detectionTrouble,
+  exemplify,
   glance,
   hasRecording,
+  isCompared,
   isEmpty,
   isGoingOn,
   isRanked,
@@ -19,6 +21,7 @@ import {
   merge,
   nameOf,
   namesOf,
+  nearbyQuery,
   parseChoice,
   parseDay,
   periods,
@@ -73,7 +76,9 @@ test("a choice survives the address", () => {
     hours: [22 * 60, 6 * 60 + 30] as [number, number],
     long: 10,
     text: "café & dog",
-    like: 7,
+    like: [7, 9],
+    unlike: [8],
+    spot: "gate@1700",
     sure: true,
     person: "3",
     plate: "1AB",
@@ -81,7 +86,7 @@ test("a choice survives the address", () => {
   const address = choiceAddress(choice);
   assert.equal(
     address,
-    "?text=caf%C3%A9+%26+dog&like=7&object=person,dog&camera=gate,yard&zone=back+yard&day=2026-12-05&until=2026-12-07&hours=22:00-06:30&long=10&sure=1&person=3&plate=1AB",
+    "?text=caf%C3%A9+%26+dog&spot=gate@1700&like=7,9&unlike=8&object=person,dog&camera=gate,yard&zone=back+yard&day=2026-12-05&until=2026-12-07&hours=22:00-06:30&long=10&sure=1&person=3&plate=1AB",
   );
   assert.deepEqual(parseChoice(address.slice(1)), choice);
   assert.equal(choiceAddress({ objects: [], cameras: [] }), "");
@@ -90,10 +95,31 @@ test("a choice survives the address", () => {
 test("similar events are asked for by the number of one", () => {
   assert.equal(similarLink(event(12, 0, { object: "dog" })), "#events?like=12&object=dog");
   const choice = parseChoice("like=12&object=dog");
-  assert.deepEqual([choice.like, isRanked(choice), choiceQuery(choice, 0)], [12, true, "like=12&object=dog"]);
+  assert.deepEqual([choice.like, isRanked(choice), choiceQuery(choice, 0)], [[12], true, "like=12&object=dog"]);
   // A description that is typed then counts instead.
   assert.equal(choiceQuery({ ...choice, text: "brown dog" }, 0), "text=brown+dog&object=dog");
   assert.deepEqual([parseChoice("like=-3").like, parseChoice("like=x").like, isRanked(parseChoice("object=dog"))], [undefined, undefined, false]);
+});
+
+test("examples are added, changed and taken back", () => {
+  const start = parseChoice("like=12&object=dog");
+  const two = exemplify(start, 13, true);
+  assert.deepEqual([two.like, two.unlike], [[12, 13], undefined]);
+  const not = exemplify(exemplify(two, 14, false), 13, false);
+  assert.deepEqual([not.like, not.unlike], [[12], [14, 13]]);
+  assert.equal(choiceQuery(not, 0), "like=12&unlike=14,13&object=dog");
+  const none = exemplify(exemplify(exemplify(not, 12), 13), 14);
+  assert.deepEqual([none.like, none.unlike, isCompared(none)], [undefined, undefined, false]);
+  // A drawn picture needs no event.
+  assert.ok(isCompared(parseChoice("spot=gate@1700")) && isRanked(parseChoice("spot=gate@1700")));
+  assert.equal(choiceQuery(parseChoice("spot=gate@1700&unlike=3"), 0), "spot=gate@1700&unlike=3");
+  assert.equal(parseChoice("spot=../x").spot, undefined);
+  assert.deepEqual(parseChoice("like=3,x,3,4").like, [3, 4]);
+});
+
+test("what happened around the examples is asked for without them", () => {
+  const choice = parseChoice("like=12&unlike=3&object=dog&camera=gate");
+  assert.equal(nearbyQuery(choice, [[1_000_000, 1_010_000.5]]), "object=dog&camera=gate&periods=700000-1310001");
 });
 
 test("nonsense in the address is ignored", () => {
