@@ -72,6 +72,9 @@ COPY LICENSE THIRD_PARTY.md /usr/share/doc/nvr/
 COPY --from=web /licences /usr/share/doc/nvr/licences
 # A new volume takes over these rights, whichever user the containers run as.
 RUN mkdir -m 1777 /go2rtc
+# Otherwise the C library keeps memory for each thread after it is no longer needed: half of what recording takes, and in
+# the analysis the 350 MB of the model for questions.
+ENV MALLOC_ARENA_MAX=2 MALLOC_MMAP_THRESHOLD_=1048576 MALLOC_TRIM_THRESHOLD_=1048576
 USER 1000:1000
 ENTRYPOINT ["nvr"]
 
@@ -86,8 +89,6 @@ COPY --from=search /search /usr/share/nvr/models/search
 COPY --from=details /details /usr/share/nvr/models/details
 # The root directory is read-only, so there is no place for a cache.
 ENV CUDA_CACHE_DISABLE=1
-# Otherwise the C library keeps the 350 MB of the model for questions after it has been forgotten.
-ENV MALLOC_ARENA_MAX=2 MALLOC_MMAP_THRESHOLD_=1048576 MALLOC_TRIM_THRESHOLD_=1048576
 USER 1000:1000
 
 # A small language model that understands pictures, and a server for it. Vulkan

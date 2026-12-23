@@ -178,6 +178,16 @@ Found in use on the same day: a face with a new name stayed among those without 
 some faces were not recognised on their own picture. The same face could be stored several times. Blurred faces are not
 offered any more.
 
+**Recognising faces works badly on these cameras so far.** 26 faces of two people had been named by hand. Each was
+compared with the 25 others: 5 got the right name, 1 the wrong one and 20 none. Comparing with an average of all faces of a
+person, weighted by how clear they are, looked better in a trial, but its limits need pictures of strangers and more than
+two people. It is not built.
+
+**Memory of recording:** in the first half an hour with 16 real cameras it grew from 113 to 126 MB and then stood still for
+8 minutes. The C library keeps memory for each thread. With the settings that the analysis already had, two recorders side
+by side on the same 16 simulated 4K streams took 34 instead of 62 MB after 7 minutes, with the same processor time (14.7
+and 14.4 % of a thread). Not measured over days.
+
 ## Results of M2
 
 Measured on the reference machine below with 16 simulated cameras, beside a running production Frigate.
