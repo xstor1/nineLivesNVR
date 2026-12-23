@@ -12,6 +12,7 @@ mod metrics;
 mod playlist;
 mod question;
 mod still;
+mod storage;
 
 use std::path::{Path as FilePath, PathBuf};
 use std::sync::Arc;
@@ -56,6 +57,9 @@ struct App {
     login_queue: Arc<Semaphore>,
     live: Arc<Semaphore>,
     index: Arc<Database<Index>>,
+    /// The same again for adding up, which takes longer.
+    disk: Arc<Database<Index>>,
+    usage: storage::Known,
     events: Arc<Database<Events>>,
     /// The same again: searching takes longer and nothing else should wait.
     search: Arc<Database<Events>>,
@@ -405,6 +409,8 @@ fn router(config: Config, web: &FilePath) -> Result<Router> {
         login_queue: Arc::new(Semaphore::new(1)),
         live: Arc::new(Semaphore::new(MAX_LIVE)),
         index: Database::new(config.storage.recorder_db(), Index::open_read_only),
+        disk: Database::new(config.storage.recorder_db(), Index::open_read_only),
+        usage: storage::Known::default(),
         events: Database::new(config.storage.events_db(), Events::open_read_only),
         search: Database::new(config.storage.events_db(), Events::open_read_only),
         questions: Arc::new(Semaphore::new(2)),
@@ -418,6 +424,8 @@ fn router(config: Config, web: &FilePath) -> Result<Router> {
         .route("/api/login", post(log_in))
         .route("/api/logout", post(log_out))
         .route("/api/cameras", get(cameras))
+        .route("/api/storage", get(storage::storage))
+        .route("/api/cameras/{camera}/areas", get(areas))
         .route("/api/cameras/{camera}/recordings", get(recordings))
         .route("/api/cameras/{camera}/playlist.m3u8", get(hls))
         .route("/api/cameras/{camera}/clip.mp4", get(clip::clip))
@@ -435,6 +443,20 @@ fn router(config: Config, web: &FilePath) -> Result<Router> {
         .layer(DefaultBodyLimit::max(16 << 10))
         .layer(middleware::from_fn_with_state(app.clone(), guard))
         .with_state(app))
+}
+
+/// Where a camera looks for something and where not, to draw it over the picture.
+async fn areas(
+    State(app): State<Shared>,
+    Path(camera): Path<String>,
+) -> Result<impl IntoResponse, Failure> {
+    let camera = app.config.cameras.iter().find(|c| c.name == camera);
+    let detect = camera.and_then(|c| c.detect.as_ref()).ok_or(NOT_FOUND)?;
+    Ok(Json(json!({
+        "zones": detect.zones,
+        "masks": detect.masks,
+        "only_zones": detect.only_zones,
+    })))
 }
 
 /// Serves until SIGTERM or SIGINT.
@@ -1047,12 +1069,66 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn tells_what_the_recordings_take() {
+        let f = Fixture::new("keep_days=30\nmax_gb=2");
+        // Of a camera that was removed from the configuration.
+        let old = Segment {
+            camera: "old".into(),
+            start_ms: now_ms() - 60_000,
+            bytes: 500,
+            ..Segment::default()
+        };
+        let mut index = Index::open(&f.dir.path().join("recorder.db")).unwrap();
+        index.save([&old]).unwrap();
+        let a: serde_json::Value = serde_json::from_str(&f.get("/api/storage").await.body).unwrap();
+        assert_eq!(a["max_bytes"], 2_000_000_000_u64);
+        let of = |i: usize| {
+            let c = &a["cameras"][i];
+            let number = |name: &str| c[name].as_f64();
+            (
+                c["title"].as_str().map(str::to_owned),
+                number("bytes"),
+                number("day_bytes"),
+                number("keep_days"),
+            )
+        };
+        assert_eq!(
+            of(0),
+            (Some("Gate".into()), Some(1000.0), Some(0.0), Some(30.0))
+        );
+        assert_eq!(of(1), (None, Some(500.0), Some(500.0), Some(30.0)));
+    }
+
+    #[tokio::test]
+    async fn shows_the_areas_of_a_camera() {
+        let camera = "[[camera]]\nname='yard'\nmain='rtsp://h/1'\nsub='rtsp://h/2'\n\
+                      [camera.detect]\n\
+                      zones=[{name='gate', area=[[0.0, 0.0], [1.0, 0.0], [0.5, 1.0]]}]";
+        let f = Fixture::new(camera);
+        let a = f.get("/api/cameras/yard/areas").await;
+        let area = [[0.0, 0.0], [1.0, 0.0], [0.5, 1.0]];
+        let wanted = json!({
+            "zones": [{ "name": "gate", "area": area }],
+            "masks": [],
+            "only_zones": false,
+        });
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&a.body).unwrap(),
+            wanted
+        );
+        let none = f.get("/api/cameras/other/areas").await;
+        assert_eq!(none.status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
     async fn metrics_and_events_need_a_login_too() {
         let f = Fixture::new(&with_user());
         for path in [
             "/api/events",
             "/api/events?text=dog",
             "/api/events/1/thumbnail.jpg",
+            "/api/storage",
+            "/api/cameras/cam/areas",
             "/metrics",
         ] {
             let a = f.get(path).await;

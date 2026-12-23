@@ -94,6 +94,8 @@ FROM ghcr.io/ggml-org/llama.cpp:server-vulkan@sha256:e8f0879397e12dc1e8d8c7d96cd
 RUN echo '{"file_format_version":"1.0.0","ICD":{"library_path":"libEGL_nvidia.so.0","api_version":"1.3.0"}}' \
     > /usr/share/vulkan/icd.d/nvidia_egl.json
 COPY --from=language-model --chmod=644 / /models/
+# The one of the original image asks port 8080, where something else listens.
+HEALTHCHECK --interval=30s --start-period=60s CMD ["curl", "-fsS", "http://127.0.0.1:8081/health"]
 ENTRYPOINT ["/app/llama-server"]
 CMD ["--host", "127.0.0.1", "--port", "8081", "--model", "/models/model.gguf", "--mmproj", "/models/eyes.gguf", \
      "--ctx-size", "4096", "--parallel", "1", "--cache-ram", "0", "--gpu-layers", "99", "--fit", "off", "--no-ui"]

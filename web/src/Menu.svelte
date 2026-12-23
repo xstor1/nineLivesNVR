@@ -71,6 +71,8 @@
         Auto saves power: with more than 9 cameras, only those with motion or under the pointer move. The others are
         renewed every few seconds.
       </p>
+      <a class="item" href="#storage" onclick={() => (open = false)}>Storage</a>
+      <a class="item" href="#zones" onclick={() => (open = false)}>Zones</a>
       <button
         class="item"
         type="button"
@@ -116,6 +118,10 @@
   p.hint {
     margin-bottom: 8px;
     line-height: 18px;
+  }
+  a.item {
+    display: flex;
+    align-items: center;
   }
   .item {
     min-height: 44px;

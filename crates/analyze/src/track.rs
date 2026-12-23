@@ -302,8 +302,11 @@ impl Track {
 }
 
 /// Where an object stands, which decides about zones and masks.
+///
+/// Who is so close that the feet are cut off stands on the lower edge, which
+/// belongs to no area, and has to count as inside.
 fn foot(a: &Area) -> (f32, f32) {
-    (a.x + a.w / 2.0, a.y + a.h)
+    (a.x + a.w / 2.0, (a.y + a.h).min(0.999))
 }
 
 /// How well a thumbnail would show the object.
@@ -348,8 +351,7 @@ impl Tracker {
             .iter()
             .filter(|d| {
                 let (x, y) = foot(&d.area);
-                // A foot on the edge of the picture is still inside.
-                let masked = |m: &config::Polygon| m.contains(x, y.min(0.999));
+                let masked = |m: &config::Polygon| m.contains(x, y);
                 self.settings.objects.contains_key(&d.object)
                     && !self.settings.masks.iter().any(masked)
             })
@@ -922,6 +924,8 @@ mod tests {
         walk(&mut b, 0.6); // feet at 0.8
         assert_eq!(b.events.len(), 1);
         assert_eq!(b.events[&1].zones, ["yard"]);
+        walk(&mut b, 0.8); // so close that the feet are below the picture
+        assert_eq!(b.events.len(), 2);
     }
 
     #[test]

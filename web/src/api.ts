@@ -138,6 +138,35 @@ export async function getMarks(camera: string, from: number, to: number): Promis
   return (await (await request(`/api/events/marks?camera=${camera}&${period(from, to)}`)).json()).marks;
 }
 
+export interface Usage {
+  name: string;
+  /** Missing if the camera is no longer in the configuration. */
+  title: string | null;
+  bytes: number;
+  /** Recorded in the last 24 hours. */
+  day_bytes: number;
+  oldest_ms: number;
+  keep_days: number | null;
+}
+export interface Storage {
+  cameras: Usage[];
+  /** The most that recordings may take. */
+  max_bytes: number | null;
+  /** This much of the disk is left alone. */
+  min_free_bytes: number;
+}
+export const getStorage = async (): Promise<Storage> => (await request("/api/storage")).json();
+
+/** Points from 0 to 1, measured from the left top corner of the picture. */
+export type Points = [x: number, y: number][];
+export interface Areas {
+  zones: { name: string; area: Points }[];
+  /** Nothing is looked for here. */
+  masks: Points[];
+  only_zones: boolean;
+}
+export const getAreas = async (camera: string): Promise<Areas> => (await request(`/api/cameras/${camera}/areas`)).json();
+
 /** How many events began in a part of the time, counted from the first one. */
 export interface Part {
   camera: string;

@@ -84,7 +84,7 @@ impl Default for Detect {
 }
 
 /// Points relative to the picture, from 0 to 1, starting at the top left.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Polygon(pub Vec<[f32; 2]>);
 
@@ -103,7 +103,7 @@ impl Polygon {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Zone {
     pub name: String,

@@ -147,6 +147,16 @@ pub struct RecorderStatus {
 /// Row name of [`RecorderStatus`]; cannot be the name of a camera.
 const RECORDER: &str = "*";
 
+/// What the recordings of one camera take.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Usage {
+    pub camera: String,
+    pub bytes: i64,
+    /// Only what was recorded since the time that was asked for.
+    pub recent_bytes: i64,
+    pub oldest_ms: i64,
+}
+
 pub struct Index {
     conn: Connection,
 }
@@ -361,6 +371,23 @@ impl Index {
         self.conn.query_row(sql, [], |r| r.get(0))
     }
 
+    /// Reads the whole index, which is not something for every second.
+    pub fn usage(&self, since_ms: i64) -> Result<Vec<Usage>> {
+        let sql = "SELECT camera, SUM(bytes), SUM(CASE WHEN start_ms >= ? THEN bytes ELSE 0 END), \
+                   MIN(start_ms) FROM segment INDEXED BY segment_by_time GROUP BY camera ORDER BY camera";
+        self.conn
+            .prepare_cached(sql)?
+            .query_map([since_ms], |r| {
+                Ok(Usage {
+                    camera: r.get(0)?,
+                    bytes: r.get(1)?,
+                    recent_bytes: r.get(2)?,
+                    oldest_ms: r.get(3)?,
+                })
+            })?
+            .collect()
+    }
+
     fn save_status_row(&self, name: &str, status: &impl Serialize) -> Result<()> {
         let json = serde_json::to_string(status)
             .map_err(|e| Error::ToSqlConversionFailure(Box::new(e)))?;
@@ -471,6 +498,16 @@ mod tests {
             [100, 110]
         );
         assert_eq!(i.total_bytes().unwrap(), 400);
+        let usage = |camera: &str, bytes, recent_bytes, oldest_ms| Usage {
+            camera: camera.into(),
+            bytes,
+            recent_bytes,
+            oldest_ms,
+        };
+        assert_eq!(
+            i.usage(110_000).unwrap(),
+            [usage("a", 300, 200, 100_000), usage("b", 100, 100, 110_000)]
+        );
     }
 
     #[test]
