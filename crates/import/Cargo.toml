@@ -1,0 +1,17 @@
+[package]
+name = "import"
+description = "Reads the cameras out of the configuration of other recorders"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+serde-saphyr = { version = "3.1", default-features = false, features = ["deserialize"] }
+# Cameras stay in the order of the file.
+serde_json = { version = "1", features = ["preserve_order"] }
+url = "2"
