@@ -53,6 +53,9 @@ docker compose build                                   # downloads about 4 GB
 docker compose up -d
 ```
 
+Another model can be chosen before building, for example with `echo DETECTOR=rfdetr-m >> .env`. It is more precise, but
+read [why it is not the default](docs/adr/0003-detection-model.md) first.
+
 Cameras with a second stream (`sub`) are analysed. Objects, scores, zones and masks are set in `nvr.toml`,
 [nvr.example.toml](nvr.example.toml) shows them all. Events are at <http://localhost:8080/#events>.
 

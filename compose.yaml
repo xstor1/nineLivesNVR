@@ -39,7 +39,11 @@ services:
   analyze:
     <<: *common
     image: nvr-analyze:local
-    build: { context: ., target: analyze }
+    build:
+      context: .
+      target: analyze
+      # Which model finds objects, see docs/adr/0003-detection-model.md.
+      args: { DETECTOR: "${DETECTOR:-dfine-s}" }
     command: analyze
     profiles: [analyze]
     restart: unless-stopped
