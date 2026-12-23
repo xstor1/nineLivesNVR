@@ -78,15 +78,15 @@
       const all = list ? list.split(",") : [];
       const [ranges, marks] = await Promise.all([
         Promise.all(all.map((n) => getRanges(n, a, b).catch(() => undefined))),
-        Promise.all(all.map((n) => getMarks(n, a, b).catch(() => []))),
+        Promise.all(all.map((n) => getMarks(n, a, b).catch(() => undefined))),
       ]);
       if (!active) return;
-      const old = known?.ranges ?? {};
+      const old = known;
       known = {
         range: [a, b],
         // A camera that could not be asked just now has not lost its recordings.
-        ranges: Object.fromEntries(all.map((n, i) => [n, ranges[i] ?? old[n] ?? []])),
-        marks: Object.fromEntries(all.map((n, i) => [n, marks[i] ?? []])),
+        ranges: Object.fromEntries(all.map((n, i) => [n, ranges[i] ?? old?.ranges[n] ?? []])),
+        marks: Object.fromEntries(all.map((n, i) => [n, marks[i] ?? old?.marks[n] ?? []])),
       };
     };
     const first = setTimeout(load, untrack(() => known) ? 150 : 0);
@@ -199,9 +199,12 @@
     if (found > ms + SECOND) note = `Nothing was recorded ${when(ms, now)}. This is the next recording.`;
     go(found);
   }
-  function pick(ms: number) {
-    const begin = markNear(all.toSorted((a, b) => a.from_ms - b.from_ms), ms, span / 250);
-    void jump(begin === undefined ? ms : begin - LEAD);
+  /** `camera` is the one whose row was pressed. */
+  async function pick(ms: number, camera?: string) {
+    const near = camera === undefined ? all : (marks[camera] ?? []);
+    const begin = markNear(near.toSorted((a, b) => a.from_ms - b.from_ms), ms, span / 250);
+    await jump(begin === undefined ? ms : begin - LEAD);
+    if (camera !== undefined) large = { camera, since: clock };
   }
   function toggleCamera(name: string) {
     choose(picked.includes(name) ? picked.filter((n) => n !== name) : [...picked, name]);
@@ -342,17 +345,14 @@
         bind:chosen
         bind:centre
         bind:trimming
-        onpick={pick}
+        onpick={(ms) => void pick(ms)}
       />
       <Lanes
         lanes={cameras.map((c) => ({ camera: c.name, title: c.title, ranges: known?.ranges[c.name] ?? [], marks: marks[c.name] ?? [] }))}
         {range}
         at={preview ?? clock}
         large={front}
-        onpick={(camera, ms) => {
-          pick(ms);
-          large = { camera, since: ms };
-        }}
+        onpick={(camera, ms) => void pick(ms, camera)}
       />
       {#if chosen}<SaveAll cameras={saved} {chosen} keeps={overview.exports && !watches} onclose={toggleSave} />{/if}
     </div>
