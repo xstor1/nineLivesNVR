@@ -46,8 +46,10 @@
   const all = $derived(movements((motion ?? []).filter(([a, b]) => b > range[0] && a < range[1]), events, part));
   const kinds = $derived([...new Set(all.flatMap((m) => (m.event ? [m.event.object] : [])))]);
   let kind = $state("");
+  /** What was chosen may not be there any more while the time bar moves. */
+  const only = $derived(kinds.length && (kind === "nothing" || kinds.some((k) => k === kind)) ? kind : "");
   const list = $derived(
-    all.filter((m) => !kind || (kind === "nothing" ? !m.event : m.event?.object === kind)),
+    all.filter((m) => !only || (only === "nothing" ? !m.event : m.event?.object === only)),
   );
   const title = (m: Movement) => (m.event ? (m.here ? nameOf(m.event) : `${nameOf(m.event)} elsewhere`) : "Motion");
   /** Halfway through a short one something is more likely to be seen than at its beginning. */
@@ -60,14 +62,14 @@
     ["week", "7 days before"],
   ] as const;
   let period = $state<(typeof PERIODS)[number][0]>("day");
-  let search = $state.raw<{ found: Change<Sight>[]; looked: number; ms: number; done: boolean; failed?: boolean }>();
+  let search = $state.raw<{ found: Change<Sight>[]; looked: number; shown: number; ms: number; done: boolean; failed?: boolean }>();
   let run = 0;
   async function start() {
     const id = ++run;
     const end = Math.min(period === "bar" ? range[1] : at, now);
     const begin = period === "bar" ? range[0] : end - (period === "day" ? DAY : 7 * DAY);
     const since = performance.now();
-    const state = { found: [] as Change<Sight>[], looked: 0, ms: 0, done: false, failed: false };
+    const state = { found: [] as Change<Sight>[], looked: 0, shown: 0, ms: 0, done: false, failed: false };
     const show = (more: Partial<typeof state>) => {
       if (id !== run) return;
       search = Object.assign(state, more, { ms: performance.now() - since }) && { ...state };
@@ -77,8 +79,8 @@
       const recorded = await getRanges(camera, begin, end);
       const look = async (ms: number) => {
         if (id !== run) return undefined;
-        const seen = await sight(camera, ms, part).catch(() => undefined);
-        show({ looked: state.looked + 1 });
+        const seen = await sight(camera, ms, part, () => id === run).catch(() => undefined);
+        show({ looked: state.looked + 1, shown: state.shown + (seen ? 1 : 0) });
         return seen;
       };
       const found = await findChanges(look, recorded, [begin, end], period === "week" ? 64 : 32, (found) => show({ found }));
@@ -101,13 +103,18 @@
       `width:${(part.w / around.w) * 100}%;height:${(part.h / around.h) * 100}%`,
   );
   let seen = $state<Record<number, string>>({});
+  /** While time runs the list is made again and again, but each picture is asked for once. */
+  const asked = new Set<number>();
+  let open = true;
+  $effect(() => () => void (open = false));
   /** Pictures are cut out only when somebody scrolls to them. */
   const picture = (ms: number) => (node: HTMLElement) => {
     const watch = new IntersectionObserver(
       ([entry]) => {
-        if (!entry?.isIntersecting || seen[ms]) return;
+        if (!entry?.isIntersecting || asked.has(ms)) return;
         watch.disconnect();
-        void sight(camera, ms, part)
+        asked.add(ms);
+        void sight(camera, ms, part, () => open)
           .then((s) => s && (seen[ms] = s.url))
           .catch(() => {});
       },
@@ -130,7 +137,7 @@
 
   {#if view === "motion"}
     {#if kinds.length}
-      <select class="button" aria-label="Which motion" bind:value={kind}>
+      <select class="button" aria-label="Which motion" value={only} onchange={(e) => (kind = e.currentTarget.value)}>
         <option value="">All motion</option>
         {#each kinds as k (k)}<option value={k}>{OBJECTS[k][1]}</option>{/each}
         <option value="nothing">Nothing recognised</option>
@@ -162,6 +169,9 @@
       {#if !search?.done}Looking… {search?.looked ?? 0} pictures
       {:else if search.failed}The recordings cannot be read right now. <button class="link" type="button" onclick={start}>Try again</button>
       {:else if !search.looked}Nothing was recorded then.
+      {:else if !search.shown}The pictures of this camera cannot be shown in this browser, so nobody knows.
+      {:else if !changes.length && search.shown < 0.8 * search.looked}Nothing changed in {search.shown} pictures, but {search.looked - search.shown} others could not be read.
+        <button class="link" type="button" onclick={start}>Try again</button>
       {:else if !changes.length}Nothing came or went for good. Who only walked by does not count.
       {:else}Found with {search.looked} pictures in {(search.ms / 1000).toFixed(1)} s{/if}
     </p>

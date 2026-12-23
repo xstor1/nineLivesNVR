@@ -91,11 +91,15 @@
 
   /** Seen shortly before and after the examples: by far the most likely to be the same. */
   let nearby = $state.raw<Found[]>([]);
-  $effect(() => {
+  // As text, for the same reason as above.
+  const beside = $derived.by(() => {
     const seen = trail.map((e): [number, number] => [e.start_ms, e.last_ms]);
     if (spot) seen.push([spot.ms, spot.ms]);
-    if (!comparing || !seen.length) return void (nearby = []);
-    const wanted = untrack(() => nearbyQuery(choice, seen));
+    return comparing && seen.length ? nearbyQuery(choice, seen) : "";
+  });
+  $effect(() => {
+    const wanted = beside;
+    if (!wanted) return void (nearby = []);
     let active = true;
     getEvents(wanted, { limit: 60 }).then((page) => active && (nearby = page.events), () => {});
     return () => (active = false);

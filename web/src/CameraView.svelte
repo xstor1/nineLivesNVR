@@ -505,20 +505,21 @@
   }
   const ALL: Part = { x: 0, y: 0, w: 1, h: 1 };
   /** As large as the camera sends it, and never squeezed. */
-  async function picture(of: Part = ALL, quality = 0.95): Promise<Blob | undefined> {
+  async function picture(of: Part = ALL, quality = 0.95, longest = Infinity): Promise<Blob | undefined> {
     const videos = [...(box?.querySelectorAll<HTMLVideoElement>(".screen video") ?? [])];
     const video = videos.findLast((v) => v.videoWidth > 0 && v.readyState >= 2);
     if (!video) return undefined;
     const canvas = document.createElement("canvas");
     const [w, h] = [video.videoWidth, video.videoHeight];
-    canvas.width = Math.round((shape ? h * shape : w) * of.w);
-    canvas.height = Math.round(h * of.h);
+    const [width, height] = [(shape ? h * shape : w) * of.w, h * of.h];
+    const scale = Math.min(longest / Math.max(width, height), 1);
+    [canvas.width, canvas.height] = [Math.max(Math.round(width * scale), 1), Math.max(Math.round(height * scale), 1)];
     canvas.getContext("2d")?.drawImage(video, of.x * w, of.y * h, of.w * w, of.h * h, 0, 0, canvas.width, canvas.height);
     return new Promise((done) => canvas.toBlob((blob) => done(blob ?? undefined), "image/jpeg", quality));
   }
-  /** Whatever is in the drawn part, on all cameras. Nobody has to have detected it. */
+  /** Whatever is in the drawn part, on all cameras. Nobody has to have detected it. The model sees it small anyway. */
   async function findAlike() {
-    const blob = part && (await picture(part, 0.9));
+    const blob = part && (await picture(part, 0.9, 1024));
     if (!blob) return;
     const reader = new FileReader();
     reader.onload = () => {
