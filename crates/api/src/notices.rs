@@ -1,0 +1,206 @@
+//! Watches what the other processes have stored and tells about it.
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use axum::Json;
+use axum::extract::{Path, State};
+use axum::http::HeaderMap;
+use config::General;
+use events::Events;
+use notify::{Follower, Link, Message, News, Rules, Sender};
+use serde_json::{Value, json};
+
+use crate::settings::{Patch, Refusal, change_general, internal, refuse};
+use crate::{HEARTBEAT_MS, Shared, now_ms};
+
+const LOOK: Duration = Duration::from_secs(1);
+/// Cameras need not be asked about as often.
+const STATUS_EVERY: u32 = 5;
+
+#[derive(Default)]
+pub struct Notices {
+    sender: Sender,
+    /// `None` without a broker, else why there is no connection.
+    mqtt: Mutex<Option<Option<String>>>,
+}
+
+impl Notices {
+    /// For the page of settings.
+    pub fn state(&self) -> Value {
+        let mqtt = self.mqtt.lock().unwrap_or_else(PoisonError::into_inner);
+        let mqtt = mqtt
+            .as_ref()
+            .map(|e| json!({ "connected": e.is_none(), "error": e }));
+        json!({ "sent": self.sender.fates(), "mqtt": mqtt })
+    }
+}
+
+/// What one look at the events has found.
+#[derive(Default)]
+struct Found {
+    news: Vec<News>,
+    messages: Vec<Message>,
+    pictures: HashMap<i64, Vec<u8>>,
+    present: BTreeMap<(String, config::Object), usize>,
+}
+
+pub async fn run(app: Shared) {
+    let memory = Arc::new(Mutex::new((Follower::default(), Rules::default())));
+    let mut link: Option<Link> = None;
+    let mut cameras = Vec::new();
+    let mut every = tokio::time::interval(LOOK);
+    every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut turn = 0_u32;
+    loop {
+        every.tick().await;
+        turn = turn.wrapping_add(1);
+        let config = app.config();
+        match &config.mqtt {
+            Some(settings) if link.as_ref().is_some_and(|l| l.is_for(settings)) => {}
+            settings => {
+                // The old connection ends before the new one begins.
+                drop(link.take());
+                link = settings.as_ref().and_then(Link::open);
+            }
+        }
+        let state = link.as_ref().map(Link::error);
+        *(app.notices.mqtt.lock()).unwrap_or_else(PoisonError::into_inner) = state;
+        if link.is_none() && !config.notify.iter().any(|r| r.enabled) {
+            // Whoever switches it on later does not want to hear about the past.
+            *memory.lock().unwrap_or_else(PoisonError::into_inner) = Default::default();
+            continue;
+        }
+
+        if turn % STATUS_EVERY == 1 {
+            let names: Vec<_> = config.cameras.iter().map(|c| c.name.clone()).collect();
+            let status = app.index.query(move |index| {
+                let cameras: Vec<_> = names
+                    .iter()
+                    .map(|n| Ok((n.clone(), index.camera_status(n)?.unwrap_or_default())))
+                    .collect::<index::Result<_>>()?;
+                Ok((index.recorder_status()?.unwrap_or_default(), cameras))
+            });
+            // Without an index nothing is being recorded, which is a trouble as well.
+            let (recorder, status) = status.await.unwrap_or_default();
+            let told = {
+                let mut memory = memory.lock().unwrap_or_else(PoisonError::into_inner);
+                memory.1.troubles(now_ms(), &config, &recorder, &status)
+            };
+            for message in told {
+                app.notices.sender.queue(message, now_ms);
+            }
+            cameras = status;
+        }
+
+        let mut found = Found::default();
+        if config.detect.enabled && config.storage.events_db().exists() {
+            let (memory, config) = (memory.clone(), config.clone());
+            let look = move |db: &Events| {
+                let mut memory = memory.lock().unwrap_or_else(PoisonError::into_inner);
+                let (follower, rules) = &mut *memory;
+                look(db, &config, follower, rules)
+            };
+            match app.events.query(look).await {
+                Ok(new) => found = new,
+                Err(_) => {
+                    tokio::time::sleep(Duration::from_secs(10)).await;
+                    continue;
+                }
+            }
+        }
+        for message in found.messages {
+            app.notices.sender.queue(message, now_ms);
+        }
+        if let Some(link) = &mut link {
+            link.publish(
+                &config,
+                &found.present,
+                &cameras,
+                &found.news,
+                &found.pictures,
+            );
+        }
+    }
+}
+
+fn look(
+    db: &Events,
+    config: &config::Config,
+    follower: &mut Follower,
+    rules: &mut Rules,
+) -> index::Result<Found> {
+    let now = now_ms();
+    let news = follower.look(now, db)?;
+    let mut messages = rules.events(now, config, follower);
+    let mut pictures = HashMap::new();
+    if config.mqtt.is_some() {
+        for News { event, .. } in &news {
+            if let Some(picture) = db.thumbnail(event.id)? {
+                pictures.insert(event.id, picture);
+            }
+        }
+    }
+    for message in messages.iter_mut().filter(|m| m.rule.picture) {
+        if let Some(event) = message.event {
+            message.picture = db.thumbnail(event)?;
+        }
+    }
+    // If the analysis died, nobody ended its events.
+    let running = now - db.status()?.0.heartbeat_ms < HEARTBEAT_MS;
+    let present = if running {
+        follower.present()
+    } else {
+        BTreeMap::new()
+    };
+    Ok(Found {
+        news,
+        messages,
+        pictures,
+        present,
+    })
+}
+
+pub async fn create(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Json(patch): Json<Patch>,
+) -> Result<Json<Value>, Refusal> {
+    let add = |g: &mut General| Ok(g.set_message(None, patch)?);
+    change_general(&app, &headers, "messages were set up", add).await
+}
+
+pub async fn edit(
+    State(app): State<Shared>,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+    Json(patch): Json<Patch>,
+) -> Result<Json<Value>, Refusal> {
+    let edit = move |g: &mut General| Ok(g.set_message(Some(&name), patch)?);
+    change_general(&app, &headers, "messages were changed", edit).await
+}
+
+pub async fn remove(
+    State(app): State<Shared>,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, Refusal> {
+    let remove = move |g: &mut General| Ok(g.remove_message(&name)?);
+    change_general(&app, &headers, "messages were removed", remove).await
+}
+
+/// Sends a message to see whether it arrives.
+pub async fn attempt(
+    State(app): State<Shared>,
+    Path(name): Path<String>,
+) -> Result<Json<Value>, Refusal> {
+    let config = app.config();
+    let rule = config.notify.iter().find(|r| r.name == name);
+    let message =
+        notify::trial(rule.ok_or_else(|| refuse("this message does not exist any more"))?);
+    let sender = app.notices.sender.clone();
+    let sent = tokio::task::spawn_blocking(move || sender.attempt(&message, now_ms)).await;
+    sent.map_err(|_| internal())?.map_err(|e| refuse(&e))?;
+    Ok(Json(json!({ "ok": true })))
+}

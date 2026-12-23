@@ -46,6 +46,24 @@ listen = "127.0.0.1:8080"
 # server = "http://127.0.0.1:8081"   # llama.cpp, Ollama, vLLM, LM Studio, ...
 # model = "name"                     # only if the server has several
 
+# Whom to tell. The page Settings, Notifications, does the same.
+# [[notify]]
+# name = "my phone"
+# url = "https://ntfy.sh/a-long-secret-topic"   # whoever knows it can read the messages
+# format = "ntfy"           # or "json" for a webhook
+# objects = ["person"]      # also cameras = [...] and zones = [...]
+# from = "22:00"            # only at these hours
+# to = "06:00"
+# timezone = "Europe/Prague"
+# troubles = true           # also when a camera or the recording fails
+# web = "http://192.168.1.5:8080"               # opened from the message
+
+# For Home Assistant and other programs.
+# [mqtt]
+# server = "192.168.1.5:1883"
+# username = "nvr"
+# password = "change me"
+
 [[camera]]
 name = "gate"               # letters, digits, - and _; also the directory name
 title = "Front gate"

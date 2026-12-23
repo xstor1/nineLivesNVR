@@ -1,0 +1,269 @@
+//! Whom to tell about events and troubles: `[[notify]]` and `[mqtt]`.
+
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
+use serde::Deserialize;
+use url::Url;
+
+use crate::{Object, Secret};
+
+/// How a message looks for the server that gets it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Format {
+    /// <https://ntfy.sh> or an own server of it, for phones.
+    #[default]
+    Ntfy,
+    /// Everything about the event, for programs.
+    Json,
+}
+
+/// One address and what is sent there.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Notify {
+    pub name: String,
+    #[serde(default = "crate::default_true")]
+    pub enabled: bool,
+    /// Whoever knows it can often read the messages, so it is a secret.
+    pub url: Secret,
+    #[serde(default)]
+    pub format: Format,
+    /// Sent as `Authorization: Bearer`.
+    pub token: Option<Secret>,
+    #[serde(default = "crate::default_true")]
+    pub events: bool,
+    /// Empty lists do not limit anything.
+    #[serde(default)]
+    pub cameras: Vec<String>,
+    #[serde(default)]
+    pub objects: Vec<Object>,
+    #[serde(default)]
+    pub zones: Vec<String>,
+    /// Only between these times of the day, such as "22:00" and "06:00".
+    pub from: Option<String>,
+    pub to: Option<String>,
+    /// Name such as `Europe/Prague` in which these times are meant.
+    #[serde(default = "utc")]
+    pub timezone: String,
+    /// Waits until the language model has seen it, and leaves out what it doubts.
+    #[serde(default = "crate::default_true")]
+    pub checked: bool,
+    /// So long no other event of the same camera is sent.
+    #[serde(default = "default_pause_s")]
+    pub pause_s: f64,
+    #[serde(default = "crate::default_true")]
+    pub picture: bool,
+    /// Also when a camera or the recording fails, at any time of the day.
+    #[serde(default)]
+    pub troubles: bool,
+    /// Address of the web pages, to open the event from the message.
+    pub web: Option<String>,
+}
+
+fn utc() -> String {
+    "UTC".into()
+}
+
+fn default_pause_s() -> f64 {
+    60.0
+}
+
+/// Minutes since midnight.
+fn minutes(text: &str) -> Option<i32> {
+    let (hours, minutes) = text.split_once(':')?;
+    let two = |t: &str, most: i32| {
+        let digits = t.len() == 2 && t.bytes().all(|b| b.is_ascii_digit());
+        digits
+            .then(|| t.parse::<i32>().ok())
+            .flatten()
+            .filter(|n| *n <= most)
+    };
+    Some(two(hours, 23)? * 60 + two(minutes, 59)?)
+}
+
+pub(crate) fn web_address(text: &str) -> Option<Url> {
+    let url = Url::parse(text).ok()?;
+    (matches!(url.scheme(), "http" | "https") && url.has_host()).then_some(url)
+}
+
+impl Notify {
+    /// Whether the hours allow a message at this moment.
+    pub fn awake(&self, time_ms: i64) -> bool {
+        let of = |t: &Option<String>| t.as_deref().and_then(minutes);
+        let (Some(from), Some(to)) = (of(&self.from), of(&self.to)) else {
+            return true;
+        };
+        let Some(now) = self.clock(time_ms) else {
+            return true;
+        };
+        if from <= to {
+            (from..to).contains(&now)
+        } else {
+            now >= from || now < to
+        }
+    }
+
+    fn clock(&self, time_ms: i64) -> Option<i32> {
+        let zone = TimeZone::get(&self.timezone).ok()?;
+        let time = Timestamp::from_millisecond(time_ms).ok()?.to_zoned(zone);
+        Some(i32::from(time.hour()) * 60 + i32::from(time.minute()))
+    }
+
+    /// Time of the day as people there read it.
+    pub fn time_of_day(&self, time_ms: i64) -> String {
+        let clock = self.clock(time_ms).unwrap_or_default();
+        format!("{:02}:{:02}", clock / 60, clock % 60)
+    }
+
+    pub(crate) fn check(&self, problems: &mut Vec<String>) {
+        let mut wrong = |text: &str| problems.push(format!("message {:?}: {text}", self.name));
+        let length = self.name.trim().chars().count();
+        if !(1..=64).contains(&length) || self.name.chars().any(char::is_control) {
+            wrong("the name needs 1 to 64 characters");
+        }
+        if web_address(self.url.reveal()).is_none() {
+            wrong("url must be an address such as \"https://ntfy.sh/my-secret-topic\"");
+        }
+        let token = self.token.as_ref().map_or("", Secret::reveal);
+        if !token.bytes().all(|b| b.is_ascii_graphic()) {
+            wrong("the token may contain only letters, digits and signs without spaces");
+        }
+        let hours = [&self.from, &self.to];
+        if self.from.is_some() != self.to.is_some() {
+            wrong("from and to belong together");
+        } else if !hours
+            .iter()
+            .all(|t| t.as_deref().is_none_or(|t| minutes(t).is_some()))
+        {
+            wrong("times are written as \"22:00\"");
+        }
+        if TimeZone::get(&self.timezone).is_err() {
+            wrong("timezone must be a name such as \"Europe/Prague\"");
+        }
+        if !(0.0..=86_400.0).contains(&self.pause_s) {
+            wrong("pause_s must be from 0 to 86400");
+        }
+        if self
+            .web
+            .as_deref()
+            .is_some_and(|w| web_address(w).is_none())
+        {
+            wrong("web must be the address of the pages, such as \"http://192.168.1.5:8080\"");
+        }
+    }
+}
+
+/// `[mqtt]`: what happens, for Home Assistant and other programs.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Mqtt {
+    #[serde(default = "crate::default_true")]
+    pub enabled: bool,
+    /// Host and port of the broker.
+    pub server: String,
+    pub username: Option<String>,
+    pub password: Option<Secret>,
+    /// All topics begin with it.
+    #[serde(default = "default_topic")]
+    pub topic: String,
+    /// Tells Home Assistant about the cameras, so that they appear by themselves.
+    #[serde(default = "crate::default_true")]
+    pub discovery: bool,
+}
+
+pub(crate) fn default_topic() -> String {
+    crate::TITLE.to_lowercase()
+}
+
+impl Mqtt {
+    pub fn host_and_port(&self) -> Option<(String, u16)> {
+        let (host, port) = match self.server.rsplit_once(':') {
+            // Only one colon, or an IPv6 address in brackets.
+            Some((h, p)) if !h.contains(':') || h.ends_with(']') => (h, p.parse().ok()?),
+            None => (self.server.as_str(), 1883),
+            Some(_) => return None,
+        };
+        let host = host.trim_matches(['[', ']']);
+        let valid = |c: char| c.is_ascii_alphanumeric() || ".-_:".contains(c);
+        (!host.is_empty() && host.chars().all(valid)).then(|| (host.to_owned(), port))
+    }
+
+    pub(crate) fn check(&self, problems: &mut Vec<String>) {
+        if self.host_and_port().is_none() {
+            problems
+                .push("mqtt: server must be a name and port such as \"192.168.1.5:1883\"".into());
+        }
+        let part = |p: &str| !p.is_empty() && !p.contains(['+', '#', '\0', ' ', '$']);
+        if self.topic.len() > 100 || !self.topic.split('/').all(part) {
+            problems.push("mqtt: topic must be a name such as \"ninelives\"".into());
+        }
+        if self.password.is_some() && self.username.is_none() {
+            problems.push("mqtt: a password needs a username".into());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rule(more: &str) -> Notify {
+        toml::from_str(&format!(
+            "name = \"phone\"\nurl = \"https://ntfy.sh/abc\"\n{more}"
+        ))
+        .unwrap()
+    }
+
+    /// 2026-12-23T21:30:00Z
+    const EVENING: i64 = 1_798_061_400_000;
+    const HOUR: i64 = 3_600_000;
+
+    #[test]
+    fn hours_are_those_of_the_place() {
+        let night = "from = \"22:00\"\nto = \"06:00\"\n";
+        let prague = rule(&format!("{night}timezone = \"Europe/Prague\""));
+        // 22:30 there, but 21:30 in Greenwich.
+        assert_eq!(prague.time_of_day(EVENING), "22:30");
+        assert!(prague.awake(EVENING));
+        assert!(!rule(night).awake(EVENING));
+        assert!(prague.awake(EVENING + 7 * HOUR));
+        assert!(!prague.awake(EVENING + 8 * HOUR));
+        let day = rule("from = \"08:00\"\nto = \"20:00\"");
+        assert!(day.awake(EVENING - 2 * HOUR) && !day.awake(EVENING));
+        assert!(rule("").awake(EVENING));
+    }
+
+    #[test]
+    fn mistakes_are_explained_without_the_address() {
+        let of = |more: &str| {
+            let mut problems = Vec::new();
+            rule(more).check(&mut problems);
+            problems.join(" ")
+        };
+        assert_eq!(of("from = \"22:00\"\nto = \"06:00\""), "");
+        assert!(of("from = \"22:00\"").contains("belong together"));
+        assert!(of("from = \"25:00\"\nto = \"06:00\"").contains("22:00"));
+        assert!(of("timezone = \"Prag\"").contains("Europe/Prague"));
+        assert!(of("web = \"javascript:alert(1)\"").contains("web must be"));
+        let secret: Notify = toml::from_str("name = \"x\"\nurl = \"ntfy.sh/hunter2\"").unwrap();
+        let mut problems = Vec::new();
+        secret.check(&mut problems);
+        assert!(problems[0].contains("url must be") && !problems[0].contains("hunter2"));
+        assert!(!format!("{secret:?}").contains("hunter2"));
+    }
+
+    #[test]
+    fn brokers_have_a_usual_port() {
+        let of = |server: &str| {
+            let mqtt: Mqtt = toml::from_str(&format!("server = \"{server}\"")).unwrap();
+            mqtt.host_and_port()
+        };
+        assert_eq!(of("ha.local"), Some(("ha.local".into(), 1883)));
+        assert_eq!(of("10.0.0.5:1884"), Some(("10.0.0.5".into(), 1884)));
+        assert_eq!(of("[fe80::1]:1883"), Some(("fe80::1".into(), 1883)));
+        for bad in ["", "mqtt://10.0.0.5", "a b", "10.0.0.5:x"] {
+            assert_eq!(of(bad), None, "{bad}");
+        }
+    }
+}

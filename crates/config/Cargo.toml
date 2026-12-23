@@ -11,6 +11,8 @@ publish = false
 workspace = true
 
 [dependencies]
+# Names of time zones work without files of the system.
+jiff = { version = "0.2", features = ["tzdb-bundle-always"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.9"

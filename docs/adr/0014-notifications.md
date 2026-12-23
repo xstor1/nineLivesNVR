@@ -1,0 +1,44 @@
+# 0014: Messages to phones and MQTT
+
+Status: proposed, 2026-12-23
+
+## Context
+
+Whoever records cameras wants to know that somebody is at the gate, and that a camera stopped. Frigate has pushes of the
+browser and MQTT. The owner's cats were sometimes taken for persons, and a message at night for a cat is worse than none.
+
+## Decision
+
+**`nvr api` sends.** It only reads the databases of the other processes, so nothing here can stop recording or
+detection. A look at new events every second goes through the primary key.
+
+**Messages go to an address by HTTP**, in the format of [ntfy](https://ntfy.sh) for phones or as JSON for programs. Any
+number of them, each with its own objects, cameras, zones, hours and pause.
+
+| Instead | why not |
+|---|---|
+| pushes of the browser, as in Frigate | need HTTPS with a trusted certificate, which a server at home rarely has, and always go through Google, Apple or Mozilla |
+| e-mail | slow, and every provider wants something else |
+| Telegram, Discord, … | each is a protocol to maintain; JSON reaches them through n8n or Home Assistant |
+
+ntfy can run on a server of one's own; its public server is only the suggestion. Its topic is the only protection, so the
+page makes up a long one, and addresses are treated as passwords: the web shows only the host.
+
+**A message waits for the second check** if descriptions are on. The language model sees the event some seconds after it
+ended. What it doubts is not sent, and what it recognises as something else counts as that. Nobody waits more than a
+minute: then the message goes out unchecked, because a burglar who stays is worse than a wrong message.
+
+**Failures are told, too**: a camera or the whole recording has not worked for two minutes, and works again. A recorder
+that does not run is one message, not one for each camera. If `nvr api` itself or the computer dies, nobody is told;
+MQTT then says `offline`, which Home Assistant can watch.
+
+**MQTT publishes, but takes no orders.** `status`, `events`, and for each camera `recording`, `picture` and the number of
+each object. Home Assistant finds the cameras by itself. Switching detection over MQTT, which Frigate can do, is left out
+until somebody needs it: it would be a way around the login. The connection is not encrypted, so the broker belongs into
+the local network.
+
+## Consequences
+
+- New libraries: rumqttc (Apache-2.0), rustls with aws-lc-rs for HTTPS, and Mozilla's list of certificates
+  (CDLA-Permissive-2.0).
+- What waits while `nvr api` restarts is lost. Events that began before it runs are not told.

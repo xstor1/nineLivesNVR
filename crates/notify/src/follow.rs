@@ -1,0 +1,178 @@
+//! Follows events from their beginning until nothing about them changes.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use config::Object;
+use events::{Event, Events};
+
+/// More at once would only come from an outage, and nobody reads so many.
+const MOST: u32 = 200;
+/// A description that takes longer is not waited for.
+const PATIENCE_MS: i64 = 60_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum What {
+    Began,
+    Ended,
+    /// The language model has seen it, which may change its kind.
+    Described,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct News {
+    pub what: What,
+    pub event: Event,
+}
+
+#[derive(Debug)]
+pub(crate) struct Followed {
+    pub event: Event,
+    /// Rules that are done with it.
+    pub done: BTreeSet<String>,
+}
+
+#[derive(Debug, Default)]
+pub struct Follower {
+    /// Missing until the first look, which only remembers where to begin.
+    last: Option<i64>,
+    pub(crate) open: BTreeMap<i64, Followed>,
+}
+
+impl Follower {
+    pub fn look(&mut self, now_ms: i64, events: &Events) -> index::Result<Vec<News>> {
+        let newest = events.next_id()? - 1;
+        let last = match self.last {
+            Some(last) if last <= newest => last,
+            // A damaged database was replaced by an empty one.
+            Some(_) => {
+                self.open.clear();
+                newest
+            }
+            None => newest,
+        };
+        let mut news = Vec::new();
+        let ids: Vec<_> = self.open.keys().copied().collect();
+        for id in ids {
+            let Some(event) = events.get(id)? else {
+                self.open.remove(&id);
+                continue;
+            };
+            let Some(known) = self.open.get_mut(&id) else {
+                continue;
+            };
+            let ended = known.event.end_ms.is_none() && event.end_ms.is_some();
+            let described = known.event.description.is_none() && event.description.is_some();
+            known.event = event.clone();
+            for (is, what) in [(ended, What::Ended), (described, What::Described)] {
+                if is {
+                    let event = event.clone();
+                    news.push(News { what, event });
+                }
+            }
+        }
+        let mut last = last;
+        for event in events.since(last, MOST)? {
+            last = event.id;
+            news.push(News {
+                what: What::Began,
+                event: event.clone(),
+            });
+            if event.end_ms.is_some() {
+                news.push(News {
+                    what: What::Ended,
+                    event: event.clone(),
+                });
+            }
+            let done = BTreeSet::new();
+            self.open.insert(event.id, Followed { event, done });
+        }
+        self.last = Some(last);
+        // Whoever has been told is told no more, so this can wait for the end.
+        self.open.retain(|_, f| !settled(&f.event, now_ms));
+        Ok(news)
+    }
+
+    /// What is there now, by camera.
+    pub fn present(&self) -> BTreeMap<(String, Object), usize> {
+        let mut present = BTreeMap::new();
+        for f in self.open.values().filter(|f| f.event.end_ms.is_none()) {
+            let place = (f.event.camera.clone(), f.event.object);
+            *present.entry(place).or_default() += 1;
+        }
+        present
+    }
+}
+
+/// A little longer than anybody waits, so that rules see it to the end.
+fn settled(event: &Event, now_ms: i64) -> bool {
+    event
+        .end_ms
+        .is_some_and(|end| now_ms > end + PATIENCE_MS + 10_000)
+}
+
+/// Whether the second check is over, or takes too long.
+pub(crate) fn checked(event: &Event, now_ms: i64) -> bool {
+    event.description.is_some() || now_ms >= event.start_ms + PATIENCE_MS
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use events::{Area, Change, Description};
+
+    use super::*;
+
+    pub const T0: i64 = 1_798_061_400_000;
+
+    pub fn event(id: i64, start_ms: i64) -> Event {
+        Event {
+            id,
+            camera: "gate".into(),
+            object: Object::Person,
+            start_ms,
+            last_ms: start_ms + 500,
+            end_ms: None,
+            score: 0.8,
+            best_ms: start_ms,
+            area: Area::default(),
+            zones: vec![],
+            description: None,
+        }
+    }
+
+    pub fn put(db: &mut Events, event: Event) {
+        db.apply(&[Change::Event(event)]).unwrap();
+    }
+
+    #[test]
+    fn every_change_is_told_once_and_the_past_never() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = Events::open(&dir.path().join("events.db")).unwrap();
+        put(&mut db, event(1, T0 - 5000));
+        let mut follower = Follower::default();
+        let mut look = |db: &Events, now| {
+            let news = follower.look(now, db).unwrap();
+            let present = follower.present().values().sum::<usize>();
+            let news: Vec<_> = news.into_iter().map(|n| (n.event.id, n.what)).collect();
+            (news, present)
+        };
+        assert_eq!(look(&db, T0), (vec![], 0));
+
+        put(&mut db, event(2, T0));
+        assert_eq!(look(&db, T0 + 1000), (vec![(2, What::Began)], 1));
+        assert_eq!(look(&db, T0 + 2000), (vec![], 1));
+        let ended = Event {
+            end_ms: Some(T0 + 3000),
+            ..event(2, T0)
+        };
+        put(&mut db, ended);
+        assert_eq!(look(&db, T0 + 4000), (vec![(2, What::Ended)], 0));
+        let seen = Description {
+            text: "A cat.".into(),
+            confirmed: true,
+        };
+        db.described(2, Some(&seen), Some(Object::Cat)).unwrap();
+        assert_eq!(look(&db, T0 + 6000), (vec![(2, What::Described)], 0));
+        assert_eq!(look(&db, T0 + 100_000), (vec![], 0));
+        assert!(follower.open.is_empty());
+    }
+}

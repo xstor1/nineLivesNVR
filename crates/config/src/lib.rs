@@ -7,6 +7,7 @@ mod cameras;
 mod detect;
 mod general;
 mod keep;
+mod notify;
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -21,6 +22,7 @@ pub use cameras::{Settings, View, Watch, write_private};
 pub use detect::{CameraDetect, Detect, Object, Polygon, Zone};
 pub use general::General;
 pub use keep::{Keep, KeepRules, Keeping};
+pub use notify::{Format, Mqtt, Notify};
 
 use general::{Files, laid_over};
 
@@ -64,6 +66,8 @@ pub struct Config {
     pub detect: Detect,
     pub search: Search,
     pub describe: Option<Describe>,
+    pub notify: Vec<Notify>,
+    pub mqtt: Option<Mqtt>,
     pub cameras: Arc<[Camera]>,
 }
 
@@ -271,6 +275,9 @@ struct RawConfig {
     search: Search,
     describe: Option<Describe>,
     #[serde(default)]
+    notify: Vec<Notify>,
+    mqtt: Option<Mqtt>,
+    #[serde(default)]
     camera: Vec<RawCamera>,
 }
 
@@ -393,6 +400,16 @@ impl Config {
         if let Some(describe) = &mut raw.describe {
             describe.check(&mut problems);
         }
+        let mut known = BTreeSet::new();
+        for rule in &raw.notify {
+            rule.check(&mut problems);
+            if !known.insert(&rule.name) {
+                problems.push(format!("message {:?}: the name is used twice", rule.name));
+            }
+        }
+        if let Some(mqtt) = &raw.mqtt {
+            mqtt.check(&mut problems);
+        }
 
         let mut names = BTreeSet::new();
         let mut cameras = Vec::new();
@@ -432,6 +449,8 @@ impl Config {
                 detect: raw.detect,
                 search: raw.search,
                 describe: raw.describe.filter(|d| d.enabled),
+                notify: raw.notify,
+                mqtt: raw.mqtt.filter(|m| m.enabled),
                 cameras: cameras.into(),
             })
         } else {

@@ -55,11 +55,11 @@ impl IntoResponse for Refusal {
     }
 }
 
-fn refuse(text: &str) -> Refusal {
+pub fn refuse(text: &str) -> Refusal {
     Refusal(StatusCode::BAD_REQUEST, vec![text.to_owned()])
 }
 
-type Patch = Map<String, Value>;
+pub type Patch = Map<String, Value>;
 
 /// Reads the settings, changes and saves them. One at a time, so that nobody
 /// overwrites what another person has just saved.
@@ -85,7 +85,7 @@ async fn change(
     Ok(Json(answer(app, &settings)))
 }
 
-fn internal() -> Refusal {
+pub fn internal() -> Refusal {
     Refusal(
         StatusCode::INTERNAL_SERVER_ERROR,
         vec!["internal error".into()],
@@ -332,6 +332,8 @@ fn shown(general: &General, app: &Shared) -> Result<Value, Refusal> {
         "defaults": General::defaults(),
         "users": general.users()?,
         "detects": looks,
+        "messages": general.views()?,
+        "notices": app.notices.state(),
         // Set where the server was installed.
         "fixed": {
             "recordings": config.storage.recordings,
@@ -350,7 +352,7 @@ pub async fn general(State(app): State<Shared>) -> Result<Json<Value>, Refusal> 
     Ok(Json(shown(&general, &app)?))
 }
 
-async fn change_general(
+pub async fn change_general(
     app: &Shared,
     headers: &HeaderMap,
     what: &str,

@@ -1,0 +1,25 @@
+//! Tells phones and other programs about events and troubles.
+//!
+//! It only reads what recording and analysis have stored, so nothing here can
+//! disturb them. What cannot be sent is dropped after some attempts.
+
+mod follow;
+mod mqtt;
+mod rules;
+mod send;
+
+pub use follow::{Follower, News, What};
+pub use mqtt::Link;
+pub use rules::{Message, Rules, trial};
+pub use send::Sender;
+
+use config::Object;
+
+/// As it stands at the beginning of a title.
+fn title(object: Object) -> String {
+    let name = object.name();
+    let mut letters = name.chars();
+    letters.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(letters).collect()
+    })
+}

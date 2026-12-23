@@ -37,9 +37,13 @@ in `/usr/share/doc/nvr` of the image.
 |---|---|---|
 | [retina](https://github.com/scottlamb/retina) | MIT or Apache-2.0 | receiving RTSP |
 | tokio, tokio-tungstenite, futures | MIT (or Apache-2.0) | networking |
+| [rumqttc](https://github.com/bytebeam/rumqtt) | Apache-2.0 | MQTT |
+| rustls | MIT or Apache-2.0 | HTTPS for messages |
+| [aws-lc-rs](https://github.com/aws/aws-lc-rs) | ISC, Apache-2.0, MIT and BSD-3-Clause | cryptography for HTTPS |
+| webpki-roots | CDLA-Permissive-2.0 | list of certificate authorities by Mozilla |
 | axum, tower, tower-http | MIT | web server |
 | [ort](https://github.com/pykeio/ort) 2.0.0-rc.15 | MIT or Apache-2.0 | interface to ONNX Runtime |
-| [ureq](https://github.com/algesten/ureq) | MIT or Apache-2.0 | asking the language model |
+| [ureq](https://github.com/algesten/ureq) | MIT or Apache-2.0 | sending messages, asking the language model |
 | [rustix](https://github.com/bytecodealliance/rustix) | Apache-2.0 or MIT | waiting for a question |
 | [zune-jpeg](https://github.com/etemesi254/zune-image) | MIT, Apache-2.0 or Zlib | reading thumbnails for searching |
 | libloading | ISC | loading the libraries of the graphics card |
@@ -47,7 +51,7 @@ in `/usr/share/doc/nvr` of the image.
 | [jpeg-encoder](https://github.com/vstroebel/jpeg-encoder) | (MIT or Apache-2.0) and IJG | thumbnails |
 | rusqlite with bundled SQLite | MIT; SQLite is in the public domain | index |
 | argon2, getrandom, base64 | MIT or Apache-2.0 | passwords and sessions |
-| serde, serde_json, serde-saphyr, toml, clap, jiff, url, anyhow, tracing | MIT or Apache-2.0 | configuration, time, errors, logging |
+| serde, serde_json, serde-saphyr, toml, clap, jiff (MIT or Unlicense), url, anyhow, tracing | MIT or Apache-2.0 | configuration, time, errors, logging |
 
 The full list with exact versions is in `Cargo.lock`; `deny.toml` enforces the licences in CI.
 

@@ -10,6 +10,7 @@ mod found;
 mod live;
 mod login;
 mod metrics;
+mod notices;
 mod order;
 mod playlist;
 mod question;
@@ -81,6 +82,7 @@ struct App {
     clips: Arc<Semaphore>,
     pace: clip::Pace,
     exports: exports::Exports,
+    notices: notices::Notices,
     system: system::System,
 }
 
@@ -491,6 +493,7 @@ fn router(config: Config, place: Place, web: &FilePath) -> Result<(Router, Share
         clips: Arc::new(Semaphore::new(1)),
         pace: clip::Pace::default(),
         exports: exports::Exports::new(config.storage.exports.clone()),
+        notices: notices::Notices::default(),
         system: system::System::default(),
         config: RwLock::new(Arc::new(config)),
     });
@@ -520,6 +523,12 @@ fn router(config: Config, place: Place, web: &FilePath) -> Result<(Router, Share
             "/api/settings/users/{name}",
             put(settings::set_user).delete(settings::remove_user),
         )
+        .route("/api/settings/messages", post(notices::create))
+        .route(
+            "/api/settings/messages/{name}",
+            axum::routing::patch(notices::edit).delete(notices::remove),
+        )
+        .route("/api/settings/messages/{name}/try", post(notices::attempt))
         .route("/api/settings/order", put(settings::arrange))
         .route("/api/settings/groups", put(settings::group))
         .route("/api/settings/try", post(settings::attempt))
@@ -588,6 +597,7 @@ pub async fn run(config: Config, watch: Watch, place: Place, web: PathBuf) -> Re
     let history = app.config().storage.system_history();
     tokio::spawn(system::watch(app.clone()));
     tokio::spawn(settings::follow(app.clone(), watch));
+    tokio::spawn(notices::run(app.clone()));
     let listener = tokio::net::TcpListener::bind(address)
         .await
         .with_context(|| format!("cannot listen on {address}"))?;
@@ -1627,6 +1637,33 @@ mod tests {
         assert_eq!((made.0, &made.1["users"]), (200, &json!(["eva"])));
         assert!(!made.1.to_string().contains("argon"));
         assert_eq!(ask(&f, "GET", uri, json!(null)).await.0, 401);
+    }
+
+    #[tokio::test]
+    async fn messages_are_set_up_and_tried() {
+        let f = Fixture::new("");
+        // Nobody listens there.
+        let rule = json!({ "name": "phone 1", "url": "http://127.0.0.1:9/hunter2", "objects": ["person"] });
+        let (status, all) = ask(&f, "POST", "/api/settings/messages", rule).await;
+        assert_eq!(status, 200, "{all}");
+        assert_eq!(all["messages"][0]["host"], "127.0.0.1");
+        let one = "/api/settings/messages/phone%201";
+        let (status, tried) = ask(&f, "POST", &format!("{one}/try"), json!(null)).await;
+        assert_eq!(status, 400);
+        assert!(
+            tried["error"]
+                .as_str()
+                .unwrap()
+                .contains("cannot be reached")
+        );
+        let (_, all) = ask(&f, "PATCH", one, json!({ "from": "22:00", "to": "06:00" })).await;
+        assert_eq!(all["messages"][0]["from"], "22:00");
+        assert!(all["notices"]["sent"]["phone 1"]["error"].is_string());
+        assert!(!all.to_string().contains("hunter2"));
+        let (status, wrong) = ask(&f, "PATCH", one, json!({ "from": "late" })).await;
+        assert_eq!(status, 400, "{wrong}");
+        let (_, all) = ask(&f, "DELETE", one, json!(null)).await;
+        assert_eq!(all["messages"], json!([]));
     }
 
     #[tokio::test]

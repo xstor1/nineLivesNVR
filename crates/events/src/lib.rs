@@ -427,6 +427,16 @@ impl Events {
         self.conn.query_row(&sql, [id], event).optional()
     }
 
+    /// Events that were added after this one, in that order.
+    pub fn since(&self, id: i64, limit: u32) -> Result<Vec<Event>> {
+        let read = self.read()?;
+        let sql = format!("SELECT {read} FROM event WHERE id > ? ORDER BY id LIMIT ?");
+        self.conn
+            .prepare_cached(&sql)?
+            .query_map((id, limit), event)?
+            .collect()
+    }
+
     pub fn points(&self, id: i64) -> Result<Vec<Point>> {
         let sql = "SELECT time_ms, x, y, w, h, score FROM point WHERE event = ? ORDER BY time_ms";
         let read = |row: &Row<'_>| {

@@ -11,6 +11,7 @@ use serde_json::{Map, Value as Json, json};
 use toml::{Table, Value};
 
 use crate::cameras::{merge, write_private, wrong};
+use crate::notify::{default_topic, web_address};
 use crate::{Config, Detect, Object, Problems, RawConfig, Storage, read_toml};
 
 const HEADER: &str = "\
@@ -18,7 +19,7 @@ const HEADER: &str = "\
 # nvr.toml do not count.
 ";
 
-const MANAGED: [(&str, &[&str]); 4] = [
+const MANAGED: [(&str, &[&str]); 5] = [
     (
         "storage",
         &[
@@ -45,6 +46,17 @@ const MANAGED: [(&str, &[&str]); 4] = [
     ),
     ("search", &["enabled"]),
     ("describe", &["enabled", "server", "model"]),
+    (
+        "mqtt",
+        &[
+            "enabled",
+            "server",
+            "username",
+            "password",
+            "topic",
+            "discovery",
+        ],
+    ),
 ];
 
 impl Storage {
@@ -108,6 +120,7 @@ pub(crate) fn laid_over(main: &str, settings: &str) -> Result<RawConfig, Problem
             .or_insert_with(|| Value::Table(Table::new()));
         match (place, content) {
             (Value::Table(place), Value::Table(content)) => place.extend(content),
+            (place, content @ Value::Array(_)) => *place = content,
             _ => {
                 return Err(wrong(format!(
                     "settings.toml: [{section}] is not a section"
@@ -117,8 +130,10 @@ pub(crate) fn laid_over(main: &str, settings: &str) -> Result<RawConfig, Problem
     }
     // Without a server there is nobody to ask.
     let asked = |d: &Value| d.get("server").is_some();
-    if !all.get("describe").is_some_and(asked) {
-        all.remove("describe");
+    for section in ["describe", "mqtt"] {
+        if !all.get(section).is_some_and(asked) {
+            all.remove(section);
+        }
     }
     all.try_into().map_err(|e: toml::de::Error| {
         wrong(format!(
@@ -145,8 +160,15 @@ impl General {
     }
 
     /// What is set, without what is only a default.
+    /// That there is a password is all that anybody learns about it.
     pub fn values(&self) -> Json {
-        serde_json::to_value(managed(&self.table)).unwrap_or_default()
+        let mut values = managed(&self.table);
+        if let Some(Value::Table(mqtt)) = values.get_mut("mqtt")
+            && mqtt.contains_key("password")
+        {
+            mqtt.insert("password".into(), true.into());
+        }
+        serde_json::to_value(values).unwrap_or_default()
     }
 
     /// Only what is in the patch changes; `null` returns to the default.
@@ -160,7 +182,81 @@ impl General {
                 return Err(wrong(format!("there is no setting {key:?} in {section:?}")));
             }
         }
-        merge(&mut self.table, patch)
+        let server = |t: &Table| Some(t.get("mqtt")?.get("server")?.as_str()?.to_owned());
+        let old = server(&self.table);
+        let given = |key: &str| patch.get("mqtt").is_some_and(|m| m.get(key).is_some());
+        let named = given("password");
+        merge(&mut self.table, patch)?;
+        let has = |t: &Table| Some(t.get("mqtt")?.get("password").is_some());
+        // Or anybody with a login could have it sent to a computer of their own.
+        if old.is_some() && server(&self.table) != old && !named && has(&self.table) == Some(true) {
+            return Err(wrong(
+                "enter the password of MQTT again, because the server is another one",
+            ));
+        }
+        Ok(())
+    }
+
+    fn messages(&self) -> Result<Vec<Value>, Problems> {
+        let main: Table = read_toml(&self.files.main, "")?;
+        let of = |t: &Table| t.get("notify")?.as_array().cloned();
+        Ok(of(&self.table).or_else(|| of(&main)).unwrap_or_default())
+    }
+
+    /// Whom to tell, without what is secret in it.
+    pub fn views(&self) -> Result<Json, Problems> {
+        let messages = self.messages()?.into_iter().map(|m| {
+            let mut view = serde_json::to_value(m).unwrap_or_default();
+            if let Some(view) = view.as_object_mut() {
+                let host = |u: &Json| Some(web_address(u.as_str()?)?.host_str()?.to_owned());
+                let host = view.remove("url").as_ref().and_then(host);
+                view.insert("host".into(), host.into());
+                let token = view.remove("token").is_some();
+                view.insert("token".into(), token.into());
+            }
+            view
+        });
+        Ok(messages.collect())
+    }
+
+    /// Adds one, or changes the one with this name.
+    pub fn set_message(
+        &mut self,
+        name: Option<&str>,
+        patch: Map<String, Json>,
+    ) -> Result<(), Problems> {
+        let mut all = self.messages()?;
+        let place = match name {
+            Some(name) => all.iter().position(|m| is(m, name)),
+            None => {
+                all.push(Value::Table(Table::new()));
+                Some(all.len() - 1)
+            }
+        };
+        let place = place.and_then(|i| all.get_mut(i));
+        let Some(Value::Table(message)) = place else {
+            return Err(wrong("this message does not exist any more"));
+        };
+        let host = |m: &Table| {
+            let url = web_address(m.get("url")?.as_str()?)?;
+            Some((url.host_str()?.to_owned(), url.port_or_known_default()))
+        };
+        let (old, named) = (host(message), patch.contains_key("token"));
+        merge(message, patch)?;
+        if old.is_some() && host(message) != old && !named && message.contains_key("token") {
+            return Err(wrong(
+                "enter the token again, because the address leads to another server",
+            ));
+        }
+        self.table.insert("notify".into(), Value::Array(all));
+        Ok(())
+    }
+
+    pub fn remove_message(&mut self, name: &str) -> Result<(), Problems> {
+        let mut all = self.messages()?;
+        all.retain(|m| !is(m, name));
+        self.table.insert("notify".into(), Value::Array(all));
+        Ok(())
     }
 
     pub fn users(&self) -> Result<Vec<String>, Problems> {
@@ -233,6 +329,14 @@ impl General {
             },
             "search": { "enabled": true },
             "describe": { "enabled": true, "server": null, "model": null },
+            "mqtt": {
+                "enabled": true,
+                "server": null,
+                "username": null,
+                "password": null,
+                "topic": default_topic(),
+                "discovery": true,
+            },
         })
     }
 }
@@ -371,5 +475,52 @@ mod tests {
         let problems = general.save().map(|_| ()).unwrap_err().to_string();
         assert!(problems.contains("needs a login"), "{problems}");
         assert_eq!(General::open(&path).unwrap().users().unwrap(), ["me"]);
+    }
+
+    #[test]
+    fn whom_to_tell_is_set_without_showing_secrets() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("nvr.toml");
+        let text = format!(
+            "[storage]\nrecordings = {0:?}\ndata = {0:?}\n[[notify]]\nname = \"old\"\nurl = \"https://ntfy.sh/hunter2\"\n",
+            dir.path()
+        );
+        std::fs::write(&path, text).unwrap();
+        let patch = |v: Json| v.as_object().cloned().unwrap();
+        let mut general = General::open(&path).unwrap();
+        let new = json!({ "name": "home", "url": "https://ha.local/hook/hunter3", "token": "hunter4", "format": "json", "objects": ["person"] });
+        general.set_message(None, patch(new)).unwrap();
+        let config = general.save().unwrap();
+        assert_eq!(config.notify.len(), 2);
+        assert_eq!(
+            config.notify[1].url.reveal(),
+            "https://ha.local/hook/hunter3"
+        );
+        let views = general.views().unwrap();
+        assert!(!views.to_string().contains("hunter"), "{views}");
+        assert_eq!(views[1]["host"], "ha.local");
+        assert_eq!(views[1]["token"], true);
+
+        // The token goes nowhere else without being entered again.
+        let moved = json!({ "url": "https://evil.example/x" });
+        let error = general.set_message(Some("home"), patch(moved)).unwrap_err();
+        assert!(error.to_string().contains("token again"));
+        let mut general = General::open(&path).unwrap();
+        general
+            .set_message(Some("home"), patch(json!({ "enabled": false })))
+            .unwrap();
+        general.remove_message("old").unwrap();
+        let config = general.save().unwrap();
+        assert_eq!(config.notify.len(), 1);
+        assert!(!config.notify[0].enabled);
+
+        let mqtt =
+            json!({ "mqtt": { "server": "ha.local", "username": "me", "password": "hunter5" } });
+        general.change(patch(mqtt)).unwrap();
+        assert_eq!(general.save().unwrap().mqtt.unwrap().topic, "ninelives");
+        assert_eq!(general.values()["mqtt"]["password"], true);
+        let moved = json!({ "mqtt": { "server": "evil.example" } });
+        let error = general.change(patch(moved)).unwrap_err();
+        assert!(error.to_string().contains("password of MQTT again"));
     }
 }
