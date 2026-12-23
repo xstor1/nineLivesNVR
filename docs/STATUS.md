@@ -85,7 +85,8 @@ Frigate is switched off. The numbers below come from the first half hour, so the
 - Short gaps of 0.2 to 0.8 s without lost packets, most in one camera, come when a camera changes between 12 and 12.5
   pictures/s and sends new parameters. go2rtc saw pauses of up to 0.32 s in the same stream, so at least most of the
   gap is made by the camera.
-- Recording takes 6 to 8 % and analysis 6 to 15 % of one processor core, the analysis 0.7 GB of graphics memory.
+- Recording takes 6 to 8 % and analysis 6 to 15 % of one processor core, the analysis 0.7 GB of graphics memory,
+  0.96 GB since it uses RF-DETR Medium, just below the limit of 1 GB.
   Whether memory grows over days has to be watched.
 - **Cats were events of people**, for two reasons. The analysis threw away what a camera is not asked to look for
   before it followed objects, so a cat that the model took for a person now and then was left with only those votes. Now
