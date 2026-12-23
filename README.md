@@ -42,7 +42,7 @@ them. Cameras are added on the page: enter the address and the login, and *Find 
 - **Records what the camera sends**, unchanged, H.264 or H.265, with sound if you want it. Recordings stay as long as
   there is space, and those with events can stay longer.
 - **Finds people, cars, bicycles, motorcycles, dogs and cats**, in zones and with ignored areas you draw on the picture.
-- **Searches by a description**, such as "person with a red backpack", in English.
+- **Searches by a description**, such as "person with a red backpack", in English, or for events that look like another.
 - **Describes events in a sentence** with a language model that runs on your card, and has it doubt wrong detections.
   [Which model, with examples](docs/language-model.md).
 - **Reads number plates and recognises people** you have added. Both are off until you switch them on. Recognising people

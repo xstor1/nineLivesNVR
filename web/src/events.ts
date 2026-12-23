@@ -57,6 +57,8 @@ export interface Choice {
   long?: number;
   /** What should be in the picture. */
   text?: string;
+  /** Number of an event. What looks most like it comes first. */
+  like?: number;
   /** Without events the language model doubts. */
   sure?: boolean;
   /** Number of a known person, or "unknown" for faces without a name. */
@@ -100,6 +102,7 @@ export function parseChoice(address: string): Choice {
     hours: parseHours(values.get("hours") ?? ""),
     long: Math.floor(Math.max(Number(values.get("long")) || 0, 0)) || undefined,
     text: values.get("text")?.trim() || undefined,
+    like: Number(/^\d{1,15}$/.exec(values.get("like") ?? "")?.[0]) || undefined,
     sure: values.has("sure") || undefined,
     person: /^(\d+|unknown)$/.exec(values.get("person") ?? "")?.[0],
     plate: values.get("plate")?.trim() || undefined,
@@ -113,9 +116,10 @@ export function dateText(ms: number): string {
 }
 
 export function choiceAddress(choice: Choice): string {
-  const { objects, cameras, zone, day, until, hours, long, text: question, sure, person, plate } = choice;
+  const { objects, cameras, zone, day, until, hours, long, text: question, like, sure, person, plate } = choice;
   const values = new URLSearchParams();
   if (question) values.set("text", question);
+  if (like) values.set("like", String(like));
   if (objects.length) values.set("object", objects.join(","));
   if (cameras.length) values.set("camera", cameras.join(","));
   if (zone) values.set("zone", zone);
@@ -129,6 +133,12 @@ export function choiceAddress(choice: Choice): string {
   const text = values.toString().replaceAll("%2C", ",").replaceAll("%3A", ":");
   return text && `?${text}`;
 }
+
+/** Whether the best results come first instead of the newest. Such a list has no further pages. */
+export const isRanked = ({ text, like }: Choice): boolean => text !== undefined || like !== undefined;
+
+/** Leads to what looks like this event. People are not compared with cars. */
+export const similarLink = (e: Found): string => `#events${choiceAddress({ objects: [e.object], cameras: [], like: e.id })}`;
 
 /** How many days are searched if only hours are chosen. */
 export const DAYS = 31;
@@ -167,9 +177,10 @@ export function cutTo({ day, until, hours }: Choice): number | undefined {
 
 /** The same choice as the server understands it. */
 export function choiceQuery(choice: Choice, now: number): string {
-  const { objects, cameras, zone, long, text, sure, person, plate } = choice;
+  const { objects, cameras, zone, long, text, like, sure, person, plate } = choice;
   const values = new URLSearchParams();
   if (text) values.set("text", text);
+  else if (like) values.set("like", String(like));
   if (objects.length) values.set("object", objects.join(","));
   if (cameras.length) values.set("camera", cameras.join(","));
   if (zone) values.set("zone", zone);

@@ -11,6 +11,7 @@ import {
   hasRecording,
   isEmpty,
   isGoingOn,
+  isRanked,
   lastNight,
   length,
   markNear,
@@ -22,6 +23,7 @@ import {
   parseDay,
   periods,
   platesIn,
+  similarLink,
   timeText,
   update,
   visits,
@@ -71,6 +73,7 @@ test("a choice survives the address", () => {
     hours: [22 * 60, 6 * 60 + 30] as [number, number],
     long: 10,
     text: "café & dog",
+    like: 7,
     sure: true,
     person: "3",
     plate: "1AB",
@@ -78,10 +81,19 @@ test("a choice survives the address", () => {
   const address = choiceAddress(choice);
   assert.equal(
     address,
-    "?text=caf%C3%A9+%26+dog&object=person,dog&camera=gate,yard&zone=back+yard&day=2026-12-05&until=2026-12-07&hours=22:00-06:30&long=10&sure=1&person=3&plate=1AB",
+    "?text=caf%C3%A9+%26+dog&like=7&object=person,dog&camera=gate,yard&zone=back+yard&day=2026-12-05&until=2026-12-07&hours=22:00-06:30&long=10&sure=1&person=3&plate=1AB",
   );
   assert.deepEqual(parseChoice(address.slice(1)), choice);
   assert.equal(choiceAddress({ objects: [], cameras: [] }), "");
+});
+
+test("similar events are asked for by the number of one", () => {
+  assert.equal(similarLink(event(12, 0, { object: "dog" })), "#events?like=12&object=dog");
+  const choice = parseChoice("like=12&object=dog");
+  assert.deepEqual([choice.like, isRanked(choice), choiceQuery(choice, 0)], [12, true, "like=12&object=dog"]);
+  // A description that is typed then counts instead.
+  assert.equal(choiceQuery({ ...choice, text: "brown dog" }, 0), "text=brown+dog&object=dog");
+  assert.deepEqual([parseChoice("like=-3").like, parseChoice("like=x").like, isRanked(parseChoice("object=dog"))], [undefined, undefined, false]);
 });
 
 test("nonsense in the address is ignored", () => {

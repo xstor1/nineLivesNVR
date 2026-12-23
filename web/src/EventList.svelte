@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from "svelte";
-  import { type Found, getEvents, markSeen, type Overview, type Page } from "./api.ts";
+  import { type Found, getEvent, getEvents, HttpError, markSeen, type Overview, type Page, thumbnailUrl } from "./api.ts";
   import Cat from "./Cat.svelte";
   import {
     byDay,
@@ -14,11 +14,14 @@
     isEmpty,
     isDoubtful,
     isGoingOn,
+    isRanked,
     length,
     merge,
+    nameOf,
     namesOf,
     OBJECTS,
     platesIn,
+    similarLink,
     update,
     type Visit,
     visits,
@@ -53,7 +56,17 @@
   // As text, so that a new but equal choice does not load everything again.
   const query = $derived(choiceQuery(choice, now));
   /** The most similar first instead of the newest. */
-  const searching = $derived(choice.text !== undefined);
+  const searching = $derived(isRanked(choice));
+  /** The event that others are compared with. */
+  const like = $derived(choice.text === undefined ? choice.like : undefined);
+  let model = $state.raw<Found>();
+  /** Nobody has looked at its picture yet, or never will. */
+  let unknown = $state(false);
+  $effect(() => {
+    const id = like;
+    model = undefined;
+    if (id !== undefined) getEvent(id).then((e) => id === like && (model = e), () => {});
+  });
   const impossible = $derived(isEmpty(choice, now));
   const filtered = $derived(choiceAddress(choice) !== "");
 
@@ -84,13 +97,14 @@
   const trouble = $derived(detectionTrouble(overview, now));
   /** The descriptions could not be searched so far. */
   let wordless = $state(false);
-  const vague = $derived(searching && !wordless && !described.length && (events[0]?.likeness ?? 1) < FITS);
+  const vague = $derived(searching && like === undefined && !wordless && !described.length && (events[0]?.likeness ?? 1) < FITS);
   const unsearched = $derived(overview.analyzer?.search_waiting ?? 0);
 
   $effect(() => {
     const wanted = query;
     const once = searching;
     const text = choice.text;
+    unknown = false;
     const nothing = impossible;
     let active = true;
     let loading = false;
@@ -114,8 +128,14 @@
       const values = new URLSearchParams(wanted);
       values.delete("text");
       const [page, found] = await Promise.all([
-        pictures ?? getEvents(wanted).catch(() => undefined),
-        once && !words
+        pictures ??
+          getEvents(wanted).catch((e: unknown) => {
+            if (active) unknown = e instanceof HttpError && e.status === 409;
+            return undefined;
+          }),
+        once && text === undefined
+          ? { events: [], next: null }
+          : once && !words
           ? getEvents(values.toString(), { words: text, limit: DESCRIBED }).catch(() => undefined)
           : words,
       ]);
@@ -206,7 +226,7 @@
     const field = new FormData(e.currentTarget as HTMLFormElement).get("text");
     question(String(field ?? "").trim() || undefined);
   }
-  const question = (text: string | undefined) => location.replace(`#events${choiceAddress({ ...choice, text })}`);
+  const question = (text: string | undefined) => location.replace(`#events${choiceAddress({ ...choice, text, like: undefined })}`);
 </script>
 
 <svelte:window
@@ -239,7 +259,9 @@
 {/snippet}
 
 <Header title="Events">
-  {#snippet detail()}{searching
+  {#snippet detail()}{like !== undefined
+      ? "Most similar first"
+      : searching
       ? "Closest to the description first"
       : filtered ? "Filtered, newest first" : "Newest first"}{unseen ? `, ${unseen > 99 ? "more than 99" : unseen} new` : ""}{/snippet}
   {#snippet actions()}
@@ -269,6 +291,21 @@
   </form>
 {/if}
 
+{#if like !== undefined}
+  <section class="card model" aria-label="Compared with">
+    {#if model}
+      <img src={thumbnailUrl(model)} alt="" />
+      <p>
+        <b>Looks like {nameOf(model)}</b>
+        <span class="small mute">{cameras.get(model.camera)?.title ?? model.camera}, {moment(model.start_ms, now)}</span>
+      </p>
+    {:else}
+      <p class="mute">Similar events</p>
+    {/if}
+    <button class="button icon" type="button" aria-label="End the comparison" title="End the comparison" onclick={() => question(undefined)}><Icon name="close" size={18} /></button>
+  </section>
+{/if}
+
 <Filters {overview} {choice} />
 
 {#if loaded !== query && !failed && !searching}
@@ -278,7 +315,9 @@
   <p class="mute empty">Searching…</p>
 {:else if failed && (loaded !== query || !events.length)}
   <p class="mute empty">
-    {searching
+    {unknown
+      ? "This event cannot be compared yet. Its picture is still waiting to be looked at."
+      : searching
       ? "Searching does not work right now. Trying again."
       : overview.analyzer?.seen_ms ? "The list cannot be read right now. Trying again." : "Detection has not been started yet."}
   </p>
@@ -324,6 +363,11 @@
               <span class="small mute gone">
                 {cameras.has(first.camera) ? "The recording has been deleted" : "This camera has been removed"}
               </span>
+            {/if}
+            {#if overview.analyzer?.search}
+              <a class="like" href={similarLink(visit.best)} title="Events that look like this one" aria-label="Similar events"
+                ><Icon name="similar" size={18} /></a
+              >
             {/if}
             {#if visit.events.length > 1}
               <button
@@ -422,6 +466,50 @@
     color: #f2f2f3;
     font-weight: 500;
     cursor: pointer;
+  }
+  .event > .like {
+    position: absolute;
+    top: 8px;
+    left: 8px;
+    display: grid;
+    place-content: center;
+    width: 32px;
+    height: 32px;
+    border-radius: 8px;
+    background: rgb(17 17 19 / 0.78);
+    color: #f2f2f3;
+    opacity: 0;
+  }
+  .event:hover > .like,
+  .like:focus-visible {
+    opacity: 1;
+  }
+  /* Without a mouse nothing would show it. The event itself has the same button. */
+  @media (hover: none) {
+    .event > .like {
+      display: none;
+    }
+  }
+  .model {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 10px 14px 10px 10px;
+  }
+  .model img {
+    width: 88px;
+    aspect-ratio: 4 / 3;
+    border-radius: 8px;
+    object-fit: cover;
+  }
+  .model p {
+    display: grid;
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+  }
+  .model b {
+    font-weight: 500;
   }
   .gone {
     display: block;
