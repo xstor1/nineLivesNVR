@@ -80,8 +80,9 @@ Frigate is switched off. The numbers below come from the first half hour, so the
 - **The overview stayed dark** for the same reason: a browser does not show a single key frame of such a stream. The
   promise is now added to the live video on its way to the browser. All visible tiles showed a picture at once.
 - **Two cameras lost some 100,000 packets each in the first six minutes**, with gaps of
-  up to 7.8 s, also with Frigate off. Later they lost none or few. Frigate had gaps in the same two. The cause is
-  **not known**; cable, switch and camera have to be looked at.
+  up to 7.8 s, also with Frigate off. Later they lost none or few, and between 11:23 and 12:00 UTC many again. Frigate had gaps in the same two.
+  In the bad minutes both together got 9.5 to 15 instead of 16 Mbit/s through, mostly at the same time, while another
+  camera was not affected. That points to a part of the network that only these two share. Which one is **not known**.
 - Short gaps of 0.2 to 0.8 s without lost packets, most in one camera, come when a camera changes between 12 and 12.5
   pictures/s and sends new parameters. go2rtc saw pauses of up to 0.32 s in the same stream, so at least most of the
   gap is made by the camera.
@@ -250,9 +251,9 @@ See [adr/](adr).
 
 ## Reference machine
 
-i5-10600, 46 GB RAM, RTX 2060 Super, driver 550.163.01, Debian 13. It also runs a production Frigate
-instance and other services, which must not be touched. Tests may use at most 1 TB on its recording disk.
-Real cameras must not be contacted until the owner allows it.
+i5-10600, 46 GB RAM, RTX 2060 Super, driver 550.163.01, Debian 13. It also runs the production
+`nvr` of the owner and other services, which must not be touched. Tests may use at most 1 TB on its recording disk.
+The owner has allowed connecting to the real cameras.
 
 Observed there: 16 cameras, 4K H.264, about 120 Mbit/s in total (1.3 TB per day). Two cameras send
 keyframes up to minutes apart. H.265 used to show grey areas and was switched off.
