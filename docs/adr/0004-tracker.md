@@ -17,6 +17,12 @@ When something becomes an event:
 
 - A vehicle has to move. Parked cars make no events. People and animals are also noticed when they stay for 3 s.
 - After 60 s without moving the event ends. Moving again starts a new one.
+- Who disappears and is seen at the same place again within 30 s continues the event. On the first day with real
+  cameras one person on the phone in a door made nearly thirty events in a quarter of an hour. Of 90 events in that time
+  this would have joined 40. The price: two people who stand in the same place within 30 s are one event.
+- What only stands where an event ended makes no other one until it was not seen there for an hour. A coat, a bag and
+  flower pots were taken for people again and again. The price: a person who appears at such a place without having been
+  seen walking there is not reported.
 
 All of these numbers are constants in one place and were chosen on MEVA clips by eye, not by measurement.
 They should be checked again once there are annotated recordings from real cameras.

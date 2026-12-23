@@ -42,6 +42,19 @@ const STILL_MS: i64 = 10_000;
 /// An event ends when its object stands still for this long. If it moves
 /// again, that is a new event.
 const END_STILL_MS: i64 = 60_000;
+/// Who comes back to the same place this soon continues the event. In a door or
+/// behind a table people disappear again and again.
+const AGAIN_MS: i64 = 30_000;
+/// Smallest overlap of the last place and the new one for that.
+const SAME_AGAIN: f32 = 0.3;
+/// Something that only stands where an event ended makes no other one for this
+/// long since it was last seen there: a coat that looks like a person, or a
+/// person at a desk.
+const KNOWN_MS: i64 = 3_600_000;
+/// Smallest overlap with such a place.
+const SAME_PLACE: f32 = 0.5;
+/// Remembered places of one camera.
+const PLACES: usize = 32;
 /// People and animals make an event even without moving if they stay this long.
 const NOTICED_MS: i64 = 3_000;
 /// Points of the way are at most this far apart in time, unless nothing is seen.
@@ -179,6 +192,25 @@ struct Open {
     sights: u32,
 }
 
+/// An event that has just ended because its object is not seen any more.
+struct Left {
+    open: Open,
+    votes: [f32; Object::ALL.len()],
+    best: Point,
+    thumbnail_quality: f32,
+    zones: Vec<String>,
+    kind: u8,
+    area: Area,
+    last_ms: i64,
+}
+
+/// Where an event ended.
+struct Place {
+    kind: u8,
+    area: Area,
+    seen_ms: i64,
+}
+
 struct Track {
     motion: Motion,
     /// Sum of scores for each class.
@@ -236,6 +268,14 @@ impl Track {
         best.map_or(Object::Person, |(o, _)| o)
     }
 
+    /// Whether this is what was seen in the other event a moment ago.
+    fn continues(&self, left: &Left) -> bool {
+        let first = self.history.front().map_or(self.area, |p| p.area);
+        kind(self.object()) == left.kind
+            && (1..=AGAIN_MS).contains(&(self.first.mono_ms - left.last_ms))
+            && overlap(&first, &left.area) >= SAME_AGAIN
+    }
+
     fn still(&self, now_ms: i64) -> bool {
         now_ms - self.moved_ms > STILL_MS
     }
@@ -276,6 +316,14 @@ impl Track {
             }
             self.history.push_back(point);
         }
+    }
+
+    /// After an event only something new makes another one.
+    fn rest(&mut self) {
+        self.has_moved = false;
+        self.thumbnail_quality = 0.0;
+        self.best.score = 0.0;
+        self.zones.clear();
     }
 
     /// Whether an event should begin now.
@@ -321,6 +369,8 @@ pub struct Tracker {
     camera: String,
     settings: CameraDetect,
     tracks: Vec<Track>,
+    left: Vec<Left>,
+    places: VecDeque<Place>,
 }
 
 impl Tracker {
@@ -329,6 +379,8 @@ impl Tracker {
             camera: camera.into(),
             settings,
             tracks: Vec::new(),
+            left: Vec::new(),
+            places: VecDeque::new(),
         }
     }
 
@@ -449,6 +501,22 @@ impl Tracker {
             if doubled {
                 continue;
             }
+            if let Some(l) = self.left.iter().position(|l| track.continues(l)) {
+                let left = self.left.swap_remove(l);
+                resume(&mut self.tracks[i], left, at, result);
+                continue;
+            }
+            if !track.has_moved {
+                let kind = kind(track.object());
+                let known = self
+                    .places
+                    .iter_mut()
+                    .find(|p| p.kind == kind && overlap(&p.area, &track.area) >= SAME_PLACE);
+                if let Some(place) = known {
+                    place.seen_ms = at.mono_ms;
+                    continue;
+                }
+            }
             let track = &mut self.tracks[i];
             let id = new_id();
             let history = std::mem::take(&mut track.history);
@@ -492,6 +560,10 @@ impl Tracker {
 
     /// Ends events and forgets objects that are gone.
     fn expire(&mut self, at: Taken, result: &mut Update) {
+        self.left
+            .retain(|l| at.mono_ms - l.last_ms <= AGAIN_MS + NOTICED_MS + GONE_MS);
+        self.places.retain(|p| at.mono_ms - p.seen_ms <= KNOWN_MS);
+        let (left, places) = (&mut self.left, &mut self.places);
         self.tracks.retain_mut(|track| {
             let unseen = at.mono_ms - track.last.mono_ms;
             let limit = if track.still(track.last.mono_ms) {
@@ -501,7 +573,22 @@ impl Tracker {
             };
             let gone = unseen > limit;
             if gone || at.mono_ms - track.moved_ms > END_STILL_MS {
-                end(track, result);
+                if let Some(open) = end(track, result) {
+                    remember(places, track, at);
+                    if gone {
+                        left.push(Left {
+                            open,
+                            votes: track.votes,
+                            best: track.best,
+                            thumbnail_quality: track.thumbnail_quality,
+                            zones: std::mem::take(&mut track.zones),
+                            kind: kind(track.object()),
+                            area: track.area,
+                            last_ms: track.last.mono_ms,
+                        });
+                    }
+                }
+                track.rest();
             }
             !gone
         });
@@ -514,6 +601,7 @@ impl Tracker {
             end(track, &mut result);
         }
         self.tracks.clear();
+        self.left.clear();
         result
     }
 }
@@ -559,15 +647,58 @@ fn continue_event(track: &mut Track, d: &Detection, at: Taken, result: &mut Upda
     }
 }
 
-fn end(track: &mut Track, result: &mut Update) {
-    if let Some(Open { mut event, .. }) = track.open.take() {
-        event.end_ms = Some(event.last_ms);
-        result.changes.push(Change::Event(event));
-        track.has_moved = false;
-        track.thumbnail_quality = 0.0;
-        track.best.score = 0.0;
-        track.zones.clear();
+/// Returns what was open, for the case that the object comes back.
+fn end(track: &mut Track, result: &mut Update) -> Option<Open> {
+    let mut open = track.open.take()?;
+    open.event.end_ms = Some(open.event.last_ms);
+    result.changes.push(Change::Event(open.event.clone()));
+    Some(open)
+}
+
+/// The same object is back, so its event goes on.
+fn resume(track: &mut Track, left: Left, at: Taken, result: &mut Update) {
+    let mut open = left.open;
+    for (votes, before) in track.votes.iter_mut().zip(left.votes) {
+        *votes += before;
     }
+    if left.best.score > track.best.score {
+        track.best = left.best;
+    }
+    for zone in left.zones {
+        if !track.zones.contains(&zone) {
+            track.zones.push(zone);
+        }
+    }
+    track.thumbnail_quality = left.thumbnail_quality;
+    track.had_event = true;
+    let event = &mut open.event;
+    event.object = track.object();
+    event.end_ms = None;
+    event.last_ms = at.wall_ms.max(event.start_ms);
+    event.score = track.best.score;
+    event.best_ms = track.best.time_ms;
+    event.area = track.best.area;
+    event.zones.clone_from(&track.zones);
+    result.changes.push(Change::Event(event.clone()));
+    for point in std::mem::take(&mut track.history) {
+        open.last_point = point;
+        result.changes.push(Change::Point(event.id, point));
+    }
+    open.saved_ms = at.mono_ms;
+    track.open = Some(open);
+}
+
+fn remember(places: &mut VecDeque<Place>, track: &Track, at: Taken) {
+    let (kind, area) = (kind(track.object()), track.area);
+    places.retain(|p| p.kind != kind || overlap(&p.area, &area) < SAME_PLACE);
+    if places.len() >= PLACES {
+        places.pop_front();
+    }
+    places.push_back(Place {
+        kind,
+        area,
+        seen_ms: at.mono_ms,
+    });
 }
 
 #[cfg(test)]
@@ -948,6 +1079,73 @@ mod tests {
         assert_eq!(b.events[&1].zones, ["yard"]);
         walk(&mut b, 0.8); // so close that the feet are below the picture
         assert_eq!(b.events.len(), 2);
+    }
+
+    #[test]
+    fn who_comes_back_to_the_same_door_continues_the_event() {
+        let mut b = Bench::new(settings());
+        let stand = |b: &mut Bench, x: f32, pictures: i32| {
+            for i in 0..pictures {
+                let x = x + (i % 10) as f32 * 0.004;
+                b.step(&[see(Object::Person, 0.8, x, 0.4)]);
+            }
+        };
+        stand(&mut b, 0.1, 20);
+        b.quiet(15);
+        assert!(b.events[&1].end_ms.is_some());
+        stand(&mut b, 0.1, 20);
+        assert_eq!(b.events.len(), 1);
+        assert_eq!(b.events[&1].end_ms, None);
+        assert_eq!(b.events[&1].start_ms, 1_000_200);
+        b.quiet(15);
+        assert_eq!(b.events[&1].end_ms, Some(1_023_000));
+        // Elsewhere it is somebody else.
+        stand(&mut b, 0.7, 20);
+        assert_eq!(b.events.len(), 2);
+    }
+
+    #[test]
+    fn who_comes_later_through_the_same_door_is_new() {
+        let mut b = Bench::new(settings());
+        for _ in 0..2 {
+            for i in 0..20 {
+                b.step(&[see(Object::Person, 0.8, 0.1 + i as f32 * 0.02, 0.4)]);
+            }
+            // The one who went to the other side is still away.
+            b.quiet(10);
+        }
+        assert_eq!(b.events.len(), 2);
+        b.quiet(60);
+        for i in 0..20 {
+            b.step(&[see(Object::Person, 0.8, 0.48 - i as f32 * 0.02, 0.4)]);
+        }
+        assert_eq!(b.events.len(), 3);
+    }
+
+    #[test]
+    fn a_coat_is_taken_for_a_person_only_once() {
+        let mut b = Bench::new(settings());
+        let coat = see(Object::Person, 0.7, 0.4, 0.4);
+        for _ in 0..12 {
+            for _ in 0..30 {
+                b.step(std::slice::from_ref(&coat));
+            }
+            // The model does not see it for ten minutes.
+            b.quiet(600);
+        }
+        assert_eq!(b.events.len(), 1);
+        // A person who walks past the coat is seen.
+        for i in 0..20 {
+            b.step(&[see(Object::Person, 0.8, 0.3 + i as f32 * 0.02, 0.4)]);
+        }
+        assert_eq!(b.events.len(), 2);
+        // Long afterwards the place is forgotten.
+        b.quiet(4);
+        b.quiet(3_700);
+        for _ in 0..30 {
+            b.step(std::slice::from_ref(&coat));
+        }
+        assert_eq!(b.events.len(), 3);
     }
 
     #[test]
