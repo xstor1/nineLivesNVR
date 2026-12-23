@@ -65,7 +65,7 @@
   });
 
   function add(kind: Area["kind"]) {
-    areas.push({ kind, name: "", points: [] });
+    areas.push({ kind, name: "", points: [], stay: "" });
     chosen = areas.length - 1;
   }
   function remove(index: number) {
@@ -246,6 +246,11 @@
           <button class="button" type="button" onclick={corner}>Add corner</button>
           <button class="button main" type="button" onclick={() => (chosen = undefined)}>Done</button>
         </div>
+        {#if current.kind === "zone"}
+          <label class="stay small"
+            >Counts after <input class="input" inputmode="decimal" placeholder="0" bind:value={current.stay} /> seconds in it</label
+          >
+        {/if}
       {:else}
         <div class="row">
           <button class="button" type="button" onclick={() => add("zone")}>Add a zone</button>
@@ -421,5 +426,13 @@
     .page {
       grid-template-columns: minmax(0, 1fr);
     }
+  }
+  .stay {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .stay input {
+    width: 72px;
   }
 </style>

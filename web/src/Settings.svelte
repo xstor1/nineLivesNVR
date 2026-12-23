@@ -1,5 +1,6 @@
 <script lang="ts">
   /** Everything that can be set for the whole program, and what this browser remembers. */
+  import { untrack } from "svelte";
   import { getStorage, type Overview, type Storage } from "./api.ts";
   import Days from "./Days.svelte";
   import { type ObjectName, OBJECTS } from "./events.ts";
@@ -17,9 +18,11 @@
   interface Props {
     overview: Overview;
     part: string;
+    /** This person may change nothing but this browser. */
+    watches?: boolean;
     onsaved: () => Promise<void>;
   }
-  let { overview, part, onsaved }: Props = $props();
+  let { overview, part, watches = false, onsaved }: Props = $props();
 
   const PARTS = [
     ["recordings", "Recordings"],
@@ -43,7 +46,7 @@
     general = now;
     form = formOfGeneral(now);
   }
-  getGeneral().then(take, (e) => (problem = sentence(e)));
+  if (!untrack(() => watches)) getGeneral().then(take, (e) => (problem = sentence(e)));
   getStorage().then(
     (s) => (storage = s),
     () => {},
@@ -112,6 +115,7 @@
   // People are saved at once, because a password does not wait in a form.
   let person = $state("");
   let password = $state("");
+  let role = $state<"admin" | "viewer">("viewer");
   let personProblem = $state("");
   let personNote = $state("");
   let leaving = $state<string>();
@@ -130,13 +134,14 @@
     }
     busy = false;
   }
+  const isKnown = $derived(Boolean(general?.users.some((u) => u.name === person.trim())));
   function setLogin(event: SubmitEvent) {
     event.preventDefault();
     const name = person.trim();
     if (!name) return void (personProblem = "Enter a name.");
     if (password.length < 8) return void (personProblem = "The password needs at least 8 characters.");
-    const known = general?.users.includes(name);
-    void people(setPerson(name, password), known ? `${name} has a new password.` : `${name} can log in now.`);
+    const known = general?.users.some((u) => u.name === name);
+    void people(setPerson(name, known ? { password } : { password, role: general?.users.length ? role : "admin" }), known ? `${name} has a new password.` : `${name} can log in now.`);
   }
 
   let theme = $state(getTheme());
@@ -165,7 +170,7 @@
   }}
 />
 
-{#snippet amount(label: string, unit: string, field: "before" | "after" | "free" | "most" | "fps" | "threshold" | "known", hint: string, placeholder = "")}
+{#snippet amount(label: string, unit: string, field: "before" | "after" | "free" | "most" | "fps" | "threshold" | "size" | "known", hint: string, placeholder = "")}
   {#if form}
     <label class="field">
       {label}
@@ -176,14 +181,16 @@
 {/snippet}
 
 <Header title="Settings">
-  {#snippet detail()}For the whole system{/snippet}
+  {#snippet detail()}{watches ? "For this browser" : "For the whole system"}{/snippet}
 </Header>
 
+{#if !watches}
 <nav class="parts" aria-label="Parts of the settings">
   {#each PARTS as [name, title] (name)}
     <a class={["button", open === name && "main"]} href="#settings/{name}" aria-current={open === name ? "page" : undefined}>{title}</a>
   {/each}
 </nav>
+{/if}
 
 {#if open === "browser"}
   <section class="card">
@@ -229,9 +236,24 @@
     <h2>Who can log in</h2>
     {#if general.users.length}
       <ul>
-        {#each general.users as name (name)}
+        {#each general.users as { name, role } (name)}
           <li>
             <span>{name}</span>
+            <select
+              class="button"
+              aria-label="What {name} may do"
+              disabled={busy}
+              value={role}
+              onchange={(e) => {
+                const wanted = e.currentTarget.value as "admin" | "viewer";
+                // Shows what counts until the server agrees.
+                e.currentTarget.value = role;
+                void people(setPerson(name, { role: wanted }), `${name} ${wanted === "admin" ? "may change everything" : "may only watch"} now.`);
+              }}
+            >
+              <option value="admin">May change everything</option>
+              <option value="viewer">May only watch</option>
+            </select>
             <button
               class="button"
               type="button"
@@ -253,7 +275,7 @@
     <div class="two">
       <label class="field">Name<input class="input" autocomplete="off" autocapitalize="off" maxlength="64" bind:value={person} /></label>
       <label class="field"
-        >{general.users.includes(person.trim()) ? "New password" : "Password"}<input
+        >{isKnown ? "New password" : "Password"}<input
           class="input"
           type="password"
           autocomplete="new-password"
@@ -261,15 +283,24 @@
         /></label
       >
     </div>
+    {#if general.users.length && !isKnown}
+      <div class="choice" role="group" aria-label="What this person may do">
+        <button type="button" aria-pressed={role === "viewer"} onclick={() => (role = "viewer")}>May only watch</button>
+        <button type="button" aria-pressed={role === "admin"} onclick={() => (role = "admin")}>May change everything</button>
+      </div>
+    {/if}
     <p class="small mute">
-      Everybody who can log in sees all cameras and can change everything. A new password logs this person out in all other
-      browsers.
+      {isKnown
+        ? "A new password logs this person out in all other browsers."
+        : general.users.length
+          ? "Who may only watch sees all cameras, recordings and events, but cannot change, export or delete anything."
+          : "The first person may change everything. From then on, everybody has to log in."}
     </p>
     {#if personProblem}<p class="red" role="alert">{personProblem}</p>{/if}
     {#if personNote}<p role="status">{personNote}</p>{/if}
     <div class="row end">
       <button class="button main" type="submit" disabled={busy || !person.trim() || !password}
-        >{general.users.includes(person.trim()) ? "Change password" : "Add person"}</button
+        >{isKnown ? "Change password" : "Add person"}</button
       >
     </div>
   </form>
@@ -397,6 +428,7 @@
           <div class="two">
             {@render amount("Pictures per second", "", "fps", "For each camera. More follows fast movement better and needs more power.")}
             {@render amount("Change that counts as motion", "of 255", "threshold", "In brightness. Less notices more, also rain and shadows.")}
+            {@render amount("Smallest object", "% of the picture", "size", "Its longer side. Leaves out what is far away. 0 for no limit.")}
           </div>
         </section>
       {/if}

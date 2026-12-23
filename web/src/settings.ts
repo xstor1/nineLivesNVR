@@ -24,6 +24,7 @@ export interface Values {
     min_scores?: Partial<Record<ObjectName, number>>;
     fps?: number;
     motion_threshold?: number;
+    min_size?: number;
     keep_days?: number;
   };
   search?: { enabled?: boolean };
@@ -36,7 +37,7 @@ export interface General {
   values: Values;
   defaults: {
     storage: Required<Omit<NonNullable<Values["storage"]>, "max_gb">> & { max_gb: number | null };
-    detect: { enabled: boolean; objects: ObjectName[]; min_score: number | null; fps: number; motion_threshold: number; keep_days: number };
+    detect: { enabled: boolean; objects: ObjectName[]; min_score: number | null; fps: number; motion_threshold: number; min_size: number; keep_days: number };
     mqtt: { topic: string };
   };
   messages: Rule[];
@@ -45,7 +46,7 @@ export interface General {
     sent: Record<string, { time_ms: number; error: string | null } | undefined>;
     mqtt: { connected: boolean; error: string | null } | null;
   };
-  users: string[];
+  users: { name: string; role: "admin" | "viewer" }[];
   /** Whether anything is detected on any camera. */
   detects: boolean;
   fixed: { recordings: string; data: string; exports: string | null; listen: string; https: boolean };
@@ -67,6 +68,8 @@ export interface GeneralForm {
   sures: Partial<Record<ObjectName, string>>;
   fps: string;
   threshold: string;
+  /** Per cent of the picture. */
+  size: string;
   known: string;
   search: boolean;
   describe: boolean;
@@ -103,6 +106,7 @@ export function formOfGeneral({ values, defaults }: General): GeneralForm {
     sures: Object.fromEntries(Object.entries(detect.min_scores ?? {}).map(([o, s]) => [o, percent(s)])),
     fps: text(detect.fps, defaults.detect.fps),
     threshold: text(detect.motion_threshold, defaults.detect.motion_threshold),
+    size: String(Math.round((detect.min_size ?? defaults.detect.min_size) * 1000) / 10),
     known: text(detect.keep_days, defaults.detect.keep_days),
     search: search.enabled ?? true,
     describe: (describe.enabled ?? true) && Boolean(describe.server),
@@ -132,6 +136,7 @@ export function wrongIn(form: GeneralForm): string | undefined {
     ["The space for recordings", form.most, 0.1, 1e6, true],
     ["The pictures per second", form.fps, 0.5, 30, false],
     ["The change that counts as motion", form.threshold, 2, 200, false],
+    ["The smallest size", form.size, 0, 90, false],
     ["The days in the list of events", form.known, 0.01, 36500, false],
   ];
   for (const [name, text, least, most, optional] of amounts) {
@@ -175,6 +180,7 @@ export function patchOfGeneral(form: GeneralForm, general: General): Patch {
   });
   set("detect", "fps", "fps", amount(defaults.detect.fps));
   set("detect", "motion_threshold", "threshold", amount(defaults.detect.motion_threshold));
+  set("detect", "min_size", "size", (text) => (read(text) ? read(text) / 100 : null));
   set("detect", "keep_days", "known", amount(defaults.detect.keep_days));
   set("search", "enabled", "search", (on) => on);
   set("describe", "enabled", "describe", (on) => on);

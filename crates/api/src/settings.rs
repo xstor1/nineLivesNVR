@@ -13,7 +13,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
-use config::{Api, Config, General, Problems, Settings, Stream, Watch};
+use config::{Api, Config, General, Problems, Role, Settings, Stream, Watch};
 use media::mp4::{Sample, StreamInfo};
 use receive::Glance;
 use serde::Deserialize;
@@ -105,6 +105,9 @@ fn answer(app: &Shared, settings: &Settings) -> Value {
             "detect": detect.enabled,
             "objects": detect.objects,
             "min_score": detect.min_score,
+            "fps": detect.fps,
+            "motion_threshold": detect.motion_threshold,
+            "min_size": detect.min_size,
         },
     })
 }
@@ -326,11 +329,15 @@ fn described(camera: import::Found, known: &[(String, String)]) -> Value {
 fn shown(general: &General, app: &Shared) -> Result<Value, Refusal> {
     let config = app.config();
     // One camera may say something else, so ask what really runs.
+    let people = general.users()?.into_iter();
+    let people: Vec<_> = people
+        .map(|(name, role)| json!({ "name": name, "role": role }))
+        .collect();
     let looks = config.cameras.iter().any(|c| c.detect.is_some());
     Ok(json!({
         "values": general.values(),
         "defaults": General::defaults(),
-        "users": general.users()?,
+        "users": people,
         "detects": looks,
         "messages": general.views()?,
         "notices": app.notices.state(),
@@ -384,30 +391,40 @@ pub async fn edit_general(
 }
 
 #[derive(Deserialize)]
-pub struct Password {
-    password: config::Secret,
+pub struct Person {
+    /// Can be left out for somebody who is known.
+    password: Option<config::Secret>,
+    role: Option<Role>,
 }
 
-/// Adds somebody who may log in, or gives them another password.
+/// Adds somebody who may log in, or changes the password or the role.
 pub async fn set_user(
     State(app): State<Shared>,
     Path(name): Path<String>,
     headers: HeaderMap,
-    Json(given): Json<Password>,
+    Json(given): Json<Person>,
 ) -> Result<Json<Value>, Refusal> {
     let name = name.trim().to_owned();
     if name.is_empty() || name.chars().count() > 64 || name.chars().any(char::is_control) {
         return Err(refuse("the name needs 1 to 64 characters"));
     }
-    if given.password.reveal().chars().count() < 8 {
-        return Err(refuse("the password needs at least 8 characters"));
-    }
-    if given.password.reveal().len() > 1000 {
-        return Err(refuse("the password is too long"));
+    if let Some(password) = &given.password {
+        if password.reveal().chars().count() < 8 {
+            return Err(refuse("the password needs at least 8 characters"));
+        }
+        if password.reveal().len() > 1000 {
+            return Err(refuse("the password is too long"));
+        }
     }
     let set = move |g: &mut General| {
-        let hash = crate::hash_password(given.password.reveal()).map_err(|_| internal())?;
-        Ok(g.set_user(&name, &hash)?)
+        if given.password.is_none() && !g.users()?.iter().any(|(n, _)| *n == name) {
+            return Err(refuse("a new person needs a password"));
+        }
+        let hash = given
+            .password
+            .map(|p| crate::hash_password(p.reveal()).map_err(|_| internal()))
+            .transpose()?;
+        Ok(g.set_user(&name, hash.as_deref(), given.role)?)
     };
     change_general(&app, &headers, "a login was set", set).await
 }
@@ -420,7 +437,7 @@ pub async fn remove_user(
     let open = !app.config().api.listen.ip().is_loopback();
     let remove = move |g: &mut General| {
         let users = g.users()?;
-        if !users.contains(&name) {
+        if !users.iter().any(|(n, _)| *n == name) {
             return Err(refuse("there is no such person"));
         }
         if users.len() == 1 && open {

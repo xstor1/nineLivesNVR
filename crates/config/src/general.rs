@@ -12,7 +12,7 @@ use toml::{Table, Value};
 
 use crate::cameras::{merge, write_private, wrong};
 use crate::notify::{default_topic, web_address};
-use crate::{Config, Detect, Object, Problems, RawConfig, Storage, read_toml};
+use crate::{Config, Detect, Object, Problems, RawConfig, Role, Storage, read_toml};
 
 const HEADER: &str = "\
 # Written by the web pages. While this file exists, the same settings in
@@ -41,6 +41,7 @@ const MANAGED: [(&str, &[&str]); 5] = [
             "min_scores",
             "fps",
             "motion_threshold",
+            "min_size",
             "keep_days",
         ],
     ),
@@ -259,9 +260,9 @@ impl General {
         Ok(())
     }
 
-    pub fn users(&self) -> Result<Vec<String>, Problems> {
-        let config = self.files.parse()?;
-        Ok(config.api.user.into_iter().map(|u| u.name).collect())
+    pub fn users(&self) -> Result<Vec<(String, Role)>, Problems> {
+        let users = self.files.parse()?.api.user;
+        Ok(users.into_iter().map(|u| (u.name, u.role)).collect())
     }
 
     /// People who may log in. The first change copies those of `nvr.toml`.
@@ -275,14 +276,30 @@ impl General {
         Ok(())
     }
 
-    /// Adds a user or gives a known one another password.
-    pub fn set_user(&mut self, name: &str, password_hash: &str) -> Result<(), Problems> {
-        let entries = [("name", name), ("password_hash", password_hash)];
-        let entries = entries.map(|(k, v)| (k.to_owned(), Value::from(v)));
-        let user = Value::Table(Table::from_iter(entries));
-        self.change_users(|users| match users.iter_mut().find(|u| is(u, name)) {
-            Some(known) => *known = user,
-            None => users.push(user),
+    /// Adds a user, or changes only what is given of a known one.
+    pub fn set_user(
+        &mut self,
+        name: &str,
+        password_hash: Option<&str>,
+        role: Option<Role>,
+    ) -> Result<(), Problems> {
+        let role = role.map(|r| match r {
+            Role::Admin => "admin",
+            Role::Viewer => "viewer",
+        });
+        let given = [("password_hash", password_hash), ("role", role)];
+        let given = given
+            .into_iter()
+            .filter_map(|(k, v)| Some((k.to_owned(), Value::from(v?))));
+        self.change_users(|users| {
+            let place = users.iter().position(|u| is(u, name)).unwrap_or_else(|| {
+                let new = Table::from_iter([("name".to_owned(), Value::from(name))]);
+                users.push(new.into());
+                users.len() - 1
+            });
+            if let Some(Value::Table(user)) = users.get_mut(place) {
+                user.extend(given);
+            }
         })
     }
 
@@ -325,6 +342,7 @@ impl General {
                 "min_scores": {},
                 "fps": detect.fps,
                 "motion_threshold": detect.motion_threshold,
+                "min_size": detect.min_size,
                 "keep_days": detect.keep_days,
             },
             "search": { "enabled": true },
@@ -460,8 +478,8 @@ mod tests {
         // Users still come from the main file.
         assert_eq!(general.save().unwrap().api.user.len(), 1);
 
-        general.set_user("her", &hash(2)).unwrap();
-        general.set_user("me", &hash(3)).unwrap();
+        general.set_user("her", Some(&hash(2)), None).unwrap();
+        general.set_user("me", Some(&hash(3)), None).unwrap();
         let config = general.save().unwrap();
         let hashes = config.api.user.iter().map(|u| u.password_hash.reveal());
         assert_eq!(hashes.collect::<Vec<_>>(), [&hash(3), &hash(2)]);
@@ -474,7 +492,10 @@ mod tests {
         general.remove_user("me").unwrap();
         let problems = general.save().map(|_| ()).unwrap_err().to_string();
         assert!(problems.contains("needs a login"), "{problems}");
-        assert_eq!(General::open(&path).unwrap().users().unwrap(), ["me"]);
+        assert_eq!(
+            General::open(&path).unwrap().users().unwrap(),
+            [("me".to_owned(), Role::Admin)]
+        );
     }
 
     #[test]

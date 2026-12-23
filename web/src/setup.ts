@@ -8,8 +8,12 @@ export interface DetectSetup {
   enabled?: boolean;
   objects?: ObjectName[];
   min_score?: number;
+  fps?: number;
+  motion_threshold?: number;
+  /** The longer side as a part of the picture. */
+  min_size?: number;
   only_zones?: boolean;
-  zones?: { name: string; area: Points }[];
+  zones?: { name: string; area: Points; stay_s?: number }[];
   masks?: Points[];
 }
 export interface CameraSetup {
@@ -36,6 +40,7 @@ export interface Setup {
     keep_motion_days: number | null;
     keep_events_days: number | null;
     detect: boolean; objects: ObjectName[]; min_score: number | null;
+    fps: number; motion_threshold: number; min_size: number;
   };
 }
 export interface Group {
@@ -151,6 +156,10 @@ export interface Form {
   objects: ObjectName[];
   /** In per cent, or empty to leave it to the model. */
   sure: string;
+  /** Empty to do as all cameras. The size is in per cent. */
+  fps: string;
+  threshold: string;
+  size: string;
 }
 
 export function formOf(c: CameraSetup | undefined, defaults: Setup["defaults"]): Form {
@@ -169,6 +178,9 @@ export function formOf(c: CameraSetup | undefined, defaults: Setup["defaults"]):
     detect: c?.detect.enabled ?? true,
     objects: [...(c?.detect.objects ?? defaults.objects)],
     sure: c?.detect.min_score === undefined ? "" : String(Math.round(c.detect.min_score * 100)),
+    fps: String(c?.detect.fps ?? ""),
+    threshold: String(c?.detect.motion_threshold ?? ""),
+    size: c?.detect.min_size === undefined ? "" : String(Math.round(c.detect.min_size * 1000) / 10),
   };
 }
 
@@ -197,6 +209,10 @@ export function patchOf(form: Form, before: Form, isNew: boolean): Patch {
   if (form.detect !== before.detect) detect.enabled = form.detect;
   if (!same([...form.objects].sort(), [...before.objects].sort())) detect.objects = form.objects;
   if (form.sure !== before.sure) detect.min_score = form.sure ? Number(form.sure) / 100 : null;
+  for (const [key, field, whole] of [["fps", "fps", 1], ["motion_threshold", "threshold", 1], ["min_size", "size", 100]] as const) {
+    const value = form[field].trim();
+    if (value !== before[field]) detect[key] = value ? Number(value.replace(",", ".")) / whole : null;
+  }
   if (Object.keys(detect).length) patch.detect = detect;
   return patch;
 }
@@ -234,8 +250,8 @@ export function advice(trial: Trial): string[] {
 
 export const getGeneral = () => send<General>("GET", "");
 export const saveGeneral = (patch: Patch) => send<General>("PATCH", "", patch);
-export const setPerson = (name: string, password: string) =>
-  send<General>("PUT", `users/${encodeURIComponent(name)}`, { password });
+export const setPerson = (name: string, change: { password?: string; role?: "admin" | "viewer" }) =>
+  send<General>("PUT", `users/${encodeURIComponent(name)}`, change);
 export const removePerson = (name: string) => send<General>("DELETE", `users/${encodeURIComponent(name)}`);
 
 /** Without a name it is a new one. */

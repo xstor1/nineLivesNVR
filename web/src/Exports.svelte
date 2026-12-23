@@ -15,7 +15,7 @@
   import { time } from "./now.svelte.ts";
   import { size } from "./storage.ts";
 
-  let { overview, id }: { overview: Overview; id?: string } = $props();
+  let { overview, id, watches }: { overview: Overview; id?: string; watches: boolean } = $props();
 
   let list = $state.raw<Export[]>();
   let failed = $state(false);
@@ -91,9 +91,11 @@
 {#snippet actions(e: Export)}
   {#if e.done === 1}
     <a class="button" href={exportVideoUrl(e.id)} download={nameOfFile(e)}>Download</a>
-    <button class="button" type="button" onclick={() => ask(e, renaming)}>Rename</button>
+    {#if !watches}<button class="button" type="button" onclick={() => ask(e, renaming)}>Rename</button>{/if}
   {/if}
-  <button class="button" type="button" onclick={() => ask(e, deleting)}>{isWaiting(e) ? "Cancel" : "Delete"}</button>
+  {#if !watches}
+    <button class="button" type="button" onclick={() => ask(e, deleting)}>{isWaiting(e) ? "Cancel" : "Delete"}</button>
+  {/if}
 {/snippet}
 
 <Header title={open ? titleOf(open) : "Exports"} top={id === undefined}>

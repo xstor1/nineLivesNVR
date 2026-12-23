@@ -59,6 +59,9 @@ pub struct Kept {
     end_ms: i64,
     #[serde(default)]
     created_ms: i64,
+    /// So many times faster than it was, for fast motion.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    speed: Option<u32>,
 }
 
 /// An export that is not finished.
@@ -138,6 +141,7 @@ fn describe(directory: &FilePath, id: &str, kept: &Kept, bytes: u64) -> Value {
         "start_ms": kept.start_ms,
         "end_ms": kept.end_ms,
         "created_ms": kept.created_ms,
+        "speed": kept.speed,
         "bytes": bytes,
         "picture": picture(directory, id).is_some(),
         "done": 1.0,
@@ -258,6 +262,7 @@ pub struct Wanted {
     to: i64,
     #[serde(default)]
     name: String,
+    speed: Option<u32>,
 }
 
 pub async fn create(
@@ -266,10 +271,17 @@ pub async fn create(
 ) -> Result<(StatusCode, Json<Value>), Failure> {
     let directory = app.exports.directory()?;
     let Wanted {
-        camera, from, to, ..
+        camera,
+        from,
+        to,
+        speed,
+        ..
     } = wanted;
     check_camera(&camera)?;
     Period { from, to }.check(DAY_MS)?;
+    if speed.is_some_and(|s| !(2..=3600).contains(&s)) {
+        return Err(Failure(StatusCode::BAD_REQUEST, "bad speed"));
+    }
     let name = tidy(&wanted.name)?;
     let cameras = app.cameras();
     let title = cameras.iter().find(|c| c.name == camera);
@@ -287,6 +299,7 @@ pub async fn create(
             start_ms: from,
             end_ms: to,
             created_ms: now,
+            speed,
             camera,
         },
         bytes: AtomicU64::new(0),
@@ -351,10 +364,13 @@ async fn make(
         return Ok(());
     }
     let root = app.config().storage.recordings.clone();
-    let (from, to) = (job.kept.start_ms, job.kept.end_ms);
+    let (from, to, speed) = (job.kept.start_ms, job.kept.end_ms, job.kept.speed);
     let cut = move || {
         let parts: Vec<_> = parts.into_iter().map(|s| (s.path(&root), s)).collect();
-        Clip::cut(&parts, from, to)
+        match speed {
+            Some(speed) => Clip::lapse(&parts, from, to, speed),
+            None => Clip::cut(&parts, from, to),
+        }
     };
     let clip = blocking(cut).await.map_err(|e| (UNREADABLE, e))?;
     let clip = clip.ok_or_else(|| (UNREADABLE, io::Error::other("nothing is left of it")))?;

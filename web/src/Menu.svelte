@@ -11,8 +11,10 @@
     /** The page that is open. */
     page: string;
     onlogout?: () => void;
+    /** This person may change nothing. */
+    watches: boolean;
   }
-  let { app, overview, page, onlogout }: Props = $props();
+  let { app, overview, page, onlogout, watches }: Props = $props();
 
   let drawer = $state<HTMLDialogElement>();
 
@@ -23,13 +25,14 @@
     ["activity", "Activity", detected],
     ["exports", "Exports", overview.exports],
   ]);
-  const TOOLS: [name: string, title: string, shown: boolean][] = [
-    ["setup", "Camera setup", true],
-    ["zones", "Zones", true],
+  const tools = $derived<[name: string, title: string, shown: boolean][]>([
+    ["setup", "Camera setup", !watches],
+    ["zones", "Zones", !watches],
     ["storage", "Storage", true],
     ["system", "System", true],
     ["settings", "Settings", true],
-  ];
+  ]);
+  const news = $derived(overview.new?.count ?? 0);
   /** The processor, the graphics card if there is one, and the disk with the recordings. */
   const loads = $derived(
     (
@@ -64,6 +67,9 @@
   {#each list.filter(([, , shown]) => shown) as [name, title] (name)}
     <a class="item" href="#{name}" aria-current={page === name ? "page" : undefined} onclick={go}>
       <Icon name={icon(name)} size={20} /><span>{title}</span>
+      {#if name === "events" && news}
+        <span class="news digits" title="New since you looked last">{news > 99 ? "99+" : news}</span>
+      {/if}
     </a>
   {/each}
 {/snippet}
@@ -83,7 +89,7 @@
   {/if}
   {@render links(pages)}
   <hr />
-  {@render links(TOOLS)}
+  {@render links(tools)}
   <div class="end">
     {#if onlogout}
       <button class="item" type="button" onclick={onlogout}><Icon name="logout" size={20} /><span>Log out</span></button>
@@ -176,6 +182,20 @@
     background: var(--fill);
     color: var(--ink);
   }
+  .news {
+    min-width: 24px;
+    margin-left: auto;
+    padding: 0 7px;
+    border-radius: 11px;
+    background: var(--fill);
+    color: var(--ink);
+    font-size: 12px;
+    line-height: 22px;
+    text-align: center;
+  }
+  [aria-current] .news {
+    background: var(--card);
+  }
   hr {
     flex: none;
     width: calc(100% - 28px);
@@ -221,7 +241,17 @@
       gap: 6px;
       padding: 6px 0;
     }
+    .side .news {
+      position: absolute;
+      top: 4px;
+      right: 8px;
+      min-width: 20px;
+      padding: 0 5px;
+      font-size: 11px;
+      line-height: 18px;
+    }
     .side .item {
+      position: relative;
       flex-direction: column;
       justify-content: center;
       gap: 5px;

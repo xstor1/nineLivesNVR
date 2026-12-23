@@ -14,6 +14,7 @@ mod notices;
 mod order;
 mod playlist;
 mod question;
+mod seen;
 mod settings;
 mod still;
 mod storage;
@@ -27,7 +28,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result};
 use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Path, Query, Request, State, WebSocketUpgrade};
-use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
@@ -83,6 +84,7 @@ struct App {
     pace: clip::Pace,
     exports: exports::Exports,
     notices: notices::Notices,
+    seen: seen::Seen,
     system: system::System,
 }
 
@@ -127,6 +129,12 @@ async fn guard(State(app): State<Shared>, request: Request, next: Next) -> Respo
         Failure(StatusCode::FORBIDDEN, "wrong address").into_response()
     } else if !open && app.logins.required() && app.logins.user(request.headers()).is_none() {
         Failure(StatusCode::UNAUTHORIZED, "login required").into_response()
+    } else if !allowed(&request) && app.logins.only_watches(request.headers()) {
+        Failure(
+            StatusCode::FORBIDDEN,
+            "only for people who may change things",
+        )
+        .into_response()
     } else {
         next.run(request).await
     };
@@ -148,11 +156,22 @@ async fn guard(State(app): State<Shared>, request: Request, next: Next) -> Respo
     response
 }
 
+/// What people may do who only watch. Everything new is forbidden to them until
+/// it is listed here.
+fn allowed(request: &Request) -> bool {
+    let path = request.uri().path();
+    match *request.method() {
+        Method::GET | Method::HEAD => !path.starts_with("/api/settings"),
+        _ => matches!(path, "/api/login" | "/api/logout" | "/api/seen"),
+    }
+}
+
 async fn session(State(app): State<Shared>, headers: HeaderMap) -> impl IntoResponse {
     Json(json!({
         "app": config::TITLE,
         "login_required": app.logins.required(),
         "user": app.logins.user(&headers),
+        "watches": app.logins.only_watches(&headers),
     }))
 }
 
@@ -266,7 +285,10 @@ fn seen(index: &Index, camera: &str) -> index::Result<Seen> {
     })
 }
 
-async fn cameras(State(app): State<Shared>) -> Result<impl IntoResponse, Failure> {
+async fn cameras(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+) -> Result<impl IntoResponse, Failure> {
     let known = app.cameras();
     let names: Vec<_> = known.iter().map(|c| c.name.clone()).collect();
     let result = app.index.query(move |index| {
@@ -336,6 +358,7 @@ async fn cameras(State(app): State<Shared>) -> Result<impl IntoResponse, Failure
             "error": recorder.error,
         },
         "analyzer": analyzer,
+        "new": seen::new(&app, &headers).await,
         "exports": app.exports.enabled(),
         "load": system::load(&app),
         "cameras": cameras,
@@ -494,6 +517,7 @@ fn router(config: Config, place: Place, web: &FilePath) -> Result<(Router, Share
         pace: clip::Pace::default(),
         exports: exports::Exports::new(config.storage.exports.clone()),
         notices: notices::Notices::default(),
+        seen: seen::Seen::new(config.storage.seen_file()),
         system: system::System::default(),
         config: RwLock::new(Arc::new(config)),
     });
@@ -550,6 +574,7 @@ fn router(config: Config, place: Place, web: &FilePath) -> Result<(Router, Share
         .route("/api/activity", get(found::activity))
         .route("/api/events/{id}", get(found::one))
         .route("/api/events/{id}/thumbnail.jpg", get(found::thumbnail))
+        .route("/api/seen", put(seen::mark))
         .route("/api/exports", get(exports::list).post(exports::create))
         .route(
             "/api/exports/{id}",
@@ -622,6 +647,7 @@ mod tests {
     struct Fixture {
         dir: tempfile::TempDir,
         router: Router,
+        app: Shared,
     }
 
     struct Answer {
@@ -670,10 +696,8 @@ mod tests {
             let file = s.path(&config.storage.recordings);
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();
             std::fs::write(file, vec![b'v'; 1000]).unwrap();
-            Self {
-                router: router(config, place, &web).unwrap().0,
-                dir,
-            }
+            let (router, app) = router(config, place, &web).unwrap();
+            Self { router, app, dir }
         }
 
         async fn send(
@@ -953,6 +977,11 @@ mod tests {
         assert_eq!(ask("cam", T0, T0, "").await, 400);
         assert_eq!(ask("cam", T0, T0 + DAY_MS + 1, "").await, 400);
         assert_eq!(ask("cam", 5, 6, "").await, 404);
+        let fast = json!({ "camera": "cam", "from": T0, "to": T0 + 1000, "speed": 1 });
+        let fast = f
+            .send("POST", "/api/exports", &json, &fast.to_string())
+            .await;
+        assert_eq!(fast.status, StatusCode::BAD_REQUEST);
         assert_eq!(ask("cam", T0, T0 + 1000, &"x".repeat(101)).await, 400);
         for uri in ["..%2F..%2Fsecret", "a.b", "missing"] {
             let uri = format!("/api/exports/{uri}");
@@ -1634,9 +1663,61 @@ mod tests {
             json!({ "password": "long enough" }),
         )
         .await;
-        assert_eq!((made.0, &made.1["users"]), (200, &json!(["eva"])));
+        let eva = json!([{ "name": "eva", "role": "admin" }]);
+        assert_eq!((made.0, &made.1["users"]), (200, &eva));
         assert!(!made.1.to_string().contains("argon"));
         assert_eq!(ask(&f, "GET", uri, json!(null)).await.0, 401);
+    }
+
+    #[tokio::test]
+    async fn who_only_watches_changes_nothing() {
+        let f = Fixture::new("");
+        let user = |name: &str| format!("/api/settings/users/{name}");
+        let watcher = json!({ "password": "long enough", "role": "viewer" });
+        // Somebody has to be able to change things.
+        let (status, alone) = ask(&f, "PUT", &user("ben"), watcher.clone()).await;
+        assert!(status == 400 && alone["error"].as_str().unwrap().contains("admin"));
+        let admin = json!({ "password": "long enough" });
+        assert_eq!(ask(&f, "PUT", &user("eva"), admin).await.0, 200);
+
+        let cookie = |name: &str| {
+            let cookie = f.app.logins.open(name).unwrap();
+            cookie.split(';').next().unwrap().to_owned()
+        };
+        let as_user = async |cookie: &str, method: &str, uri: &str, body: serde_json::Value| {
+            let headers = [("content-type", "application/json"), ("cookie", cookie)];
+            let answer = f.send(method, uri, &headers, &body.to_string()).await;
+            answer.status.as_u16()
+        };
+        let eva = cookie("eva");
+        assert_eq!(as_user(&eva, "PUT", &user("ben"), watcher).await, 200);
+        let ben = cookie("ben");
+        for uri in ["/api/cameras", "/api/storage", "/api/session"] {
+            assert_eq!(as_user(&ben, "GET", uri, json!(null)).await, 200, "{uri}");
+        }
+        let seen = json!({ "until_ms": 5 });
+        assert_eq!(as_user(&ben, "PUT", "/api/seen", seen).await, 200);
+        for (method, uri) in [
+            ("GET", "/api/settings"),
+            ("GET", "/api/settings/cameras"),
+            ("PATCH", "/api/settings"),
+            ("PUT", "/api/settings/users/ben"),
+            ("DELETE", "/api/settings/users/eva"),
+            ("POST", "/api/settings/try"),
+            ("POST", "/api/exports"),
+            ("DELETE", "/api/exports/x"),
+            ("PATCH", "/api/exports/x"),
+        ] {
+            let status = as_user(&ben, method, uri, json!({})).await;
+            assert_eq!(status, 403, "{method} {uri}");
+        }
+        // A new role counts at once and needs no new password.
+        let promoted = json!({ "role": "admin" });
+        assert_eq!(as_user(&eva, "PUT", &user("ben"), promoted).await, 200);
+        assert_eq!(
+            as_user(&ben, "GET", "/api/settings", json!(null)).await,
+            200
+        );
     }
 
     #[tokio::test]

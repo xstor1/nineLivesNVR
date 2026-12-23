@@ -10,7 +10,7 @@ use argon2::password_hash::phc::PasswordHash;
 use argon2::password_hash::{PasswordHasher, PasswordVerifier};
 use axum::http::{HeaderMap, header};
 use base64::prelude::{BASE64_STANDARD, Engine};
-use config::{Secret, User};
+use config::{Role, Secret, User};
 
 const LIFETIME: Duration = Duration::from_secs(30 * 86_400);
 const MAX_SESSIONS: usize = 1000;
@@ -123,6 +123,17 @@ impl Logins {
         (session.expires > Instant::now()).then(|| session.user.clone())
     }
 
+    /// Whether this person may only watch.
+    pub fn only_watches(&self, headers: &HeaderMap) -> bool {
+        let Some(name) = self.user(headers) else {
+            return false;
+        };
+        let users = self.users();
+        users
+            .iter()
+            .any(|u| u.name == name && u.role == Role::Viewer)
+    }
+
     /// Ends the session and returns a cookie that clears it in the browser.
     pub fn close(&self, headers: &HeaderMap) -> String {
         if let Some(token) = token(headers) {
@@ -202,6 +213,7 @@ mod tests {
         let user = User {
             name: "eva".into(),
             password_hash: Secret::new(hash_password("správné heslo").unwrap()),
+            role: Role::Admin,
         };
         Logins::new(vec![user], true).unwrap()
     }
@@ -226,6 +238,7 @@ mod tests {
         let eva = |password| User {
             name: "eva".into(),
             password_hash: Secret::new(hash_password(password).unwrap()),
+            role: Role::Admin,
         };
         let users = vec![eva("jiné heslo")];
         l.set_users(users.clone(), Some(&here));

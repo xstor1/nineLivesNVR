@@ -16,6 +16,7 @@ const one = (change: Partial<Export> = {}): Export => ({
   picture: true,
   done: 1,
   error: null,
+  speed: null,
   ...change,
 });
 

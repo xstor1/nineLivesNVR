@@ -6,6 +6,8 @@ import { clock, DAY, HOUR, MINUTE, type Range, SECOND } from "./time.ts";
 export const LONGEST = HOUR;
 /** The most that it keeps as one export. */
 export const LONGEST_KEPT = DAY;
+/** How many times faster a time-lapse can be. */
+export const SPEEDS = [30, 120, 600];
 const AROUND = 30 * SECOND;
 
 /** Half a minute on both sides of what is on the screen, but nothing from the future. */

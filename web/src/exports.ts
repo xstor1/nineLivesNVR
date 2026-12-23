@@ -18,7 +18,7 @@ export function detailsOf(e: Export, now: number): string {
     e.name === null ? "" : e.title,
     // Days of other years look like those of this one.
     year === new Date(now).getFullYear() || when.includes(String(year)) ? when : `${when} ${year}`,
-    lasts(e.end_ms - e.start_ms),
+    e.speed ? `Time-lapse ${e.speed}× of ${lasts(e.end_ms - e.start_ms)}` : lasts(e.end_ms - e.start_ms),
     e.bytes ? size(e.bytes) : "",
   ];
   return parts.filter(Boolean).join(" · ");

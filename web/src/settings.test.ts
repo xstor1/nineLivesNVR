@@ -6,7 +6,7 @@ const general = (values: General["values"]): General => ({
   values,
   defaults: {
     storage: { keep_days: "auto", keep_motion_days: "auto", keep_events_days: "auto", before_event_s: 5, after_event_s: 5, min_free_gb: 20, max_gb: null },
-    detect: { enabled: true, objects: ["person", "car"], min_score: null, fps: 5, motion_threshold: 20, keep_days: 60 },
+    detect: { enabled: true, objects: ["person", "car"], min_score: null, fps: 5, motion_threshold: 20, min_size: 0, keep_days: 60 },
     mqtt: { topic: "ninelives" },
   },
   messages: [],

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from "svelte";
-  import { type Found, getEvents, type Overview, type Page, thumbnailUrl } from "./api.ts";
+  import { type Found, getEvents, markSeen, type Overview, type Page, thumbnailUrl } from "./api.ts";
   import Cat from "./Cat.svelte";
   import {
     byDay,
@@ -29,7 +29,20 @@
   import { time } from "./now.svelte.ts";
   import { clock, moment } from "./time.ts";
 
-  let { overview, choice }: { overview: Overview; choice: Choice } = $props();
+  interface Props {
+    overview: Overview;
+    choice: Choice;
+    onseen: () => void;
+  }
+  let { overview, choice, onseen }: Props = $props();
+
+  /** Up to here everything has been seen. */
+  const seen = $derived(overview.new?.until_ms ?? Infinity);
+  const unseen = $derived(overview.new?.count ?? 0);
+  async function allSeen() {
+    await markSeen(now).catch(() => {});
+    onseen();
+  }
 
   /** Described events are few or many; the newest are enough to see which it is. */
   const DESCRIBED = 12;
@@ -212,7 +225,7 @@
     <img src={thumbnailUrl(best)} alt="" loading="lazy" onerror={(i) => ((i.currentTarget as HTMLElement).style.visibility = "hidden")} />
   </span>
   <span class={["text", searching && "long"]}>
-    <b>{nameOf(best)}</b>
+    <b>{nameOf(best)}{#if last.start_ms > seen}<span class="dot" title="New"><span class="hidden">, new</span></span>{/if}</b>
     <span class="time digits"
       >{searching ? moment(best.start_ms, now) : clock(first.start_ms, events.length < 2)}{events.length > 1
         ? `–${clock(last.last_ms, false)}`
@@ -229,7 +242,7 @@
 <Header title="Events">
   {#snippet detail()}{searching
       ? "Closest to the description first"
-      : filtered ? "Filtered, newest first" : "Newest first"}{/snippet}
+      : filtered ? "Filtered, newest first" : "Newest first"}{unseen ? `, ${unseen > 99 ? "more than 99" : unseen} new` : ""}{/snippet}
 </Header>
 
 {#if trouble}<p class="card trouble">{trouble}</p>{/if}
@@ -255,6 +268,10 @@
 {/if}
 
 <Filters {overview} {choice} />
+
+{#if unseen && !searching}
+  <button class="button seen" type="button" onclick={allSeen}>Mark all as seen</button>
+{/if}
 
 {#if loaded !== query && !failed}
   <p class="mute empty">{searching ? "Searching…" : "Loading…"}</p>
@@ -458,6 +475,17 @@
   }
   .more {
     justify-self: center;
+  }
+  .seen {
+    justify-self: end;
+  }
+  .dot {
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    margin: 0 0 2px 7px;
+    border-radius: 50%;
+    background: var(--ink);
   }
   @media (max-width: 760px) {
     .grid {

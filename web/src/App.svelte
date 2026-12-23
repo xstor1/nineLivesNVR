@@ -145,13 +145,13 @@
       <Wall {overview} {groups} />
     </div>
   {:else}
-    <Menu app={session.app} {overview} {page} {onlogout} />
+    <Menu app={session.app} {overview} {page} {onlogout} watches={session.watches} />
     <main class="beside">
       {@render alarms()}
       {#if camera}
-        <CameraView {overview} {camera} {start} context={address[1] ?? ""} {origin} />
+        <CameraView {overview} {camera} {start} watches={session.watches} context={address[1] ?? ""} {origin} />
       {:else if route[0] === "events"}
-        <EventList {overview} choice={parseChoice(address[1] ?? "")} />
+        <EventList {overview} onseen={refresh} choice={parseChoice(address[1] ?? "")} />
       {:else if route[0] === "activity"}
         <Activity {overview} address={address[1] ?? ""} />
       {:else if route[0] === "storage"}
@@ -159,7 +159,9 @@
       {:else if route[0] === "system"}
         <System />
       {:else if route[0] === "exports"}
-        <Exports {overview} id={route[1]} />
+        <Exports {overview} id={route[1]} watches={session.watches} />
+      {:else if session.watches && ["setup", "settings", "zones"].includes(route[0] ?? "")}
+        {#if route[0] === "settings"}<Settings {overview} part="browser" watches onsaved={refresh} />{:else}<Home {overview} {groups} watches={session.watches} />{/if}
       {:else if route[0] === "setup"}
         {#if route[1] === "camera" || route[1] === "new"}
           {#key hash}<SetupCamera {overview} name={route[1] === "new" ? undefined : route[2]} onsaved={refresh} />{/key}
@@ -173,7 +175,7 @@
       {:else if route[0] === "zones"}
         <Areas {overview} camera={route[1]} onsaved={refresh} />
       {:else}
-        <Home {overview} {groups} />
+        <Home {overview} {groups} watches={session.watches} />
       {/if}
     </main>
   {/if}

@@ -248,6 +248,8 @@ struct Track {
     best: Point,
     thumbnail_quality: f32,
     zones: Vec<String>,
+    /// Since when it has been in the zones where it has to stay for a while.
+    entered: Vec<(String, i64)>,
     history: VecDeque<Point>,
     open: Option<Open>,
     /// Its event that ended because it stood still.
@@ -275,6 +277,7 @@ impl Track {
             best: point,
             thumbnail_quality: 0.0,
             zones: Vec::new(),
+            entered: Vec::new(),
             history: VecDeque::new(),
             open: None,
             rested: None,
@@ -327,8 +330,21 @@ impl Track {
         }
         let (x, y) = foot(&d.area);
         for zone in &settings.zones {
-            if zone.area.contains(x, y) && !self.zones.contains(&zone.name) {
+            if self.zones.contains(&zone.name) {
+                continue;
+            }
+            let entered = self.entered.iter().position(|(name, _)| *name == zone.name);
+            if !zone.area.contains(x, y) {
+                if let Some(i) = entered {
+                    self.entered.swap_remove(i);
+                }
+                continue;
+            }
+            let since = entered.map_or(at.mono_ms, |i| self.entered[i].1);
+            if (at.mono_ms - since) as f32 >= zone.stay_s * 1000.0 {
                 self.zones.push(zone.name.clone());
+            } else if entered.is_none() {
+                self.entered.push((zone.name.clone(), since));
             }
         }
         if self.open.is_none() {
@@ -368,6 +384,7 @@ impl Track {
             && agreed
             && self.seen >= CONFIRMED
             && (self.has_moved || stayed)
+            && self.area.w.max(self.area.h) >= settings.min_size
             && !(settings.only_zones && self.zones.is_empty())
     }
 }
@@ -751,6 +768,7 @@ mod tests {
             fps: 5.0,
             objects: Object::ALL.into_iter().map(|o| (o, Some(0.6))).collect(),
             motion_threshold: 20.0,
+            min_size: 0.0,
             masks: vec![],
             zones: vec![],
             only_zones: false,
@@ -1136,12 +1154,40 @@ mod tests {
     }
 
     #[test]
+    fn what_is_too_small_makes_no_event_until_it_comes_closer() {
+        let mut b = Bench::new(CameraDetect {
+            min_size: 0.3,
+            ..settings()
+        });
+        // Those in the tests are 0.2 high.
+        for i in 0..15 {
+            b.step(&[see(Object::Person, 0.8, 0.1 + i as f32 * 0.02, 0.4)]);
+        }
+        assert!(b.events.is_empty());
+        for i in 0..8 {
+            let mut closer = see(Object::Person, 0.8, 0.4 + i as f32 * 0.01, 0.4);
+            closer.area.h = 0.35;
+            b.step(&[closer]);
+        }
+        assert_eq!(b.events.len(), 1);
+    }
+
+    #[test]
     fn masks_and_zones_go_by_the_feet() {
         let top = Polygon(vec![[0.0, 0.0], [1.0, 0.0], [1.0, 0.5], [0.0, 0.5]]);
         let bottom = Polygon(vec![[0.0, 0.7], [1.0, 0.7], [1.0, 1.0], [0.0, 1.0]]);
         let zone = Zone {
             name: "yard".into(),
             area: bottom,
+            stay_s: 0.0,
+        };
+        let patient = CameraDetect {
+            zones: vec![Zone {
+                stay_s: 5.0,
+                ..zone.clone()
+            }],
+            only_zones: true,
+            ..settings()
         };
         let limited = CameraDetect {
             masks: vec![top],
@@ -1164,6 +1210,15 @@ mod tests {
         assert_eq!(b.events[&1].zones, ["yard"]);
         walk(&mut b, 0.8); // so close that the feet are below the picture
         assert_eq!(b.events.len(), 2);
+
+        // Five pictures per second: three seconds are too short, six are not.
+        let mut b = Bench::new(patient);
+        walk(&mut b, 0.6);
+        assert!(b.events.is_empty());
+        for i in 0..30 {
+            b.step(&[see(Object::Person, 0.8, 0.1 + i as f32 * 0.02, 0.6)]);
+        }
+        assert_eq!(b.events[&1].zones, ["yard"]);
     }
 
     #[test]

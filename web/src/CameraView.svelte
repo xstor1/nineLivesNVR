@@ -53,8 +53,10 @@
     context: string;
     /** The page that led here. */
     origin: string;
+    /** This person may change nothing. */
+    watches: boolean;
   }
-  let { overview, camera, start, context, origin }: Props = $props();
+  let { overview, camera, start, context, origin, watches }: Props = $props();
 
   const SPANS = [
     ["10 min", 10 * MINUTE],
@@ -679,7 +681,7 @@
               onrepeat={toggleRepeat}
               whole={whole && (whole[0] !== chosen[0] || whole[1] !== chosen[1]) ? whole : undefined}
               onwhole={choosePart}
-              keeps={overview.exports}
+              keeps={overview.exports && !watches}
               onclose={closeSave}
             />
           </div>

@@ -15,7 +15,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use url::Url;
 
 pub use cameras::{Settings, View, Watch, write_private};
@@ -167,6 +167,10 @@ impl Storage {
     pub fn system_history(&self) -> PathBuf {
         self.data.join("system.json")
     }
+    /// Up to when each person has looked through the events.
+    pub fn seen_file(&self) -> PathBuf {
+        self.data.join("seen.json")
+    }
     pub fn events_db(&self) -> PathBuf {
         self.data.join("events.db")
     }
@@ -205,6 +209,18 @@ static GO2RTC: std::sync::LazyLock<Url> = std::sync::LazyLock::new(|| {
 pub struct User {
     pub name: String,
     pub password_hash: Secret,
+    #[serde(default)]
+    pub role: Role,
+}
+
+/// What somebody may do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    #[default]
+    Admin,
+    /// May watch everything, but change nothing.
+    Viewer,
 }
 
 /// A camera stream; the address never contains credentials.
@@ -519,6 +535,9 @@ fn check_api(api: &Api, problems: &mut Vec<String>) {
             "api: listening on {} needs a login; add an [[api.user]] section or listen on 127.0.0.1",
             api.listen
         ));
+    }
+    if !api.user.is_empty() && !api.user.iter().any(|u| u.role == Role::Admin) {
+        problems.push("api: somebody has to be an admin, or nobody could change anything".into());
     }
     let mut names = BTreeSet::new();
     for u in &api.user {

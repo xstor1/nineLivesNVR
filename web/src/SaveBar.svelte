@@ -2,7 +2,7 @@
   /** Choosing a part of the recording by moving through it, and keeping it as a file. */
   import { clipUrl, createExport, setExportPicture } from "./api.ts";
   import Icon from "./Icon.svelte";
-  import { fileName, lasts, moveEnd, moveStart, refused } from "./save.ts";
+  import { fileName, lasts, moveEnd, moveStart, refused, SPEEDS } from "./save.ts";
   import { clock, dayName, parseClock, type Range, startOfDay, withClock } from "./time.ts";
 
   interface Props {
@@ -32,12 +32,18 @@
   /** The export that was made last. */
   let kept = $state<string>();
   let busy = $state(false);
+  /** So many times faster, 1 for the recording as it is. */
+  let speed = $state(1);
   const length = $derived(chosen[1] - chosen[0]);
   const days = $derived(startOfDay(chosen[0]) !== startOfDay(now) || startOfDay(chosen[1]) !== startOfDay(now));
   const cannot = $derived(refused(length, recorded, keeps));
-  const problem = $derived((keeps && cannot.keep) || cannot.download);
+  const speeds = $derived(SPEEDS.filter((s) => length / s >= 2000));
+  const problem = $derived((keeps && cannot.keep) || (speed === 1 && cannot.download));
   $effect(() => {
-    void chosen;
+    if (speed > 1 && !speeds.includes(speed)) speed = 1;
+  });
+  $effect(() => {
+    void [chosen, speed];
     kept = undefined;
     note = "";
   });
@@ -67,7 +73,7 @@
     note = "";
     try {
       const shown = await picture().catch(() => undefined);
-      const id = await createExport(camera, ...chosen);
+      const id = await createExport(camera, ...chosen, speed);
       kept = id;
       const one = shown && (await small(shown));
       // It is only for looks, the video is safe without it.
@@ -123,13 +129,21 @@
   </div>
   <div class="ends">
     <span class={["small", !kept && (note || problem) ? "red" : "mute"]} role="status">
-      {#if kept}Being kept. <a href="#exports">Show exports</a>{:else}{note || problem || lasts(length)}{/if}
+      {#if kept}Being kept. <a href="#exports">Show exports</a>{:else}{note || problem || (speed > 1 ? `${lasts(length)} in ${lasts(length / speed)}` : lasts(length))}{/if}
     </span>
     <button class="button" type="button" onclick={savePicture}>Save picture</button>
-    {#if keeps}
-      <button class="button" type="button" disabled={busy || !!kept || !!cannot.keep} onclick={keep}>Keep on server</button>
+    {#if keeps && speeds.length}
+      <select class="button" aria-label="Speed of the video" bind:value={speed}>
+        <option value={1}>Normal speed</option>
+        {#each speeds as s (s)}<option value={s}>Time-lapse {s}×</option>{/each}
+      </select>
     {/if}
-    {#if cannot.download}
+    {#if keeps}
+      <button class={["button", speed > 1 && "main"]} type="button" disabled={busy || !!kept || !!cannot.keep} onclick={keep}>Keep on server</button>
+    {/if}
+    {#if speed > 1}
+      <!-- Fast motion is made on the server. -->
+    {:else if cannot.download}
       <button class="button main" type="button" disabled>Download video</button>
     {:else}
       <a class="button main" href={clipUrl(camera, ...chosen)} download={fileName(title, chosen[0], "mp4")}>Download video</a>

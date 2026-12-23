@@ -64,6 +64,8 @@ pub struct Detect {
     pub min_scores: BTreeMap<Object, f32>,
     /// Smallest change of brightness, from 0 to 255, that counts as motion.
     pub motion_threshold: f32,
+    /// Smaller objects make no events. The longer side, as a part of the picture.
+    pub min_size: f32,
     /// How long events are kept.
     pub keep_days: f64,
 }
@@ -79,6 +81,7 @@ impl Default for Detect {
             min_score: None,
             min_scores: BTreeMap::new(),
             motion_threshold: 20.0,
+            min_size: 0.0,
             keep_days: 60.0,
         }
     }
@@ -109,6 +112,14 @@ impl Polygon {
 pub struct Zone {
     pub name: String,
     pub area: Polygon,
+    /// Who only passes through does not count. In seconds.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub stay_s: f32,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde passes a reference
+fn is_zero(n: &f32) -> bool {
+    *n == 0.0
 }
 
 /// `[camera.detect]`: everything missing is taken from `[detect]`.
@@ -121,6 +132,7 @@ pub(crate) struct RawCameraDetect {
     min_score: Option<f32>,
     min_scores: BTreeMap<Object, f32>,
     motion_threshold: Option<f32>,
+    min_size: Option<f32>,
     masks: Vec<Polygon>,
     zones: Vec<Zone>,
     only_zones: bool,
@@ -134,6 +146,7 @@ pub struct CameraDetect {
     /// the model.
     pub objects: BTreeMap<Object, Option<f32>>,
     pub motion_threshold: f32,
+    pub min_size: f32,
     /// Motion and objects standing here are ignored.
     pub masks: Vec<Polygon>,
     pub zones: Vec<Zone>,
@@ -146,6 +159,7 @@ fn check_numbers(
     fps: f32,
     scores: impl IntoIterator<Item = f32>,
     motion: f32,
+    size: f32,
     problems: &mut Vec<String>,
 ) {
     if !(0.5..=30.0).contains(&fps) {
@@ -157,12 +171,22 @@ fn check_numbers(
     if !(2.0..=200.0).contains(&motion) {
         problems.push(format!("{who}: motion_threshold must be between 2 and 200"));
     }
+    if !(0.0..=0.9).contains(&size) {
+        problems.push(format!("{who}: min_size must be between 0 and 0.9"));
+    }
 }
 
 impl Detect {
     pub(crate) fn check(&self, problems: &mut Vec<String>) {
         let scores = self.min_scores.values().copied().chain(self.min_score);
-        check_numbers("detect", self.fps, scores, self.motion_threshold, problems);
+        check_numbers(
+            "detect",
+            self.fps,
+            scores,
+            self.motion_threshold,
+            self.min_size,
+            problems,
+        );
         if !self.keep_days.is_finite() || self.keep_days <= 0.0 {
             problems.push("detect: keep_days must be greater than zero".into());
         }
@@ -188,6 +212,7 @@ impl Detect {
             fps: raw.fps.unwrap_or(self.fps),
             objects: wanted.iter().map(|o| (*o, score(*o))).collect(),
             motion_threshold: raw.motion_threshold.unwrap_or(self.motion_threshold),
+            min_size: raw.min_size.unwrap_or(self.min_size),
             masks: raw.masks,
             zones: raw.zones,
             only_zones: raw.only_zones,
@@ -198,6 +223,7 @@ impl Detect {
             settings.fps,
             scores,
             settings.motion_threshold,
+            settings.min_size,
             problems,
         );
         let mut names = BTreeSet::new();
@@ -208,6 +234,13 @@ impl Detect {
                     zone.name
                 ));
             }
+        }
+        if !settings
+            .zones
+            .iter()
+            .all(|z| (0.0..=3600.0).contains(&z.stay_s))
+        {
+            problems.push(format!("{who}: stay_s must be between 0 and 3600"));
         }
         let areas = settings.zones.iter().map(|z| &z.area);
         for Polygon(points) in areas.chain(&settings.masks) {

@@ -427,6 +427,22 @@ impl Events {
         self.conn.query_row(&sql, [id], event).optional()
     }
 
+    /// How many events began after this moment, at most `limit`. Those that the
+    /// language model doubts do not count.
+    pub fn count_since(&self, ms: i64, limit: u32) -> Result<u32> {
+        let doubt = if self.read()? == READ {
+            "AND NOT EXISTS (SELECT 1 FROM description WHERE event = event.id AND confirmed = 0)"
+        } else {
+            ""
+        };
+        let sql = format!(
+            "SELECT count(*) FROM (SELECT 1 FROM event WHERE start_ms > ? {doubt} LIMIT ?)"
+        );
+        self.conn
+            .prepare_cached(&sql)?
+            .query_row((ms, limit), |r| r.get(0))
+    }
+
     /// Events that were added after this one, in that order.
     pub fn since(&self, id: i64, limit: u32) -> Result<Vec<Event>> {
         let read = self.read()?;

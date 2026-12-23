@@ -11,7 +11,7 @@
   import { groupLink } from "./groups.ts";
   import { clock, gridColumns } from "./time.ts";
 
-  let { overview, groups }: { overview: Overview; groups: string[] } = $props();
+  let { overview, groups, watches }: { overview: Overview; groups: string[]; watches: boolean } = $props();
   const cameras = $derived(inGroups(overview.cameras, groups));
   let width = $state(1200);
   const columns = $derived(gridColumns(cameras.length, width, 300, 16));
@@ -62,7 +62,7 @@
     </a>
   {/each}
 </div>
-{#if !overview.cameras.length}
+{#if !overview.cameras.length && !watches}
   <div class="none">
     <a class="button main" href="#setup/new">Add a camera</a>
     <a class="button" href="#setup/frigate">Import from Frigate</a>

@@ -5,6 +5,8 @@ export interface Session {
   app: string;
   login_required: boolean;
   user: string | null;
+  /** May look at everything, but change nothing. */
+  watches: boolean;
 }
 
 export interface Camera {
@@ -60,6 +62,8 @@ export interface Overview {
     /** Whether the language model works, missing if there is none. */
     describe: boolean | null;
   } | null;
+  /** Events that this person has not seen; at most 100 are counted. */
+  new: { until_ms: number; count: number } | null;
   /** Parts of recordings can be kept on the server. */
   exports: boolean;
   /** Shares of the computer in use, null while unknown. The disk is that of the recordings. */
@@ -83,6 +87,14 @@ async function request(path: string, init?: RequestInit): Promise<Response> {
 
 export const getSession = async (): Promise<Session> => (await request("/api/session")).json();
 export const getOverview = async (): Promise<Overview> => (await request("/api/cameras")).json();
+
+export async function markSeen(until_ms: number): Promise<void> {
+  await request("/api/seen", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ until_ms }),
+  });
+}
 
 export async function logIn(name: string, password: string): Promise<void> {
   await request("/api/login", {
@@ -219,7 +231,7 @@ export const getSystem = async (minutes: number): Promise<System> => (await requ
 /** Points from 0 to 1, measured from the left top corner of the picture. */
 export type Points = [x: number, y: number][];
 export interface Areas {
-  zones: { name: string; area: Points }[];
+  zones: { name: string; area: Points; stay_s?: number }[];
   /** Nothing is looked for here. */
   masks: Points[];
   only_zones: boolean;
@@ -255,6 +267,8 @@ export interface Export {
   /** From 0 to 1, less while it is being made. */
   done: number;
   error: string | null;
+  /** So many times faster than it was, for fast motion. */
+  speed: number | null;
 }
 const JSON_BODY = { "Content-Type": "application/json" };
 const exportUrl = (id: string): string => `/api/exports/${id}`;
@@ -263,8 +277,8 @@ export const exportPictureUrl = (id: string): string => `${exportUrl(id)}/pictur
 
 export const getExports = async (): Promise<Export[]> => (await (await request("/api/exports")).json()).exports;
 
-export async function createExport(camera: string, from: number, to: number): Promise<string> {
-  const body = JSON.stringify({ camera, from: Math.floor(from), to: Math.ceil(to) });
+export async function createExport(camera: string, from: number, to: number, speed = 1): Promise<string> {
+  const body = JSON.stringify({ camera, from: Math.floor(from), to: Math.ceil(to), speed: speed > 1 ? speed : undefined });
   return (await (await request("/api/exports", { method: "POST", headers: JSON_BODY, body })).json()).id;
 }
 export async function setExportPicture(id: string, picture: Blob): Promise<void> {

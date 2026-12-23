@@ -408,11 +408,19 @@ fn detect(all: &Value, c: &Value, has_sub: bool, notes: &mut Vec<String>) -> Val
             .get("friendly_name")
             .and_then(Value::as_str)
             .unwrap_or(name);
+        let stay = zone.get("loitering_time").and_then(Value::as_f64);
+        let stay = stay.filter(|s| *s > 0.0 && *s <= 3600.0);
         zones.extend(
             areas
                 .into_iter()
                 .take(1)
-                .map(|area| json!({ "name": title, "area": area })),
+                .map(|area| {
+                    let mut zone = json!({ "name": title, "area": area });
+                    if let Some(stay) = stay {
+                        zone["stay_s"] = stay.into();
+                    }
+                    zone
+                }),
         );
     }
     if !zones.is_empty() {

@@ -19,6 +19,8 @@ const EPOCH_S: i64 = 2_082_844_800;
 const TICKS_PER_MS: i64 = TICKS_PER_S / 1000;
 /// A pause shorter than this is only a small inaccuracy of the clocks.
 const PAUSE_MS: i64 = 200;
+/// Pictures per second in fast motion.
+const LAPSE_FPS: i64 = 30;
 
 #[derive(Debug, Clone, Copy)]
 struct Frame {
@@ -78,18 +80,27 @@ impl Clip {
         to_ms: i64,
     ) -> io::Result<Option<Self>> {
         let (entries, mut chunks) = gather(segments, from_ms, to_ms)?;
-        let (Some(first), Some(last)) = (
-            chunks.first().and_then(|c| c.frames.first()),
-            chunks.last().and_then(|c| c.frames.last()),
-        ) else {
-            return Ok(None);
-        };
-        let start_ms = first.ms;
-        let end_ms = last.ms + i64::from(last.duration) / TICKS_PER_MS;
-        if end_ms <= from_ms {
-            return Ok(None);
-        }
         fill_pauses(&mut chunks);
+        Ok(Self::of(segments, &entries, &chunks).filter(|c| c.end_ms > from_ms))
+    }
+
+    /// The same time in fast motion, made of whole pictures only. Nothing is
+    /// encoded again, so a day takes no longer than reading it.
+    pub fn lapse(
+        segments: &[(PathBuf, Segment)],
+        from_ms: i64,
+        to_ms: i64,
+        speed: u32,
+    ) -> io::Result<Option<Self>> {
+        let (entries, chunks) = gather(segments, from_ms, to_ms)?;
+        let end = chunks.last().and_then(|c| c.frames.last()).map(end_of);
+        let clip = Self::of(segments, &entries, &hurry(&chunks, speed));
+        Ok(clip.zip(end).map(|(clip, end_ms)| Self { end_ms, ..clip }))
+    }
+
+    fn of(segments: &[(PathBuf, Segment)], entries: &[Entry], chunks: &[Chunk]) -> Option<Self> {
+        let first = chunks.first()?.frames.first()?;
+        let last = chunks.last()?.frames.last()?;
         let sources = chunks.iter().filter_map(|c| {
             Some(Source {
                 path: segments.get(c.file)?.0.clone(),
@@ -97,13 +108,55 @@ impl Clip {
                 len: c.bytes(),
             })
         });
-        Ok(Some(Self {
+        Some(Self {
             sources: sources.collect(),
-            header: header(&entries, &chunks, start_ms),
-            start_ms,
-            end_ms,
-        }))
+            header: header(entries, chunks, first.ms),
+            start_ms: first.ms,
+            end_ms: end_of(last),
+        })
     }
+}
+
+fn end_of(frame: &Frame) -> i64 {
+    frame.ms + i64::from(frame.duration) / TICKS_PER_MS
+}
+
+/// Keyframes only, at most `LAPSE_FPS` of them for each second of the result.
+fn hurry(chunks: &[Chunk], speed: u32) -> Vec<Chunk> {
+    let speed = i64::from(speed.max(1));
+    let between = speed * 1000 / LAPSE_FPS;
+    let mut found: Vec<Chunk> = Vec::new();
+    let mut before: Option<i64> = None;
+    for chunk in chunks {
+        let mut at = chunk.at;
+        for frame in &chunk.frames {
+            // Clocks may have been set back.
+            let due = before.is_none_or(|b| !(0..between).contains(&(frame.ms - b)));
+            if frame.key && due {
+                before = Some(frame.ms);
+                let duration = u32::try_from(TICKS_PER_S / LAPSE_FPS).unwrap_or(1);
+                let frame = Frame {
+                    offset: 0,
+                    duration,
+                    ..*frame
+                };
+                found.push(Chunk {
+                    file: chunk.file,
+                    at,
+                    entry: chunk.entry,
+                    frames: vec![frame],
+                });
+            }
+            at += u64::from(frame.size);
+        }
+    }
+    let starts: Vec<i64> = found.iter().map(|c| c.frames[0].ms).collect();
+    for (chunk, pair) in found.iter_mut().zip(starts.windows(2)) {
+        // Nobody wants to wait while nothing was recorded.
+        let ticks = ((pair[1] - pair[0]) * TICKS_PER_MS / speed).clamp(1, TICKS_PER_S / 2);
+        chunk.frames[0].duration = u32::try_from(ticks).unwrap_or(1);
+    }
+    found
 }
 
 /// All frames that are needed for this time, and what is said about them.
@@ -603,6 +656,30 @@ mod tests {
         let mvhd = numbers(find(&file, &[b"moov", b"mvhd"]).unwrap());
         assert_eq!(i64::from(mvhd[1]) - EPOCH_S, (t + 1000) / 1000);
         assert_eq!(mvhd[4], 25 * FRAME);
+    }
+
+    #[test]
+    fn a_lapse_shows_only_whole_pictures_and_no_pauses() {
+        let dir = tempfile::tempdir().unwrap();
+        let list = [
+            segment(dir.path(), 0, 90_000, 60, b"a"),
+            segment(dir.path(), 60_000, 90_000 * 61, 60, b"a"),
+            segment(dir.path(), 3_600_000, 0, 60, b"a"),
+        ];
+        // 90 times faster, a picture for every 3 seconds.
+        let clip = Clip::lapse(&list, 0, 4_000_000, 90).unwrap().unwrap();
+        assert_eq!((clip.start_ms, clip.end_ms), (0, 3_660_000));
+        let file = whole(&clip);
+        assert_eq!(file.len() as u64, clip.bytes());
+        let shown = contents(&file);
+        assert_eq!(shown.len(), 60);
+        assert_eq!(shown[..3], [0, 30, 60]);
+        assert_eq!(numbers(table(&file, b"stss")).len(), 62);
+        assert_eq!(
+            numbers(table(&file, b"stts")),
+            [0, 3, 39, 3000, 1, 45_000, 20, 3000],
+            "half a second instead of the hour without video"
+        );
     }
 
     #[test]

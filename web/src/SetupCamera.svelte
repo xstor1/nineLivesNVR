@@ -144,6 +144,7 @@
     if (form.detect && !form.objects.length) return void (problem = "Choose what to look for, or switch detection off.");
     const days = [form.keep, form.motion, form.events].filter((d) => d && d !== "auto").map(read);
     if (!days.every((d) => d >= 0)) return void (problem = "Days have to be a number.");
+    if ([form.fps, form.threshold, form.size].some((v) => v.trim() && Number.isNaN(read(v)))) return void (problem = "The finer settings of detection have to be numbers.");
     busy = true;
     problem = "";
     try {
@@ -328,7 +329,7 @@
         />
       </div>
       {#if !setup.defaults.detect}
-        <p class="mute">It is switched off for all cameras in <code>nvr.toml</code>.</p>
+        <p class="mute">It is switched off for all cameras in the <a class="link" href="#settings/detection">settings</a>.</p>
       {:else if !form.sub.trim()}
         <p class="mute">Enter the second stream to detect people, cars and animals.</p>
       {:else if !form.detect}
@@ -356,6 +357,33 @@
           </select>
           <span class="small mute">More means fewer mistakes, but also fewer people found.</span>
         </label>
+        <details>
+          <summary>Finer settings</summary>
+          <div class="fine">
+            <label class="field"
+              >Pictures per second<input class="input" inputmode="decimal" placeholder={String(setup.defaults.fps)} bind:value={form.fps} />
+              <span class="small mute">More follows fast movement better and needs more power.</span></label
+            >
+            <label class="field"
+              >Change that counts as motion<input
+                class="input"
+                inputmode="decimal"
+                placeholder={String(setup.defaults.motion_threshold)}
+                bind:value={form.threshold}
+              />
+              <span class="small mute">In brightness, up to 200. Less notices more, also rain.</span></label
+            >
+            <label class="field"
+              >Smallest object, in % of the picture<input
+                class="input"
+                inputmode="decimal"
+                placeholder={String(Math.round(setup.defaults.min_size * 1000) / 10)}
+                bind:value={form.size}
+              />
+              <span class="small mute">Its longer side. Leaves out what is far away, such as a street.</span></label
+            >
+          </div>
+        </details>
         {#if name && live?.detect}
           <p class="small"><a class="link" href="#zones/{name}">Draw zones and areas to ignore</a></p>
         {/if}
@@ -413,6 +441,16 @@
     display: grid;
     gap: 18px;
     padding: 20px 24px 24px;
+  }
+  .fine {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 16px 24px;
+    padding-top: 14px;
+  }
+  summary {
+    font-weight: 500;
+    cursor: pointer;
   }
   .field {
     display: grid;
