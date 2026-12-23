@@ -1,10 +1,13 @@
 <script lang="ts">
   /** Switches between home and away, and gives some rest from messages. */
   import { type Overview, setMode } from "./api.ts";
+  import type { HomeState } from "./home.ts";
   import Icon from "./Icon.svelte";
   import { menu } from "./menu.svelte.ts";
   import { type Mode, modeText, pausedUntil, PAUSES } from "./mode.ts";
   import { time } from "./now.svelte.ts";
+  import { getHome } from "./setup.ts";
+  import { moment } from "./time.ts";
 
   let { mode, onchanged }: { mode: Mode; onchanged: (now: Overview["mode"]) => void } = $props();
 
@@ -15,6 +18,11 @@
   $effect(() => {
     if (menu.mode) box?.showModal();
     else box?.close();
+  });
+
+  let home = $state.raw<HomeState>();
+  $effect(() => {
+    if (menu.mode && mode.by === "phones") getHome().then((now) => (home = now), () => {});
   });
 
   async function change(to: Parameters<typeof setMode>[0]) {
@@ -50,6 +58,13 @@
       </div>
     {/if}
     <p class="small mute" role="status">{modeText(mode, now)}</p>
+    {#if mode.by === "phones" && home?.phones.length}
+      <ul class="small">
+        {#each home.phones as p (p.name)}
+          <li><span>{p.name}</span><span class={[!p.home && "mute"]}>{p.home ? "At home" : `Away since ${moment(p.seen_ms, now)}`}</span></li>
+        {/each}
+      </ul>
+    {/if}
     <div class="rest">
       {#if pausedUntil(mode, now)}
         <button class="button main" type="button" onclick={() => change({ quiet_until_ms: 0 })}>Send them again</button>
@@ -61,7 +76,7 @@
       {/if}
     </div>
     {#if problem}<p class="red" role="alert">{problem}</p>{/if}
-    <a class="link small" href="#settings/notifications" onclick={() => box?.close()}>Whom to tell about what</a>
+    <a class="link small" href="#settings/notifications" onclick={() => box?.close()}>{mode.by === "hand" && mode.matters ? "Whom to tell, and switching by itself" : "Whom to tell about what"}</a>
   </div>
 </dialog>
 
@@ -87,6 +102,17 @@
   }
   p {
     margin: 0;
+  }
+  ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  li {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 4px 0;
   }
   .rest {
     display: flex;

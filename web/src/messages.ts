@@ -114,6 +114,21 @@ export function patchOfRule(form: RuleForm, place: { web: string; timezone: stri
   return patch;
 }
 
+/** Only what decides which events are sent, to try it on the past. Nothing if it is not finished. */
+export function trialOfRule(form: RuleForm, timezone: string): Patch | undefined {
+  const pause = read(form.pause);
+  if (!form.events || (form.hours && !(form.from && form.to)) || !(pause >= 0 && pause <= 1440)) return undefined;
+  return {
+    cameras: form.cameras,
+    objects: form.objects,
+    zones: form.zones,
+    ...(form.hours ? { from: form.from, to: form.to } : {}),
+    timezone,
+    checked: form.checked,
+    pause_s: Math.round(pause * 60),
+  };
+}
+
 /** In one line, what a rule does. `titles` are those of cameras. */
 export function summary(r: Rule, titles: (name: string) => string, many: (o: ObjectName) => string): string {
   const parts: string[] = [];

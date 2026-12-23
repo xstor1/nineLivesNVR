@@ -7,6 +7,7 @@ mod clip;
 mod database;
 mod exports;
 mod found;
+mod home;
 mod live;
 mod login;
 mod metrics;
@@ -90,6 +91,7 @@ struct App {
     notices: notices::Notices,
     seen: seen::Seen,
     mode: mode::Kept,
+    home: home::Home,
     turners: turning::Turners,
     system: system::System,
 }
@@ -379,7 +381,7 @@ async fn cameras(
         },
         "analyzer": analyzer,
         "new": seen::new(&app, &headers).await,
-        "mode": mode::state(&app.config(), &app.mode.now()),
+        "mode": mode::state(&app.config(), &app.mode.now(), app.home.by()),
         "exports": app.exports.enabled(),
         "load": system::load(&app),
         "cameras": cameras,
@@ -544,6 +546,7 @@ fn router(config: Config, place: Place, web: &FilePath) -> Result<(Router, Share
         notices: notices::Notices::default(),
         seen: seen::Seen::new(config.storage.seen_file()),
         mode: mode::Kept::new(config.storage.mode_file()),
+        home: home::Home::new(config.storage.home_file()),
         turners: turning::Turners::default(),
         system: system::System::default(),
         config: RwLock::new(Arc::new(config)),
@@ -580,6 +583,13 @@ fn router(config: Config, place: Place, web: &FilePath) -> Result<(Router, Share
             axum::routing::patch(notices::edit).delete(notices::remove),
         )
         .route("/api/settings/messages/{name}/try", post(notices::attempt))
+        .route("/api/settings/rehearse", post(notices::rehearse))
+        .route("/api/settings/home", get(home::state).put(home::change))
+        .route("/api/settings/home/phones", post(home::add))
+        .route(
+            "/api/settings/home/phones/{name}",
+            axum::routing::delete(home::remove),
+        )
         .route("/api/settings/order", put(settings::arrange))
         .route("/api/settings/groups", put(settings::group))
         .route("/api/settings/try", post(settings::attempt))
@@ -681,6 +691,8 @@ pub async fn run(config: Config, watch: Watch, place: Place, web: PathBuf) -> Re
     tokio::spawn(system::watch(app.clone()));
     tokio::spawn(settings::follow(app.clone(), watch));
     tokio::spawn(notices::run(app.clone()));
+    tokio::spawn(home::run(app.clone()));
+    let router = router.into_make_service_with_connect_info::<std::net::SocketAddr>();
     let listener = tokio::net::TcpListener::bind(address)
         .await
         .with_context(|| format!("cannot listen on {address}"))?;
@@ -1969,6 +1981,7 @@ mod tests {
             ("GET", "/api/settings/cameras"),
             ("PATCH", "/api/settings"),
             ("PUT", "/api/mode"),
+            ("GET", "/api/settings/home"),
             ("PUT", "/api/settings/users/ben"),
             ("DELETE", "/api/settings/users/eva"),
             ("POST", "/api/settings/try"),
@@ -2046,6 +2059,43 @@ mod tests {
         assert!(now["quiet_until_ms"].is_null());
         let (status, _) = ask(&f, "PUT", "/api/mode", json!({ "gone": true })).await;
         assert_eq!(status, 422);
+    }
+
+    #[tokio::test]
+    async fn home_and_away_can_switch_by_itself() {
+        let f = Fixture::new("");
+        let place = "/api/settings/home";
+        let (_, home) = ask(&f, "GET", place, json!(null)).await;
+        assert_eq!((&home["by"], &home["mode"]), (&json!("hand"), &json!(null)));
+        let every = json!([{ "days": [0, 1, 2, 3, 4, 5, 6], "from": "08:00", "to": "16:30" }]);
+        let plan = json!({ "by": "week", "week": every, "timezone": "Europe/Prague" });
+        let (status, home) = ask(&f, "PUT", place, plan).await;
+        assert_eq!((status, &home["week"]), (200, &every));
+        // The switch matters now even without rules.
+        assert_eq!(home["mode"]["matters"], true);
+        assert_eq!(
+            home::Home::new(f.dir.path().join("home.json")).by(),
+            home::By::Week
+        );
+        let wrong = json!({ "week": [{ "days": [], "from": "08:00", "to": "16:30" }] });
+        assert_eq!(ask(&f, "PUT", place, wrong).await.0, 400);
+        // Nobody knows where this question comes from.
+        let phones = format!("{place}/phones");
+        let (status, no) = ask(&f, "POST", &phones, json!({ "name": "Anna" })).await;
+        assert_eq!(status, 400);
+        assert!(no["error"].as_str().unwrap().contains("Wi-Fi"), "{no}");
+    }
+
+    #[tokio::test]
+    async fn a_message_is_tried_on_what_has_happened() {
+        let f = Fixture::new("");
+        let place = "/api/settings/rehearse";
+        let (status, past) = ask(&f, "POST", place, json!({ "objects": ["person"] })).await;
+        assert_eq!((status, &past["count"]), (200, &json!(0)), "{past}");
+        let (status, _) = ask(&f, "POST", place, json!({ "from": "late", "to": "06:00" })).await;
+        assert_eq!(status, 400);
+        let (status, _) = ask(&f, "POST", place, json!({ "objects": ["dragon"] })).await;
+        assert_eq!(status, 400);
     }
 
     #[tokio::test]
