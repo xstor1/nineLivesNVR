@@ -51,6 +51,23 @@ over 24 and 72 hours.
 - `record` and `api` grew by less than 1 MB and the graphics memory of the analysis not at all (482 MB). The server of
   the language model, llama.cpp, grew by 45 MB. Together with it the growth is 116 MB.
 
+### The first real camera
+
+On 2026-12-23 `nvr` recorded and analysed one camera of the owner (H.264, 3840×2160, 12.5 pictures/s) for two and a half
+minutes. It did not connect to the camera itself but to the restream of the production Frigate, which needs no password.
+
+- **The main stream arrives damaged.** About every five seconds some 1250 packets are missing, a whole keyframe. A small
+  independent client saw the same, and so do the recordings of Frigate: one keyframe in two minutes instead of one every
+  few seconds. The substream was complete. Whether the camera, the network or go2rtc loses the packets is **not known**.
+- **The trial cost the production Frigate three minutes of this camera** (08:21:00 to 08:24:02 UTC). It gets a keyframe
+  only when its go2rtc connects to the camera anew, and a second viewer kept the old connection open. `nvr` must not
+  share the restream of such a camera.
+- `nvr` called this state "recording". Now a connection that loses packets and brings no keyframe for a minute is
+  replaced, and the web says that the picture is damaged. Tried on the reference server with a simulated camera behind
+  `testbed/lossy.py`, which loses the same packets: the old version went on, the new one connected again after 61 s with
+  a gap of 1.2 s. It has not been tried on the real camera yet. The cause of the loss remains.
+- Detection found nothing in this time; nothing can be said about its accuracy.
+
 ## The web since then
 
 Two simulated people, a householder and a guard, were asked to do their work with the page, and a third looked for what
@@ -127,7 +144,7 @@ of graphics memory and 0.63 threads. The embeddings of the Frigate configuration
 
 ## Results of M1
 
-Measured on the reference machine below, with simulated cameras. Real cameras have not been contacted.
+Measured on the reference machine below, with simulated cameras.
 
 | Requirement | Result |
 |---|---|
@@ -161,7 +178,6 @@ tried, because the browser used for the test does not support it. How the design
 
 ## Needed from the owner
 
-- Permission to connect real cameras.
 - Consent with two differences from the assignment: vectors are kept in SQLite instead of LanceDB
   ([why](adr/0010-search.md)), and the language model runs through Vulkan instead of CUDA, because the driver of the
   reference machine is too old for the current CUDA version of llama.cpp ([why](adr/0011-descriptions.md)).

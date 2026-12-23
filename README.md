@@ -5,7 +5,7 @@ A local-first network video recorder with on-device object detection, written in
 
 Status: in development. It records, plays back, shows live video, finds people, vehicles, dogs and cats, and
 searches and describes what it has found.
-It has not been used with real cameras yet, and tests longer than minutes are still to be done. See [docs/STATUS.md](docs/STATUS.md).
+It has seen a real camera only for minutes, and tests longer than minutes are still to be done. See [docs/STATUS.md](docs/STATUS.md).
 
 - **Recording comes first.** `nvr record` is a process of its own. Nothing the web or the detection
   does can interrupt it. Video is stored as the camera sends it, H.264 or H.265, without audio.

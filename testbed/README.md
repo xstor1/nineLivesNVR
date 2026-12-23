@@ -31,6 +31,11 @@ Useful options and settings:
 - `--keep-recordings` keeps the video for inspection.
 - `--frigate-model /path/model.onnx` is required by the `frigate` scenario. No model is included.
 
+## A camera that loses its keyframes
+
+`testbed/lossy.py PORT HOST CAMERA_PORT` stands between a simulated camera and `nvr` and drops every H.264 keyframe but
+the first of a connection. A real camera behaved like this. It is not a part of the scenarios yet.
+
 ## How recordings are checked
 
 Cameras send prepared files without re-encoding. After a run, the compressed picture data of every

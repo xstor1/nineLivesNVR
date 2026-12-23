@@ -121,6 +121,8 @@ pub struct CameraStatus {
     pub since_ms: i64,
     /// Why the camera does not work. Never contains its address or password.
     pub error: Option<String>,
+    /// Packets get lost, so that whole pictures are missing in the recording.
+    pub damaged: bool,
     pub last_frame_ms: Option<i64>,
     pub codec: String,
     pub width: i64,

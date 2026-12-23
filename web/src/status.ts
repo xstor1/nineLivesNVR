@@ -11,9 +11,11 @@ export const isOffline = (c: Camera): boolean =>
 /** Pictures come, but they do not reach the disk. */
 const isUnsaved = (c: Camera): boolean => c.state === "recording" && c.error !== null;
 
+const isDamaged = (c: Camera): boolean => c.damaged && !isOffline(c) && !isUnsaved(c);
+
 /** What to write instead of the picture or beside the name; empty if all is well. */
 export const trouble = (c: Camera, now: number): string =>
-  isOffline(c) ? offlineSince(c, now) : isUnsaved(c) ? "Not being saved" : "";
+  isOffline(c) ? offlineSince(c, now) : isUnsaved(c) ? "Not being saved" : isDamaged(c) ? "Damaged picture" : "";
 
 /** When the last picture came, as far as anybody knows. */
 export const lastSeen = (c: Camera): number | null => c.last_frame_ms ?? c.newest_ms;
@@ -55,6 +57,16 @@ export function summary({ cameras: list, recorder }: Overview): Summary {
   const what = failed.every(isOffline) ? "offline" : "not recording";
   const recording = list.filter((c) => c.state === "recording" && !isUnsaved(c)).length;
   const [first, second] = failed;
+  const damaged = list.filter(isDamaged);
+  if (!first && damaged[0]) {
+    const one = damaged.length === 1;
+    return {
+      title: `${one ? damaged[0].title : cameras(damaged.length)} ${one ? "has" : "have"} a damaged picture`,
+      detail: "It is recorded, but data gets lost on the way. Check the cable or Wi-Fi.",
+      bad: true,
+      camera: one ? damaged[0] : undefined,
+    };
+  }
   if (!first) {
     const rest = list.length - recording;
     if (rest > 0) {

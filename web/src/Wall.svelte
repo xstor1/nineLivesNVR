@@ -7,7 +7,7 @@
   import Picture from "./Picture.svelte";
   import Groups from "./Groups.svelte";
   import { numberKeys } from "./numbers.ts";
-  import { inGroup, present, summary, trouble } from "./status.ts";
+  import { inGroup, isOffline, present, summary, trouble } from "./status.ts";
   import { clock, wallColumns } from "./time.ts";
 
   let { overview, group, onlogout }: { overview: Overview; group?: string; onlogout?: () => void } = $props();
@@ -67,7 +67,7 @@
       <a class={{ busy: present(camera) }} href="#camera/{camera.name}">
         <Picture {camera} count={cameras.length} contain />
         <span class="name">{camera.title}{present(camera) && `: ${present(camera).toLowerCase()}`}</span>
-        {#if trouble(camera, time.now) === "Not being saved"}<span class="name bad">Not being saved</span>{/if}
+        {#if !isOffline(camera) && trouble(camera, time.now)}<span class="name bad">{trouble(camera, time.now)}</span>{/if}
       </a>
     {/each}
   </div>

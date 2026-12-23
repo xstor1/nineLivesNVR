@@ -14,6 +14,8 @@ export interface Camera {
   group: string | null;
   state: "connecting" | "recording" | "waiting";
   error: string | null;
+  /** Whole pictures are missing because data gets lost on the way. */
+  damaged: boolean;
   last_frame_ms: number | null;
   /** Start of the oldest and end of the newest recording. */
   oldest_ms: number | null;

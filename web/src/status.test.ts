@@ -11,6 +11,7 @@ const camera = (title: string, change: Partial<Camera> = {}): Camera => ({
   group: null,
   state: "recording",
   error: null,
+  damaged: false,
   last_frame_ms: NOW,
   oldest_ms: null,
   newest_ms: null,
@@ -41,6 +42,14 @@ test("the headline says what is wrong, and where", () => {
   assert.equal(say(dead("Shop"), dead("Dock")), "Shop and Dock are offline|Nothing is being recorded.|true");
   assert.equal(say(a, dead("X"), dead("Y"), dead("Z")), "3 cameras are offline|The other camera is recording.|true");
   assert.equal(say(a, camera("New", { state: "connecting" })), "Connecting to 1 camera|The other camera is recording.|false");
+  const bad = camera("Dock", { damaged: true });
+  const why = "It is recorded, but data gets lost on the way. Check the cable or Wi-Fi.";
+  assert.equal(say(a, bad), `Dock has a damaged picture|${why}|true`);
+  assert.equal(say(bad, bad), `2 cameras have a damaged picture|${why}|true`);
+  assert.equal(trouble(bad, NOW), "Damaged picture");
+  assert.equal(trouble({ ...bad, state: "connecting" }, NOW), "Damaged picture");
+  // A camera that is gone is the bigger problem.
+  assert.equal(say(bad, dead("Shop")), "Shop is offline|The other camera is recording.|true");
   const full = camera("Shop", { error: "cannot write the recording" });
   assert.equal(say(a, full), "Shop is not recording|The other camera is recording.|true");
   assert.equal(say(a, full, dead("X")), "Shop and X are not recording|The other camera is recording.|true");

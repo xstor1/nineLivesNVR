@@ -8,7 +8,7 @@
   import Picture from "./Picture.svelte";
   import Groups from "./Groups.svelte";
   import { numberKeys } from "./numbers.ts";
-  import { history, inGroup, present, summary, trouble } from "./status.ts";
+  import { history, inGroup, isOffline, present, summary, trouble } from "./status.ts";
   import { clock, gridColumns } from "./time.ts";
 
   let { overview, group, onlogout }: { overview: Overview; group?: string; onlogout?: () => void } = $props();
@@ -59,7 +59,7 @@
       <span class="name" title={camera.title}
         ><span>{camera.title}</span>{#if present(camera)}<span class="small now">{present(camera)}</span>{/if}</span
       >
-      {#if trouble(camera, now) === "Not being saved"}<span class="name red">Not being saved</span>{/if}
+      {#if !isOffline(camera) && trouble(camera, now)}<span class="name red">{trouble(camera, now)}</span>{/if}
     </a>
   {/each}
 </div>

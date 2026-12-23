@@ -112,6 +112,7 @@ pub async fn run(config: Config) -> Result<()> {
             state: state.clone(),
             queue,
             space: Arc::new(Semaphore::new(QUEUE_KB)),
+            keyframes: 0,
         };
         match camera.main.transport {
             Transport::Tcp => receivers.spawn(receiver.run()),

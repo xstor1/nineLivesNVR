@@ -605,7 +605,7 @@
     {#each overview.cameras as c, i (c.name)}
       <a href={addressOf(`${c.name}${followed}`)} aria-current={c.name === name} onclick={(e) => choose(e, c.name)}>
         <span class="thumb"><Picture camera={c} count={overview.cameras.length} tiny /></span>
-        <span class="name">{c.title}{#if trouble(c, now)}<span class="small red">{isOffline(c) ? "Offline" : "Not being saved"}</span>{/if}</span>
+        <span class="name">{c.title}{#if trouble(c, now)}<span class="small red">{isOffline(c) ? "Offline" : trouble(c, now)}</span>{/if}</span>
         <span class="small mute number" aria-hidden="true">{i + 1}</span>
       </a>
     {/each}

@@ -4,7 +4,9 @@ use std::sync::Arc;
 
 use config::Camera;
 use index::State;
-use receive::{Arrival, Failure, FrameFormat, Receiver, Sink, VideoFrame, VideoParameters};
+use receive::{
+    Arrival, DAMAGED, Failure, FrameFormat, Receiver, Sink, VideoFrame, VideoParameters,
+};
 use tokio::sync::{Semaphore, mpsc};
 use tracing::info;
 
@@ -21,6 +23,8 @@ pub struct Recording {
     pub state: Arc<CameraState>,
     pub queue: mpsc::Sender<Message>,
     pub space: Arc<Semaphore>,
+    /// Keyframes of this connection.
+    pub keyframes: u32,
 }
 
 impl Recording {
@@ -38,6 +42,7 @@ impl Recording {
 
 impl Sink for Recording {
     fn connecting(&mut self) {
+        self.keyframes = 0;
         self.state.enter(State::Connecting);
         self.state.update(|s| s.connections += 1);
     }
@@ -83,6 +88,9 @@ impl Sink for Recording {
         }
         let lost_packets = frame.loss();
         let key = frame.is_random_access_point();
+        self.keyframes = self.keyframes.saturating_add(u32::from(key));
+        // The first one comes with the connection and proves nothing.
+        let sound = self.keyframes > 1;
         let data = frame.into_data();
         let kilobytes = u32::try_from((data.len() / 1024 + 1).min(QUEUE_KB)).unwrap_or(1);
         let queued = 1024 * (QUEUE_KB - self.space.available_permits()) as u64;
@@ -92,6 +100,7 @@ impl Sink for Recording {
             s.lost_packets += u64::from(lost_packets);
             s.last_frame_ms = Some(arrival.wall_ms);
             s.queued_bytes = queued;
+            s.damaged &= !sound;
         });
         let frame = Frame {
             arrival,
@@ -107,7 +116,11 @@ impl Sink for Recording {
 
     async fn ended(&mut self, reason: Option<&str>) -> Result<(), Failure> {
         let sent = self.queue.send(Message::End).await;
-        if let Some(reason) = reason {
+        if reason == Some(DAMAGED) {
+            // The camera is there and is connected to again at once.
+            self.state.update(|s| s.damaged = true);
+            self.state.enter(State::Connecting);
+        } else if let Some(reason) = reason {
             self.state.update(|s| s.error = Some(reason.to_owned()));
             self.state.enter(State::Waiting);
         }

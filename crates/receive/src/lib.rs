@@ -24,6 +24,13 @@ pub use timeline::{Arrival, JUMP_MS, Timeline, to_ms};
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Longest time without a frame before the connection counts as dead.
 const FRAME_TIMEOUT: Duration = Duration::from_secs(10);
+/// Longest time without a whole picture while packets get lost. What follows a
+/// lost keyframe is decoded with faults that add up, nobody can jump into it,
+/// and a file that begins there cannot be played at all. Cameras send a
+/// keyframe to a new connection, so it is worth the second that it costs.
+const KEYFRAME_TIMEOUT: Duration = Duration::from_secs(60);
+/// Why such a connection ended.
+pub const DAMAGED: &str = "packets from the camera get lost, no whole picture came for a minute";
 /// A camera has to be recorded again within 30 s after it comes back, so the
 /// pause plus the time to connect must stay well below that.
 const LONGEST_PAUSE: Duration = Duration::from_secs(10);
@@ -73,6 +80,33 @@ impl Pause {
     }
     fn reset(&mut self) {
         self.0 = Self::SHORTEST;
+    }
+}
+
+/// Tells whether the pictures of a connection can still be decoded.
+struct Wholeness {
+    /// The last keyframe, or the start of the connection.
+    since: Instant,
+    lost: bool,
+}
+
+impl Wholeness {
+    fn new(now: Instant) -> Self {
+        Self {
+            since: now,
+            lost: false,
+        }
+    }
+
+    /// Adds a frame and returns whether to connect again. A camera may send
+    /// keyframes rarely on purpose, that alone is no reason.
+    fn is_hopeless(&mut self, key: bool, lost_packets: u16, now: Instant) -> bool {
+        if key {
+            *self = Self::new(now);
+            return false;
+        }
+        self.lost |= lost_packets > 0;
+        self.lost && now.duration_since(self.since) >= KEYFRAME_TIMEOUT
     }
 }
 
@@ -238,6 +272,7 @@ impl Receiver<'_> {
             Err(_) => return Failure::Temporary("the camera does not answer".into()),
         };
         let mut first = true;
+        let mut whole = Wholeness::new(Instant::now());
         // Other items, such as sender reports, must not keep a dead video alive.
         let mut deadline = tokio::time::Instant::now() + FRAME_TIMEOUT;
         loop {
@@ -248,6 +283,9 @@ impl Receiver<'_> {
                 Ok(None) => return Failure::Temporary("the camera ended the stream".into()),
                 Err(_) => return Failure::Temporary("the camera stopped sending video".into()),
             };
+            if whole.is_hopeless(frame.is_random_access_point(), frame.loss(), Instant::now()) {
+                return Failure::Temporary(DAMAGED.into());
+            }
             let parameters = if first || frame.has_new_parameters() {
                 match session.streams().get(track).and_then(|s| s.parameters()) {
                     Some(ParametersRef::Video(p)) => Some(p),
@@ -284,6 +322,26 @@ mod tests {
         assert_eq!(p.next().as_secs(), 1);
         // Worst case after a camera returns: a whole pause, then a slow connect.
         assert!(LONGEST_PAUSE + CONNECT_TIMEOUT < Duration::from_secs(30));
+    }
+
+    #[test]
+    fn a_connection_that_loses_its_keyframes_is_given_up() {
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        // Seen on a real camera: each keyframe gets lost, the rest arrives.
+        let mut w = Wholeness::new(start);
+        assert!(!w.is_hopeless(true, 0, at(0)));
+        let given_up =
+            (1..200).find(|s| w.is_hopeless(false, if s % 5 == 0 { 1250 } else { 0 }, at(*s)));
+        assert_eq!(given_up, Some(60));
+
+        // Rare keyframes without a loss are how the camera is set up.
+        let mut w = Wholeness::new(start);
+        assert!((1..600).all(|s| !w.is_hopeless(false, 0, at(s))));
+
+        // A loss is repaired by the next keyframe.
+        let mut w = Wholeness::new(start);
+        assert!((1..600).all(|s| !w.is_hopeless(s % 50 == 0, u16::from(s == 3), at(s))));
     }
 
     #[test]
