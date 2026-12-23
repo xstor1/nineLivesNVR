@@ -16,9 +16,11 @@ import {
   markTitle,
   merge,
   nameOf,
+  namesOf,
   parseChoice,
   parseDay,
   periods,
+  platesIn,
   timeText,
   update,
   visits,
@@ -36,7 +38,26 @@ const event = (id: number, start_ms: number, more: Partial<Found> = {}): Found =
   best_ms: start_ms,
   zones: [],
   description: null,
+  recognised: { face: false, person: null, name: null, plate: null, plate_name: null },
   ...more,
+});
+
+test("a visit is called after those who were recognised", () => {
+  const known = (id: number, more: Partial<Found["recognised"]>) => {
+    const e = event(id, at(5, 9, id));
+    return { ...e, recognised: { ...e.recognised, ...more } };
+  };
+  const anna = known(1, { name: "Anna" });
+  const ben = known(3, { name: "Ben" });
+  const events = [ben, known(2, {}), anna, anna];
+  assert.equal(namesOf({ events, best: event(2, 0) }), "Anna, Ben");
+  assert.equal(namesOf({ events: [known(2, { face: true }), anna], best: anna }), "Anna, unknown face");
+  assert.equal(namesOf({ events: [event(2, 0)], best: event(2, 0) }), "Person");
+  const cars = [known(4, { plate: "1AB2345" }), known(5, { plate: "7XY", plate_name: "Our car" })];
+  assert.equal(platesIn({ events: cars, best: anna }), "1AB2345");
+  assert.equal(nameOf(cars[1] ?? anna), "Our car");
+  assert.equal(parseChoice("person=drop").person, undefined);
+  assert.equal(parseChoice("person=unknown").person, "unknown");
 });
 
 test("a choice survives the address", () => {
@@ -50,11 +71,13 @@ test("a choice survives the address", () => {
     long: 10,
     text: "café & dog",
     sure: true,
+    person: "3",
+    plate: "1AB",
   };
   const address = choiceAddress(choice);
   assert.equal(
     address,
-    "?text=caf%C3%A9+%26+dog&object=person,dog&camera=gate,yard&zone=back+yard&day=2026-12-05&until=2026-12-07&hours=22:00-06:30&long=10&sure=1",
+    "?text=caf%C3%A9+%26+dog&object=person,dog&camera=gate,yard&zone=back+yard&day=2026-12-05&until=2026-12-07&hours=22:00-06:30&long=10&sure=1&person=3&plate=1AB",
   );
   assert.deepEqual(parseChoice(address.slice(1)), choice);
   assert.equal(choiceAddress({ objects: [], cameras: [] }), "");
@@ -186,7 +209,7 @@ test("trouble with the detection is told, unless it was never set up", () => {
   const camera = { title: "Gate", state: "recording", detect: { state: "running", error: null, zones: [] } };
   const overview = (analyzer: Overview["analyzer"], error: string | null = null) =>
     ({ analyzer, cameras: [{ ...camera, detect: { ...camera.detect, error } } as unknown as Camera] }) as unknown as Overview;
-  const fine = { running: true, seen_ms: at(22, 8), error: null, search: true, search_waiting: 0, describe: null };
+  const fine = { running: true, seen_ms: at(22, 8), error: null, search: true, search_waiting: 0, describe: null, faces: false, plates: false };
   assert.equal(detectionTrouble(overview(null), at(22, 9)), "");
   assert.equal(detectionTrouble(overview({ ...fine, running: false, seen_ms: 0 }), at(22, 9)), "");
   assert.equal(detectionTrouble(overview(fine), at(22, 9)), "");

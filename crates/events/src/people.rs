@@ -1,0 +1,322 @@
+//! Names that people have given to faces and number plates, `known.db`.
+//!
+//! Only the web server writes to it. The analysis turns the pictures into numbers
+//! itself, so another model later needs no new pictures.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::Serialize;
+
+use crate::{Event, Result};
+
+/// Pictures of one person. More make it slower, not better.
+pub const MOST_PICTURES: u32 = 30;
+
+const MIGRATIONS: &[&str] = &["
+    CREATE TABLE person (
+        id   INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL UNIQUE COLLATE NOCASE
+    );
+    CREATE TABLE picture (
+        id     INTEGER PRIMARY KEY AUTOINCREMENT,
+        person INTEGER NOT NULL,
+        jpeg   BLOB    NOT NULL
+    );
+    CREATE INDEX picture_by_person ON picture (person);
+    CREATE TABLE plate (
+        plain TEXT PRIMARY KEY,
+        text  TEXT NOT NULL,
+        name  TEXT NOT NULL
+    ) WITHOUT ROWID;
+"];
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Person {
+    pub id: i64,
+    pub name: String,
+    /// Numbers of the pictures.
+    pub pictures: Vec<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct KnownPlate {
+    pub text: String,
+    pub name: String,
+    /// As it is compared.
+    #[serde(skip)]
+    pub plain: String,
+}
+
+/// For comparing plates: O and 0, I and 1 look the same on many of them.
+pub fn plain_plate(text: &str) -> String {
+    let letters = text.chars().filter(char::is_ascii_alphanumeric);
+    letters
+        .map(|c| match c.to_ascii_uppercase() {
+            'O' => '0',
+            'I' => '1',
+            c => c,
+        })
+        .collect()
+}
+
+/// Whether both are the same plate. One letter may be read wrongly, but only if
+/// there are enough others.
+pub fn same_plate(a: &str, b: &str) -> bool {
+    let wrong = a.chars().zip(b.chars()).filter(|(a, b)| a != b).count();
+    a == b || a.len() == b.len() && a.len() >= 6 && wrong == 1
+}
+
+pub struct People {
+    conn: Connection,
+}
+
+impl People {
+    pub fn open(path: &Path) -> Result<Self> {
+        index::open(path, MIGRATIONS).map(|conn| Self { conn })
+    }
+    pub fn open_read_only(path: &Path) -> Result<Self> {
+        index::open_read_only(path).map(|conn| Self { conn })
+    }
+
+    /// Another number means that somebody else has changed something.
+    pub fn version(&self) -> Result<i64> {
+        self.conn
+            .pragma_query_value(None, "data_version", |r| r.get(0))
+    }
+
+    pub fn list(&self) -> Result<Vec<Person>> {
+        let mut statement = self
+            .conn
+            .prepare_cached("SELECT id, name FROM person ORDER BY name COLLATE NOCASE")?;
+        let people = statement.query_map([], |r| {
+            Ok(Person {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                pictures: Vec::new(),
+            })
+        })?;
+        let mut people: Vec<_> = people.collect::<Result<_>>()?;
+        let sql = "SELECT id FROM picture WHERE person = ? ORDER BY id";
+        let mut statement = self.conn.prepare_cached(sql)?;
+        for person in &mut people {
+            let ids = statement.query_map([person.id], |r| r.get(0))?;
+            person.pictures = ids.collect::<Result<_>>()?;
+        }
+        Ok(people)
+    }
+
+    /// Gives back the person with this name, a new one if there is none.
+    pub fn add(&mut self, name: &str) -> Result<i64> {
+        let tx = self.conn.transaction()?;
+        tx.execute("INSERT OR IGNORE INTO person (name) VALUES (?)", [name])?;
+        let id = tx.query_row("SELECT id FROM person WHERE name = ?", [name], |r| r.get(0))?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    /// `false` if there is no such person. Fails if the name is taken.
+    pub fn rename(&self, id: i64, name: &str) -> Result<bool> {
+        let sql = "UPDATE person SET name = ? WHERE id = ?";
+        Ok(self.conn.execute(sql, params![name, id])? > 0)
+    }
+
+    /// Forgets the person with all pictures.
+    pub fn remove(&mut self, id: i64) -> Result<bool> {
+        let tx = self.conn.transaction()?;
+        tx.execute("DELETE FROM picture WHERE person = ?", [id])?;
+        let gone = tx.execute("DELETE FROM person WHERE id = ?", [id])? > 0;
+        tx.commit()?;
+        Ok(gone)
+    }
+
+    /// `None` if there is no such person. Of too many pictures the oldest goes.
+    pub fn add_picture(&mut self, person: i64, jpeg: &[u8]) -> Result<Option<i64>> {
+        let tx = self.conn.transaction()?;
+        let sql = "INSERT INTO picture (person, jpeg) \
+                   SELECT id, ?2 FROM person WHERE id = ?1";
+        let added = tx.execute(sql, params![person, jpeg])? > 0;
+        let id = tx.last_insert_rowid();
+        let sql = "DELETE FROM picture WHERE person = ?1 AND id <= (SELECT id FROM picture \
+                   WHERE person = ?1 ORDER BY id DESC LIMIT 1 OFFSET ?2)";
+        tx.execute(sql, params![person, MOST_PICTURES])?;
+        tx.commit()?;
+        Ok(added.then_some(id))
+    }
+
+    pub fn remove_picture(&self, id: i64) -> Result<bool> {
+        let sql = "DELETE FROM picture WHERE id = ?";
+        Ok(self.conn.execute(sql, [id])? > 0)
+    }
+
+    pub fn picture(&self, id: i64) -> Result<Option<Vec<u8>>> {
+        let sql = "SELECT jpeg FROM picture WHERE id = ?";
+        self.conn.query_row(sql, [id], |r| r.get(0)).optional()
+    }
+
+    /// Number, person and file of all pictures.
+    pub fn pictures(&self) -> Result<Vec<(i64, i64, Vec<u8>)>> {
+        self.conn
+            .prepare_cached("SELECT id, person, jpeg FROM picture ORDER BY id")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect()
+    }
+
+    pub fn plates(&self) -> Result<Vec<KnownPlate>> {
+        self.conn
+            .prepare_cached(
+                "SELECT plain, text, name FROM plate ORDER BY name COLLATE NOCASE, plain",
+            )?
+            .query_map([], |r| {
+                Ok(KnownPlate {
+                    plain: r.get(0)?,
+                    text: r.get(1)?,
+                    name: r.get(2)?,
+                })
+            })?
+            .collect()
+    }
+
+    pub fn name_plate(&self, text: &str, name: &str) -> Result<()> {
+        let sql = "INSERT OR REPLACE INTO plate (plain, text, name) VALUES (?, ?, ?)";
+        self.conn
+            .execute(sql, params![plain_plate(text), text, name])?;
+        Ok(())
+    }
+
+    pub fn forget_plate(&self, text: &str) -> Result<bool> {
+        let sql = "DELETE FROM plate WHERE plain = ?";
+        Ok(self.conn.execute(sql, [plain_plate(text)])? > 0)
+    }
+
+    /// Fills in the names of everybody and everything known.
+    pub fn name(&self, events: &mut [Event]) -> Result<()> {
+        if events
+            .iter()
+            .all(|e| e.recognised.person.is_none() && e.recognised.plate.is_none())
+        {
+            return Ok(());
+        }
+        let mut statement = self.conn.prepare_cached("SELECT id, name FROM person")?;
+        let names = statement.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        let names: BTreeMap<i64, String> = names.collect::<Result<_>>()?;
+        let plates = self.plates()?;
+        for r in events.iter_mut().map(|e| &mut e.recognised) {
+            r.name = r.person.and_then(|p| names.get(&p).cloned());
+            if let Some(text) = &r.plate {
+                let text = plain_plate(text);
+                // The right one first, then one that differs a little.
+                let known = plates.iter().find(|p| p.plain == text);
+                let known = known.or_else(|| plates.iter().find(|p| same_plate(&p.plain, &text)));
+                r.plate_name = known.map(|p| p.name.clone());
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use config::Object;
+
+    use super::*;
+    use crate::{Area, Recognised};
+
+    fn event(person: Option<i64>, plate: Option<&str>) -> Event {
+        Event {
+            id: 1,
+            camera: "gate".into(),
+            object: Object::Person,
+            start_ms: 0,
+            last_ms: 0,
+            end_ms: None,
+            score: 0.5,
+            best_ms: 0,
+            area: Area::default(),
+            zones: vec![],
+            description: None,
+            recognised: Recognised {
+                face: person.is_some(),
+                person,
+                plate: plate.map(Into::into),
+                ..Recognised::default()
+            },
+        }
+    }
+
+    #[test]
+    fn people_and_their_pictures_belong_together() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("known.db");
+        let mut people = People::open(&path).unwrap();
+        let reader = People::open_read_only(&path).unwrap();
+        let before = reader.version().unwrap();
+        let anna = people.add("Anna").unwrap();
+        assert_ne!(reader.version().unwrap(), before);
+        assert_eq!(people.add("anna").unwrap(), anna);
+        let ben = people.add("Ben").unwrap();
+        assert!(people.rename(ben, "ANNA").is_err());
+        assert!(people.rename(ben, "Benjamin").unwrap());
+        assert!(!people.rename(99, "Nobody").unwrap());
+
+        for i in 0..MOST_PICTURES + 2 {
+            assert!(people.add_picture(anna, &[i as u8]).unwrap().is_some());
+        }
+        assert_eq!(people.add_picture(99, &[1]).unwrap(), None);
+        let list = reader.list().unwrap();
+        assert_eq!(list[0].pictures.len(), MOST_PICTURES as usize);
+        assert_eq!(
+            (list[1].name.as_str(), list[1].pictures.len()),
+            ("Benjamin", 0)
+        );
+        let newest = *list[0].pictures.last().unwrap();
+        assert_eq!(reader.picture(newest).unwrap(), Some(vec![31]));
+        assert!(people.remove_picture(newest).unwrap());
+        assert_eq!(reader.pictures().unwrap().len(), 29);
+
+        // Nothing of a person stays, and the number is not used again.
+        assert!(people.remove(anna).unwrap() && !people.remove(anna).unwrap());
+        assert!(reader.pictures().unwrap().is_empty());
+        assert!(people.add("Cyril").unwrap() > ben);
+    }
+
+    #[test]
+    fn events_get_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut people = People::open(&dir.path().join("known.db")).unwrap();
+        let anna = people.add("Anna").unwrap();
+        people.name_plate("1ab o234", "Our car").unwrap();
+        people.name_plate("1AB 0234", "Our new car").unwrap();
+        assert_eq!(people.plates().unwrap().len(), 1);
+        let mut events = [
+            event(Some(anna), None),
+            event(Some(77), Some("1ABO234")),
+            event(None, Some("1AB0284")),
+            event(None, Some("1AB0288")),
+            event(None, None),
+        ];
+        people.name(&mut events).unwrap();
+        let names: Vec<_> = events
+            .iter()
+            .map(|e| {
+                (
+                    e.recognised.name.as_deref(),
+                    e.recognised.plate_name.as_deref(),
+                )
+            })
+            .collect();
+        let car = Some("Our new car");
+        let expected = [
+            (Some("Anna"), None),
+            (None, car),
+            (None, car),
+            (None, None),
+            (None, None),
+        ];
+        assert_eq!(names, expected);
+        assert!(!same_plate("AB12", "AB13"), "too short for a mistake");
+        assert!(people.forget_plate("1AB0234").unwrap());
+        assert!(!people.forget_plate("1AB0234").unwrap());
+    }
+}

@@ -13,6 +13,7 @@ export interface DetectSetup {
   /** The longer side as a part of the picture. */
   min_size?: number;
   only_zones?: boolean;
+  recognise?: boolean;
   zones?: { name: string; area: Points; stay_s?: number }[];
   masks?: Points[];
 }
@@ -42,6 +43,8 @@ export interface Setup {
     keep_events_days: number | null;
     detect: boolean; objects: ObjectName[]; min_score: number | null;
     fps: number; motion_threshold: number; min_size: number;
+    /** Number plates or faces are looked for at all. */
+    recognise: boolean;
   };
 }
 export interface Group {
@@ -181,6 +184,8 @@ export interface Form {
   fps: string;
   threshold: string;
   size: string;
+  /** Number plates and faces, if they are looked for at all. */
+  recognise: boolean;
   /** Where it takes orders to turn, or empty if it stands still. */
   turns: string;
 }
@@ -203,6 +208,7 @@ export function formOf(c: CameraSetup | undefined, defaults: Setup["defaults"]):
     sure: c?.detect.min_score === undefined ? "" : String(Math.round(c.detect.min_score * 100)),
     fps: String(c?.detect.fps ?? ""),
     threshold: String(c?.detect.motion_threshold ?? ""),
+    recognise: c?.detect.recognise ?? true,
     turns: String(c?.ptz_port ?? ""),
     size: c?.detect.min_size === undefined ? "" : String(Math.round(c.detect.min_size * 1000) / 10),
   };
@@ -231,6 +237,7 @@ export function patchOf(form: Form, before: Form, isNew: boolean): Patch {
   }
   const detect: Patch = {};
   if (form.detect !== before.detect) detect.enabled = form.detect;
+  if (form.recognise !== before.recognise) detect.recognise = form.recognise ? null : false;
   if (!same([...form.objects].sort(), [...before.objects].sort())) detect.objects = form.objects;
   if (form.sure !== before.sure) detect.min_score = form.sure ? Number(form.sure) / 100 : null;
   for (const [key, field, whole] of [["fps", "fps", 1], ["motion_threshold", "threshold", 1], ["min_size", "size", 100]] as const) {

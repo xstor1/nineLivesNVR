@@ -47,6 +47,14 @@ export interface Found {
   /** How well it fits the question, only for searching. */
   likeness?: number;
   description: { text: string; /** The model sees the object, too. */ confirmed: boolean } | null;
+  recognised: {
+    /** There is a picture of a face. */
+    face: boolean;
+    person: number | null;
+    name: string | null;
+    plate: string | null;
+    plate_name: string | null;
+  };
 }
 
 export interface Overview {
@@ -63,6 +71,9 @@ export interface Overview {
     search_waiting: number;
     /** Whether the language model works, missing if there is none. */
     describe: boolean | null;
+    /** Whether they are looked for. */
+    faces: boolean;
+    plates: boolean;
   } | null;
   /** Events that this person has not seen; at most 100 are counted. */
   new: { until_ms: number; count: number } | null;

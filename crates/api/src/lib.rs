@@ -12,6 +12,7 @@ mod login;
 mod metrics;
 mod notices;
 mod order;
+mod people;
 mod playlist;
 mod question;
 mod seen;
@@ -72,6 +73,7 @@ struct App {
     login_queue: Arc<Semaphore>,
     live: Arc<Semaphore>,
     index: Arc<Database<Index>>,
+    people: Arc<Database<events::People>>,
     /// The same again for adding up, which takes longer.
     disk: Arc<Database<Index>>,
     usage: storage::Known,
@@ -324,6 +326,8 @@ async fn cameras(
             "error": analyzer.error,
             "search": analyzer.search.ready && analyzer.search.error.is_none(),
             "search_waiting": analyzer.search.waiting,
+            "faces": app.config().recognise.faces,
+            "plates": app.config().recognise.plates,
             "describe": app.config().describe.as_ref().map(|_| analyzer.describe.error.is_none()),
         })
     });
@@ -512,6 +516,7 @@ fn router(config: Config, place: Place, web: &FilePath) -> Result<(Router, Share
         login_queue: Arc::new(Semaphore::new(1)),
         live: Arc::new(Semaphore::new(MAX_LIVE)),
         index: Database::new(config.storage.recorder_db(), Index::open_read_only),
+        people: Database::new(config.storage.known_db(), events::People::open_read_only),
         disk: Database::new(config.storage.recorder_db(), Index::open_read_only),
         usage: storage::Known::default(),
         events: Database::new(config.storage.events_db(), Events::open_read_only),
@@ -584,6 +589,26 @@ fn router(config: Config, place: Place, web: &FilePath) -> Result<(Router, Share
         .route("/api/activity", get(found::activity))
         .route("/api/events/{id}", get(found::one))
         .route("/api/events/{id}/thumbnail.jpg", get(found::thumbnail))
+        .route("/api/events/{id}/face.jpg", get(people::face))
+        .route("/api/events/{id}/plate.jpg", get(people::plate))
+        .route("/api/people", get(people::list).post(people::add))
+        .route(
+            "/api/people/{id}",
+            axum::routing::patch(people::rename).delete(people::remove),
+        )
+        .route("/api/people/{id}/face", post(people::add_from_event))
+        .route(
+            "/api/people/{id}/picture",
+            post(people::add_picture).layer(DefaultBodyLimit::max(people::LONGEST_PICTURE)),
+        )
+        .route(
+            "/api/faces/{id}",
+            get(people::picture).delete(people::remove_picture),
+        )
+        .route(
+            "/api/plates/{text}",
+            put(people::name_plate).delete(people::forget_plate),
+        )
         .route("/api/seen", put(seen::mark))
         .route("/api/exports", get(exports::list).post(exports::create))
         .route(
@@ -1170,6 +1195,7 @@ mod tests {
                 area,
                 zones: vec!["yard".into()],
                 description: None,
+                recognised: events::Recognised::default(),
             };
             let point = Point {
                 time_ms: start_ms,
@@ -1391,6 +1417,126 @@ mod tests {
         for uri in ["/api/events/9", "/api/events/9/thumbnail.jpg"] {
             assert_eq!(f.get(uri).await.status, StatusCode::NOT_FOUND);
         }
+    }
+
+    #[tokio::test]
+    async fn people_and_plates_get_names() {
+        let f = Fixture::new("");
+        add_events(&f);
+        let mut db = Events::open(&f.dir.path().join("events.db")).unwrap();
+        let face = events::FaceSeen {
+            time_ms: T0,
+            jpeg: b"face".to_vec(),
+            vector: vec![1.0],
+            quality: 0.5,
+            person: None,
+            likeness: 0.0,
+        };
+        let plate = events::PlateSeen {
+            time_ms: T0,
+            jpeg: b"plate".to_vec(),
+            text: "1ABO234".into(),
+            sure: 0.9,
+        };
+        db.looked(1, true, Some(&face), None).unwrap();
+        db.looked(3, true, None, Some(&plate)).unwrap();
+        let get = async |uri: &str| {
+            let a = f.get(uri).await;
+            assert_eq!(a.status, StatusCode::OK, "{uri}: {}", a.body);
+            serde_json::from_str::<serde_json::Value>(&a.body).unwrap()
+        };
+        let ids = async |query: &str| {
+            let found = get(&format!("/api/events?{query}")).await;
+            let list = found["events"].as_array().unwrap().iter();
+            list.map(|e| e["id"].as_i64().unwrap()).collect::<Vec<_>>()
+        };
+        // Before the first name there is no file with names.
+        assert_eq!(get("/api/people").await["people"], json!([]));
+        assert_eq!(ids("person=unknown").await, [1]);
+        assert_eq!(ids("plate=ab0").await, [3]);
+        assert_eq!(ids("plate=xy").await, [0; 0]);
+        assert_eq!(
+            f.get("/api/events?person=x").await.status,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(f.get("/api/events/1/face.jpg").await.body, "face");
+        assert_eq!(f.get("/api/events/3/plate.jpg").await.body, "plate");
+        let missing = f.get("/api/events/2/face.jpg").await.status;
+        assert_eq!(missing, StatusCode::NOT_FOUND);
+
+        let send = async |method: &str, uri: &str, body: &str| {
+            let kind = [("content-type", "application/json")];
+            let a = f.send(method, uri, &kind, body).await;
+            (a.status.as_u16(), a.body)
+        };
+        let (status, body) = send("POST", "/api/people", r#"{"name":"  Anna  K. "}"#).await;
+        assert_eq!((status, body.as_str()), (201, r#"{"id":1}"#));
+        for bad in [
+            r#"{"name":" "}"#,
+            &json!({"name": "x".repeat(61)}).to_string(),
+        ] {
+            assert_eq!(send("POST", "/api/people", bad).await.0, 400);
+        }
+        send("POST", "/api/people", r#"{"name":"Ben"}"#).await;
+        assert_eq!(
+            send("PATCH", "/api/people/2", r#"{"name":"anna k."}"#)
+                .await
+                .0,
+            409
+        );
+        assert_eq!(
+            send("PATCH", "/api/people/9", r#"{"name":"Eva"}"#).await.0,
+            404
+        );
+        assert_eq!(
+            send("POST", "/api/people/1/face", r#"{"event":1}"#).await.0,
+            201
+        );
+        assert_eq!(
+            send("POST", "/api/people/1/face", r#"{"event":2}"#).await.0,
+            404
+        );
+        assert_eq!(
+            send("POST", "/api/people/9/face", r#"{"event":1}"#).await.0,
+            404
+        );
+        assert_eq!(send("POST", "/api/people/1/picture", "GIF89").await.0, 400);
+        assert_eq!(f.get("/api/faces/1").await.body, "face");
+        assert_eq!(
+            send("PUT", "/api/plates/1ab%200234", r#"{"name":"Our car"}"#)
+                .await
+                .0,
+            204
+        );
+        assert_eq!(
+            send("PUT", "/api/plates/!", r#"{"name":"Our car"}"#)
+                .await
+                .0,
+            400
+        );
+
+        // What the analysis does then.
+        db.who_is_who(|_| (Some(1), 0.9)).unwrap();
+        let event = get("/api/events/1").await["event"]["recognised"].clone();
+        assert_eq!(
+            (&event["person"], &event["name"]),
+            (&json!(1), &json!("Anna K."))
+        );
+        assert_eq!(ids("person=1,2").await, [1]);
+        let list = get("/api/events").await;
+        assert_eq!(list["events"][0]["recognised"]["plate_name"], "Our car");
+        let known = get("/api/people").await;
+        assert_eq!(known["people"][0]["pictures"], json!([1]));
+        assert_eq!(
+            known["plates"],
+            json!([{ "text": "1AB 0234", "name": "Our car" }])
+        );
+
+        assert_eq!(send("DELETE", "/api/faces/1", "").await.0, 204);
+        assert_eq!(send("DELETE", "/api/people/1", "").await.0, 204);
+        assert_eq!(send("DELETE", "/api/people/1", "").await.0, 404);
+        assert_eq!(send("DELETE", "/api/plates/1ABO234", "").await.0, 204);
+        assert!(get("/api/events/1").await["event"]["recognised"]["name"].is_null());
     }
 
     #[tokio::test]

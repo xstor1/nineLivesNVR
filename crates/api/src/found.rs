@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::OwnedSemaphorePermit;
 
+use crate::people::named;
 use crate::question::{self, ask};
 use crate::{DAY_MS, Failure, NOT_FOUND, Period, Shared};
 
@@ -59,6 +60,10 @@ pub struct Wanted {
     text: Option<String>,
     /// All of these words have to be in the description.
     words: Option<String>,
+    /// Numbers of people, or `unknown` for faces without a name.
+    person: Option<String>,
+    /// Part of a number plate.
+    plate: Option<String>,
 }
 
 fn names(list: Option<&str>) -> Result<Vec<&str>, Failure> {
@@ -123,7 +128,19 @@ impl Wanted {
         if !cameras.iter().all(|c| config::valid_name(c)) {
             return Err(BAD);
         }
+        let mut people = Vec::new();
+        let mut strangers = false;
+        for person in names(self.person.as_deref())? {
+            match person {
+                "unknown" => strangers = true,
+                id => people.push(id.parse().map_err(|_| BAD)?),
+            }
+        }
+        let plate = self.plate.as_deref().map(str::trim);
         Ok(Filter {
+            people,
+            strangers,
+            plate: plate.filter(|p| !p.is_empty()).map(events::plain_plate),
             cameras: cameras.into_iter().map(Into::into).collect(),
             objects: names(self.object.as_deref())?
                 .into_iter()
@@ -178,6 +195,7 @@ pub async fn list(
         .last()
         .filter(|_| more)
         .map(|e| format!("{}-{}", e.start_ms, e.id));
+    let events = named(&app, events).await;
     Ok(Json(json!({ "events": events, "next": next })))
 }
 
@@ -247,8 +265,11 @@ async fn search(app: &Shared, filter: Filter, text: &str) -> Result<Json<Value>,
         db.find(&filter, &vector)
     };
     let found = app.search.query(run).await?;
-    let events: Vec<_> = found
+    let (events, likeness): (Vec<_>, Vec<_>) = found.into_iter().unzip();
+    let events: Vec<_> = named(app, events)
+        .await
         .into_iter()
+        .zip(likeness)
         .map(|(event, likeness)| Likely { event, likeness })
         .collect();
     Ok(Json(json!({ "events": events, "next": null })))
@@ -268,7 +289,7 @@ pub async fn one(
 ) -> Result<impl IntoResponse, Failure> {
     let run = move |db: &Events| Ok((db.get(id)?, db.points(id)?));
     let (event, points) = app.events.query(run).await?;
-    let event = event.ok_or(NOT_FOUND)?;
+    let event = named(&app, vec![event.ok_or(NOT_FOUND)?]).await.pop();
     Ok(Json(json!({ "event": event, "points": points })))
 }
 

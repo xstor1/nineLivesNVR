@@ -30,7 +30,7 @@ impl Events {
         let Some((terms, values)) = self.terms(filter)? else {
             return Ok(Vec::new());
         };
-        let doubtful = if self.has_descriptions()? {
+        let doubtful = if self.has("description")? {
             "EXISTS (SELECT 1 FROM description d WHERE d.event = event.id AND NOT d.confirmed)"
         } else {
             "0"
@@ -131,6 +131,7 @@ mod tests {
                 area: Area::default(),
                 zones: vec![],
                 description: None,
+                recognised: crate::Recognised::default(),
             };
             events.apply(&[Change::Event(event)]).unwrap();
         }

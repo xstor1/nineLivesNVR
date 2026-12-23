@@ -191,6 +191,7 @@ mod tests {
             area: Area::default(),
             zones: vec![],
             description: None,
+            recognised: crate::Recognised::default(),
         })
     }
 
@@ -233,6 +234,9 @@ mod tests {
         to_ms: None,
         periods: vec![],
         hide_doubtful: false,
+        people: vec![],
+        strangers: false,
+        plate: None,
         before: None,
         after: None,
         limit: 10,

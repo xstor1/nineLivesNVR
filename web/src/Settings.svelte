@@ -29,7 +29,7 @@
     ["detection", "Detection"],
     ["search", "Search and descriptions"],
     ["notifications", "Notifications"],
-    ["people", "People"],
+    ["people", "Accounts"],
     ["browser", "This browser"],
     ["installation", "Installation"],
   ] as const;
@@ -54,7 +54,7 @@
 
   const patch = $derived(form && general ? patchOfGeneral(form, general) : {});
   const changed = $derived(Object.keys(patch).length > 0);
-  const restarts = $derived(["detect", "search", "describe"].some((s) => Object.keys(patch[s] ?? {}).some((k) => k !== "keep_days")));
+  const restarts = $derived(["detect", "search", "describe", "recognise"].some((s) => Object.keys(patch[s] ?? {}).some((k) => k !== "keep_days")));
   $effect(() => {
     if (changed) saved = false;
   });
@@ -432,6 +432,22 @@
           </div>
         </section>
       {/if}
+      <section class="card">
+        <div class="title">
+          <div>
+            <h2>Faces</h2>
+            <p class="small mute">Says who it was, for people you name on the page People. A face has to be about 30 pixels high in the recording. Nothing leaves this server.</p>
+          </div>
+          <Switch on={form.faces} label="Faces" onchange={(on) => form && (form.faces = on)} />
+        </div>
+        <div class="title">
+          <div>
+            <h2>Number plates</h2>
+            <p class="small mute">Reads the plates of cars and motorcycles, so that events can be found by them.</p>
+          </div>
+          <Switch on={form.plates} label="Number plates" onchange={(on) => form && (form.plates = on)} />
+        </div>
+      </section>
       <section class="card">
         <h2>List of events</h2>
         {@render amount("Events stay in the list for", "days", "known", "With their picture and description, even when the recording is gone. At least as long as recordings with events.")}

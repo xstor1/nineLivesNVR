@@ -1,0 +1,582 @@
+//! Number plates of vehicles and faces of people.
+//!
+//! Events are looked at afterwards, in the recording, which has many times more
+//! pixels than the substream. So nothing is decoded in full size all the time, and
+//! none of it can disturb the detection.
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result};
+use config::Object;
+use events::{Area, Event, Events, FaceSeen, People, PlateSeen, Point, plain_plate};
+use gpu::Runtime;
+use recognise::{ALIKE, Face, Faces, LEAST_FACE, Photo, Plate, Plates, likeness};
+use tracing::{info, warn};
+
+use crate::learn::same_file;
+use crate::queue::lock;
+use crate::sharp::Recording;
+use crate::state::State;
+use crate::thumbnail::part;
+
+const IDLE: Duration = Duration::from_secs(1);
+/// Time until the first look. The recorder has written it by then, and there is
+/// something to see.
+const AFTER_MS: i64 = 5_000;
+/// Older events are left alone when somebody switches this on or it was off.
+const BACK_MS: i64 = 3_600_000;
+/// Pictures of one event.
+const MOST_MOMENTS: usize = 6;
+/// Space around the object, relative to its size: the recording is not exactly at
+/// the same moment.
+const MARGIN: f32 = 0.12;
+const LONGEST: f32 = 1600.0;
+/// Two readings that agree this much are enough.
+const SETTLED: f32 = 1.7;
+/// A single one has to be this certain.
+const SINGLE: f32 = 0.9;
+/// No better picture of this person is needed.
+const CERTAIN: f32 = 0.55;
+/// Pictures given by people may show smaller faces. They know who it is.
+const LEAST_GIVEN: f32 = 18.0;
+/// The second most similar person has to be clearly less similar.
+const APART: f32 = 0.04;
+
+pub struct Observer {
+    pub path: PathBuf,
+    /// Names given by people.
+    pub known: PathBuf,
+    pub state: Arc<State>,
+    pub stop: Arc<AtomicBool>,
+    pub settings: config::Recognise,
+    /// Cameras on which something may be recognised.
+    pub cameras: HashSet<String>,
+    pub recording: Recording,
+}
+
+/// The models. One that is not wanted takes no memory.
+struct Experts {
+    plates: Option<Plates>,
+    faces: Option<Faces>,
+}
+
+/// Numbers of a face and whose it is.
+type Sample = (i64, Vec<f32>);
+
+/// Whose face it is and how similar the most similar one is.
+fn who(samples: &[Sample], face: &[f32]) -> (Option<i64>, f32) {
+    let mut people: HashMap<i64, f32> = HashMap::new();
+    for (person, sample) in samples {
+        let best = people.entry(*person).or_insert(-1.0);
+        *best = best.max(likeness(sample, face));
+    }
+    let mut best = (None, -1.0);
+    let mut second = -1.0;
+    for (person, likeness) in people {
+        if likeness > best.1 {
+            second = best.1;
+            best = (Some(person), likeness);
+        } else if likeness > second {
+            second = likeness;
+        }
+    }
+    if best.1 < ALIKE || best.1 - second < APART {
+        best.0 = None;
+    }
+    best
+}
+
+/// The moments that promise most: large, whole, and spread over the event.
+fn moments(event: &Event, points: &[Point]) -> Vec<(i64, Area)> {
+    let promise = |a: &Area| {
+        let edge = |start: f32, size: f32| start < 0.005 || start + size > 0.995;
+        let cut = edge(a.x, a.w) || edge(a.y, a.h);
+        a.w * a.h * if cut { 0.6 } else { 1.0 }
+    };
+    let mut found = vec![(event.best_ms, event.area)];
+    let parts = MOST_MOMENTS - 1;
+    for part in 0..parts {
+        let of = |n: usize| n * points.len() / parts;
+        let part = &points[of(part)..of(part + 1)];
+        let best = part
+            .iter()
+            .max_by(|a, b| promise(&a.area).total_cmp(&promise(&b.area)));
+        found.extend(best.map(|p| (p.time_ms, p.area)));
+    }
+    found.sort_by(|a, b| promise(&b.1).total_cmp(&promise(&a.1)));
+    let mut apart: Vec<(i64, Area)> = Vec::new();
+    for (ms, area) in found {
+        if apart.iter().all(|(other, _)| (other - ms).abs() > 500) {
+            apart.push((ms, area));
+        }
+    }
+    apart
+}
+
+/// Readings of one plate from several pictures.
+#[derive(Default)]
+struct Votes(Vec<(String, f32, PlateSeen)>);
+
+impl Votes {
+    fn add(&mut self, seen: PlateSeen) {
+        let plain = plain_plate(&seen.text);
+        match self.0.iter_mut().find(|(text, ..)| *text == plain) {
+            Some((_, sum, best)) => {
+                *sum += seen.sure;
+                if seen.sure > best.sure {
+                    *best = seen;
+                }
+            }
+            None => self.0.push((plain, seen.sure, seen)),
+        }
+    }
+    fn best(&self) -> Option<&(String, f32, PlateSeen)> {
+        self.0.iter().max_by(|a, b| a.1.total_cmp(&b.1))
+    }
+    fn settled(&self) -> bool {
+        self.best().is_some_and(|(_, sum, _)| *sum >= SETTLED)
+    }
+    fn result(self) -> Option<PlateSeen> {
+        let (_, sum, seen) = self.0.into_iter().max_by(|a, b| a.1.total_cmp(&b.1))?;
+        (sum >= SINGLE).then_some(seen)
+    }
+}
+
+/// Known faces first, by likeness, then the best picture.
+fn better(new: &FaceSeen, old: Option<&FaceSeen>) -> bool {
+    let rank = |f: &FaceSeen| match f.person {
+        Some(_) => 10.0 + f.likeness,
+        None => f.quality,
+    };
+    old.is_none_or(|old| rank(new) > rank(old))
+}
+
+/// What is known about an event after looking at some moments. `picture` shows the
+/// object, `plate` and `face` ask the models.
+fn examine(
+    moments: &[(i64, Area)],
+    samples: &[Sample],
+    before: (Option<FaceSeen>, Option<PlateSeen>),
+    mut picture: impl FnMut(i64, &Area) -> Result<Option<Photo>>,
+    mut plate: impl FnMut(&Photo) -> Result<Option<Plate>>,
+    mut face: impl FnMut(&Photo) -> Result<Option<Face>>,
+) -> Result<(Option<FaceSeen>, Option<PlateSeen>)> {
+    let (mut best, old) = before;
+    let mut votes = Votes::default();
+    old.into_iter().for_each(|p| votes.add(p));
+    for (ms, area) in moments {
+        if votes.settled()
+            || best
+                .as_ref()
+                .is_some_and(|f| f.person.is_some() && f.likeness >= CERTAIN)
+        {
+            break;
+        }
+        let Some(photo) = picture(*ms, area)? else {
+            continue;
+        };
+        if let Some(p) = plate(&photo)? {
+            let [x, y, w, h] = p.area;
+            let around = [x - w * 0.1, y - h * 0.2, w * 1.2, h * 1.4];
+            votes.add(PlateSeen {
+                time_ms: *ms,
+                jpeg: crate::thumbnail::photo_jpeg(&photo.cut(around, 320))?,
+                text: p.text,
+                sure: p.sure,
+            });
+        }
+        if let Some(f) = face(&photo)? {
+            let (person, likeness) = who(samples, &f.vector);
+            let new = FaceSeen {
+                time_ms: *ms,
+                jpeg: crate::thumbnail::photo_jpeg(&f.picture)?,
+                quality: f.quality(),
+                vector: f.vector,
+                person,
+                likeness,
+            };
+            if better(&new, best.as_ref()) {
+                best = Some(new);
+            }
+        }
+    }
+    Ok((best, votes.result()))
+}
+
+/// Faces that people have named, as numbers.
+#[derive(Default)]
+struct Album {
+    version: Option<i64>,
+    /// By number of the picture. Nothing for a picture without a face.
+    vectors: HashMap<i64, Option<Vec<f32>>>,
+    samples: Vec<Sample>,
+}
+
+impl Album {
+    /// Whether anything has changed.
+    fn update(
+        &mut self,
+        people: &People,
+        mut look: impl FnMut(&[u8]) -> Result<Option<Vec<f32>>>,
+    ) -> Result<bool> {
+        let version = people.version()?;
+        if self.version == Some(version) {
+            return Ok(false);
+        }
+        let pictures = people.pictures()?;
+        let there: HashSet<i64> = pictures.iter().map(|p| p.0).collect();
+        self.vectors.retain(|id, _| there.contains(id));
+        self.samples.clear();
+        for (id, person, jpeg) in pictures {
+            let vector = self.vectors.entry(id).or_insert_with(|| {
+                look(&jpeg).unwrap_or_else(|e| {
+                    warn!("picture {id} of a person cannot be used: {e:#}");
+                    None
+                })
+            });
+            if let Some(vector) = vector {
+                self.samples.push((person, vector.clone()));
+            }
+        }
+        self.version = Some(version);
+        Ok(true)
+    }
+
+    fn faceless(&self) -> Vec<i64> {
+        let without = self.vectors.iter().filter(|(_, v)| v.is_none());
+        let mut ids: Vec<_> = without.map(|(id, _)| *id).collect();
+        ids.sort_unstable();
+        ids
+    }
+}
+
+impl Observer {
+    fn stopping(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
+    }
+
+    fn sleep(&self, time: Duration) {
+        let until = Instant::now() + time;
+        while !self.stopping() {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return;
+            }
+            std::thread::sleep(left.min(Duration::from_millis(100)));
+        }
+    }
+
+    fn open(&self, runtime: &Runtime) -> Result<Experts> {
+        let folder = &self.settings.model;
+        let plates = self.settings.plates.then(|| Plates::open(runtime, folder));
+        let faces = self.settings.faces.then(|| Faces::open(runtime, folder));
+        Ok(Experts {
+            plates: plates.transpose()?,
+            faces: faces.transpose()?,
+        })
+    }
+
+    pub fn run(&self, runtime: &Runtime) -> Result<()> {
+        lock(&self.state.analyzer).recognise.wanted = true;
+        let mut experts = match self.open(runtime).context("nothing can be recognised") {
+            Ok(experts) => experts,
+            Err(e) => {
+                warn!("{e:#}");
+                lock(&self.state.analyzer).recognise.error = Some(format!("{e:#}"));
+                return Ok(());
+            }
+        };
+        // Problems with the database are temporary or are solved by the store.
+        while !self.stopping() {
+            if let Err(e) = self.watch(&mut experts) {
+                warn!("cannot look at events: {e:#}");
+                self.sleep(Duration::from_secs(10));
+            }
+        }
+        Ok(())
+    }
+
+    /// Returns when a database was replaced or the process ends.
+    fn watch(&self, experts: &mut Experts) -> Result<()> {
+        let same = same_file(&self.path)?;
+        let mut events = Events::open(&self.path)?;
+        // Made by the web server when the first name is given.
+        let mut people: Option<People> = None;
+        let mut album = Album::default();
+        let mut objects = Vec::new();
+        if experts.faces.is_some() {
+            objects.push(Object::Person);
+        }
+        if experts.plates.is_some() {
+            objects.extend([Object::Car, Object::Motorcycle]);
+        }
+        while !self.stopping() && same()? {
+            if people.is_none() && self.known.exists() {
+                people = Some(People::open_read_only(&self.known)?);
+            }
+            if let (Some(people), Some(faces)) = (&people, &mut experts.faces) {
+                let look = |jpeg: &[u8]| {
+                    let face = faces.look(&Photo::from_jpeg(jpeg)?, LEAST_GIVEN)?;
+                    Ok(face.map(|f| f.vector))
+                };
+                if album.update(people, look)? {
+                    let changed = events.who_is_who(|v| who(&album.samples, v))?;
+                    lock(&self.state.analyzer).recognise.faceless = album.faceless();
+                    if changed > 0 {
+                        info!("{changed} faces belong to somebody else now");
+                    }
+                }
+            }
+            let now = receive::now_ms();
+            let next = events.unlooked(&objects, now - BACK_MS, now - AFTER_MS)?;
+            let Some((event, ended)) = next else {
+                self.sleep(IDLE);
+                continue;
+            };
+            let started = Instant::now();
+            let (face, plate) = if self.cameras.contains(&event.camera) {
+                self.look(&events, &event, experts, &album.samples)
+                    .unwrap_or_else(|e| {
+                        warn!(camera = %event.camera, "cannot look at event {}: {e:#}", event.id);
+                        (None, None)
+                    })
+            } else {
+                (None, None)
+            };
+            if self.stopping() {
+                // The rest is seen after the start.
+                return Ok(());
+            }
+            events.looked(event.id, ended, face.as_ref(), plate.as_ref())?;
+            let took = started.elapsed();
+            {
+                let mut analyzer = lock(&self.state.analyzer);
+                let status = &mut analyzer.recognise;
+                status.looked += 1;
+                status.faces += u64::from(face.is_some());
+                status.plates += u64::from(plate.is_some());
+                status.seconds += took.as_secs_f64();
+            }
+            // Never more than half of the time, however many events there are.
+            self.sleep(took);
+        }
+        Ok(())
+    }
+
+    fn look(
+        &self,
+        events: &Events,
+        event: &Event,
+        experts: &mut Experts,
+        samples: &[Sample],
+    ) -> Result<(Option<FaceSeen>, Option<PlateSeen>)> {
+        let person = event.object == Object::Person;
+        let before = (events.face(event.id)?, events.plate(event.id)?);
+        let (plates, faces) = (&mut experts.plates, &mut experts.faces);
+        examine(
+            &moments(event, &events.points(event.id)?),
+            samples,
+            before,
+            |ms, area| {
+                if self.stopping() {
+                    return Ok(None);
+                }
+                let raw = self.recording.picture(&event.camera, ms)?;
+                raw.map(|raw| part(&raw, area, MARGIN, LONGEST)).transpose()
+            },
+            |photo| match plates {
+                Some(plates) if !person => plates.read(photo),
+                _ => Ok(None),
+            },
+            |photo| match faces {
+                Some(faces) if person => faces.look(photo, LEAST_FACE),
+                _ => Ok(None),
+            },
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn point(time_ms: i64, x: f32, size: f32) -> Point {
+        Point {
+            time_ms,
+            area: Area {
+                x,
+                y: 0.3,
+                w: size,
+                h: size,
+            },
+            score: 0.8,
+        }
+    }
+
+    fn event(object: Object) -> Event {
+        Event {
+            id: 1,
+            camera: "gate".into(),
+            object,
+            start_ms: 0,
+            last_ms: 20_000,
+            end_ms: None,
+            score: 0.8,
+            best_ms: 4_000,
+            area: point(0, 0.3, 0.2).area,
+            zones: vec![],
+            description: None,
+            recognised: events::Recognised::default(),
+        }
+    }
+
+    #[test]
+    fn the_most_promising_moments_come_first() {
+        let points: Vec<_> = (0..40)
+            .map(|i| {
+                let i = i as i64;
+                // It comes closer and leaves through the left edge.
+                point(i * 500, 0.8 - i as f32 * 0.02, 0.1 + i as f32 * 0.005)
+            })
+            .collect();
+        let found = moments(&event(Object::Car), &points);
+        assert!(found.len() <= MOST_MOMENTS && found.len() >= 4, "{found:?}");
+        // Large and still whole.
+        assert_eq!(found[0].0, 19_500);
+        assert!(found.iter().any(|(ms, _)| *ms < 5_000));
+        let mut times: Vec<_> = found.iter().map(|(ms, _)| *ms).collect();
+        times.sort_unstable();
+        assert!(times.windows(2).all(|t| t[1] - t[0] > 500), "{times:?}");
+        assert_eq!(moments(&event(Object::Car), &[]).len(), 1);
+        let cut = [point(9_000, 0.0, 0.25), point(9_100, 0.4, 0.22)];
+        assert_eq!(moments(&event(Object::Car), &cut)[0].0, 9_100);
+    }
+
+    #[test]
+    fn a_face_belongs_to_the_most_similar_person() {
+        let samples = [
+            (1, vec![1.0, 0.0]),
+            (1, vec![0.0, 1.0]),
+            (2, vec![-1.0, 0.0]),
+        ];
+        assert_eq!(who(&samples, &[0.0, 1.0]), (Some(1), 1.0));
+        assert_eq!(who(&samples, &[-0.8, -0.6]).0, Some(2));
+        assert_eq!(who(&samples[2..], &[0.6, 0.8]).0, None);
+        assert_eq!(who(&[], &[1.0, 0.0]).0, None);
+        // Twins are nobody rather than the wrong one.
+        let twins = [(1, vec![1.0, 0.0]), (2, vec![0.9998, 0.02])];
+        assert_eq!(who(&twins, &[1.0, 0.0]).0, None);
+    }
+
+    fn seen(text: &str, sure: f32) -> PlateSeen {
+        PlateSeen {
+            time_ms: 1,
+            jpeg: vec![],
+            text: text.into(),
+            sure,
+        }
+    }
+
+    #[test]
+    fn readings_of_a_plate_are_put_together() {
+        let result = |list: &[(&str, f32)]| {
+            let mut votes = Votes::default();
+            list.iter().for_each(|(t, s)| votes.add(seen(t, *s)));
+            (votes.settled(), votes.result().map(|p| p.text))
+        };
+        let some = |t: &str| Some(t.to_owned());
+        assert_eq!(result(&[("1AB2345", 0.7)]), (false, None));
+        assert_eq!(result(&[("1AB2345", 0.95)]), (false, some("1AB2345")));
+        // The same with a letter that looks like a digit, and one wrong reading.
+        let three = [("1ABO345", 0.7), ("1AB8345", 0.94), ("1AB0345", 0.8)];
+        assert_eq!(result(&three), (false, some("1AB0345")));
+        assert!(result(&[("1AB2345", 0.9), ("1AB2345", 0.9)]).0);
+    }
+
+    fn photo() -> Photo {
+        Photo::new(100, 80, vec![90; 24_000]).unwrap()
+    }
+
+    #[test]
+    fn looking_stops_when_everything_is_clear() {
+        let moments: Vec<_> = (0..5).map(|i| (i * 1000, Area::default())).collect();
+        let mut pictures = 0;
+        let read = |_: &Photo| {
+            Ok(Some(Plate {
+                text: "1AB2345".into(),
+                sure: 0.9,
+                area: [10.0, 10.0, 40.0, 12.0],
+            }))
+        };
+        let count = |pictures: &mut i32, ms: i64| {
+            *pictures += 1;
+            // Of the first moment there is no recording.
+            (ms > 0).then(photo)
+        };
+        let (face, plate) = examine(
+            &moments,
+            &[],
+            (None, None),
+            |ms, _| Ok(count(&mut pictures, ms)),
+            read,
+            |_| Ok(None),
+        )
+        .unwrap();
+        assert_eq!((pictures, face), (3, None));
+        assert_eq!(plate.unwrap().text, "1AB2345");
+
+        // The second look adds to the first one.
+        pictures = 0;
+        let old = (None, Some(seen("1AB2345", 0.95)));
+        let look = |ms, _: &Area| Ok(count(&mut pictures, ms));
+        examine(&moments[1..], &[], old, look, read, |_| Ok(None)).unwrap();
+        assert_eq!(pictures, 1);
+    }
+
+    #[test]
+    fn known_faces_count_more_than_good_pictures() {
+        let face = |person, likeness, quality| FaceSeen {
+            time_ms: 0,
+            jpeg: vec![],
+            vector: vec![],
+            quality,
+            person,
+            likeness,
+        };
+        let known = face(Some(1), 0.45, 0.2);
+        assert!(better(&known, Some(&face(None, 0.1, 0.9))));
+        assert!(!better(&face(None, 0.1, 0.9), Some(&known)));
+        assert!(better(&face(Some(1), 0.5, 0.1), Some(&known)));
+        assert!(better(&known, None));
+    }
+
+    #[test]
+    fn pictures_of_people_are_looked_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("known.db");
+        let mut writer = People::open(&path).unwrap();
+        let anna = writer.add("Anna").unwrap();
+        writer.add_picture(anna, &[1]).unwrap();
+        let bad = writer.add_picture(anna, &[0]).unwrap().unwrap();
+        let reader = People::open_read_only(&path).unwrap();
+        let (mut album, looks) = (Album::default(), std::cell::Cell::new(0));
+        let look = |jpeg: &[u8]| {
+            looks.set(looks.get() + 1);
+            Ok((jpeg[0] > 0).then(|| vec![f32::from(jpeg[0])]))
+        };
+        assert!(album.update(&reader, look).unwrap());
+        assert!(!album.update(&reader, look).unwrap());
+        assert_eq!(album.samples, [(anna, vec![1.0])]);
+        assert_eq!(album.faceless(), [bad]);
+        writer.add_picture(anna, &[3]).unwrap();
+        assert!(album.update(&reader, look).unwrap());
+        assert_eq!((album.samples.len(), looks.get()), (2, 3));
+        writer.remove(anna).unwrap();
+        assert!(album.update(&reader, look).unwrap());
+        assert!(album.samples.is_empty() && album.faceless().is_empty());
+    }
+}

@@ -30,9 +30,8 @@ fn weights(old: usize, new: usize) -> Vec<(usize, Vec<f32>)> {
         .collect()
 }
 
-/// Squeezes the picture into a square, as the model was trained. The result has
-/// all red numbers first, then green and blue.
-pub fn prepare(jpeg: &[u8], size: usize, mean: [f32; 3], deviation: [f32; 3]) -> Result<Vec<f32>> {
+/// Width, height and the red, green and blue of all pixels.
+pub fn decode(jpeg: &[u8]) -> Result<(usize, usize, Vec<u8>)> {
     let options = DecoderOptions::default()
         .jpeg_set_out_colorspace(ColorSpace::RGB)
         .set_max_width(LARGEST)
@@ -48,7 +47,13 @@ pub fn prepare(jpeg: &[u8], size: usize, mean: [f32; 3], deviation: [f32; 3]) ->
         width > 0 && height > 0 && pixels.len() == width * height * 3,
         "a picture of an unexpected kind"
     );
+    Ok((width, height, pixels))
+}
 
+/// Squeezes the picture into a square, as the model was trained. The result has
+/// all red numbers first, then green and blue.
+pub fn prepare(jpeg: &[u8], size: usize, mean: [f32; 3], deviation: [f32; 3]) -> Result<Vec<f32>> {
+    let (width, height, pixels) = decode(jpeg)?;
     let across = weights(width, size);
     let down = weights(height, size);
     // First narrower, then lower.

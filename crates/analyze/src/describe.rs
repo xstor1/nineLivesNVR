@@ -488,6 +488,7 @@ mod tests {
             area: Area::default(),
             zones: vec![],
             description: None,
+            recognised: events::Recognised::default(),
         };
         [Change::Event(event), Change::Sight(id, false, vec![1])]
     }

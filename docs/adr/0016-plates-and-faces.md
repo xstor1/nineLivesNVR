@@ -1,0 +1,48 @@
+# 0016: Number plates and faces
+
+Status: proposed, 2026-12-23
+
+## Decision
+
+**Off unless somebody switches it on**, for each of the two, and each camera can be left out. Everything runs on the
+computer itself. Only people whom somebody adds on the web get a name.
+
+**Events are looked at afterwards, in the recording.** The detection works with the small stream, where a plate has ten
+pixels. Decoding all cameras in full size only to wait for a car would cost more than everything else together. So up to
+six promising moments of an event are cut out of the recording: soon after it begins, because a car may stay for days,
+and again after its end. The price is that a name comes some seconds late.
+
+**On the processor**, with ONNX Runtime, in one thread of `nvr analyze` that rests as long as it works. It cannot delay
+the detection, and graphics cards with little memory are no obstacle.
+
+- A plate counts when two pictures give the same text or one is very sure. Plates are compared without the difference
+  between O and 0, or I and 1, and a known plate is also recognised with one wrong letter if it has at least six.
+- A face belongs to the most similar person, if it is similar enough and clearly more so than to anybody else. Otherwise
+  it has no name. A stranger who is called Anna is worse than Anna without a name.
+- **Names are kept apart from events**, in `known.db`, which only the web server writes. It holds pictures, not numbers,
+  so another model needs no new ones. When a name is given or taken away, all faces of the past are compared again.
+
+## Models
+
+| | chosen | licence |
+|---|---|---|
+| finding plates | [RT-DETRv2-R18](https://huggingface.co/Topurrra/rtdetr-license-plate-detection-onnx) | Apache-2.0, trained on Open Images |
+| reading plates | [fast-plate-ocr](https://github.com/ankandrew/fast-plate-ocr) cct-xs v2 | MIT |
+| finding faces | [YuNet](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet) 2023mar | MIT |
+| comparing faces | [SFace](https://github.com/opencv/opencv_zoo/tree/main/models/face_recognition_sface) 2021dec | Apache-2.0 |
+
+Left out: the plate detector that belongs to fast-plate-ocr, because it was trained with a program under GPL-3.0 and its
+author does not know whether that applies to the weights; everything from Ultralytics (AGPL-3.0); and InsightFace, whose
+weights are not for commercial use.
+
+**An open question:** OpenCV publishes SFace under Apache-2.0, but the collections of faces its paper names were made for
+research, and one of them was withdrawn by its publisher. No model for comparing faces with a clean origin and a free
+licence was found. This is one more reason why faces are off by default.
+
+How well they work: [report](../reports/2026-12-23-plates-and-faces.md).
+
+## Consequences
+
+- The image grows by 120 MB, also for those who never use it.
+- A camera that sees plates or faces only from far away or from above gives nothing. More resolution or another place
+  helps, a larger model does not.

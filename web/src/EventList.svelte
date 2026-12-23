@@ -16,8 +16,9 @@
     LEAD,
     length,
     merge,
-    nameOf,
+    namesOf,
     OBJECTS,
+    platesIn,
     update,
     type Visit,
     visits,
@@ -218,14 +219,16 @@
   }}
 />
 
-{#snippet content({ events, best }: Visit)}
+{#snippet content(visit: Visit)}
+  {const { events, best } = $derived(visit)}
+  {const plates = $derived(platesIn(visit))}
   {const first = $derived(events.at(-1) ?? best)}
   {const last = $derived(events[0] ?? best)}
   <span class="picture">
     <img src={thumbnailUrl(best)} alt="" loading="lazy" onerror={(i) => ((i.currentTarget as HTMLElement).style.visibility = "hidden")} />
   </span>
   <span class={["text", searching && "long"]}>
-    <b>{nameOf(best)}{#if last.start_ms > seen}<span class="dot" title="New"><span class="hidden">, new</span></span>{/if}</b>
+    <b>{namesOf(visit)}{#if last.start_ms > seen}<span class="dot" title="New"><span class="hidden">, new</span></span>{/if}</b>
     <span class="time digits"
       >{searching ? moment(best.start_ms, now) : clock(first.start_ms, events.length < 2)}{events.length > 1
         ? `–${clock(last.last_ms, false)}`
@@ -233,6 +236,7 @@
     >
     <span class="small mute place">{cameras.get(best.camera)?.title ?? best.camera}{best.zones.length ? `, ${best.zones.join(", ")}` : ""}</span>
     <span class="small mute">{isGoingOn(last, now) ? "Still there" : events.length > 1 ? "" : length(best.last_ms - best.start_ms)}</span>
+    {#if plates}<span class="small digits plate">{plates}</span>{/if}
     {#if best.description}
       <span class="small about" title={best.description.text}>{#if isDoubtful(best)}<i>Probably not a {OBJECTS[best.object][0].toLowerCase()}.</i>{" "}{/if}{best.description.text}</span>
     {/if}
@@ -453,6 +457,11 @@
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 3;
     line-clamp: 3;
+  }
+  .text > .plate {
+    grid-column: 1 / -1;
+    text-align: left;
+    letter-spacing: 0.04em;
   }
   .about i {
     color: var(--mute);

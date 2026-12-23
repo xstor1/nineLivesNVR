@@ -484,7 +484,7 @@ cameras:
     motion: { mask: ['0.1,0.1,0.2,0.1,0.2,0.2'] }
     zones:
       drive: { coordinates: '0.2,0.5,0.8,0.5,1,1,0,1' }
-      old: { coordinates: ['0,0', '320,0', '320,240'], friendly_name: Old one }
+      old: { coordinates: ['0,0', '320,0', '320,240'], friendly_name: Old one, loitering_time: 4 }
   door:
     ffmpeg: { inputs: [{ path: 'rtsp://127.0.0.1:8554/door', roles: [detect] }] }
 ";
@@ -528,7 +528,7 @@ cameras:
                 "masks": [[[0.0, 0.0], [1.0, 0.0], [1.0, 0.1]]],
                 "zones": [
                     { "name": "drive", "area": [[0.2, 0.5], [0.8, 0.5], [1.0, 1.0], [0.0, 1.0]] },
-                    { "name": "Old one", "area": [[0.0, 0.0], [0.5, 0.0], [0.5, 0.5]] },
+                    { "name": "Old one", "area": [[0.0, 0.0], [0.5, 0.0], [0.5, 0.5]], "stay_s": 4.0 },
                 ],
             },
         });

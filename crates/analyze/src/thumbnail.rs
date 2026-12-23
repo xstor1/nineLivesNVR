@@ -4,6 +4,7 @@ use anyhow::{Context, Result};
 use events::Area;
 use gpu::Colour;
 use jpeg_encoder::{ColorType, Encoder};
+use recognise::Photo;
 
 /// Space around the object, relative to its size.
 const MARGIN: f32 = 0.15;
@@ -19,6 +20,8 @@ const LONGEST_CLOSE: f32 = 640.0;
 /// Space around the object where only the object matters.
 const CLOSE_MARGIN: f32 = 0.12;
 const QUALITY: u8 = 80;
+/// Of faces and plates, which are looked at again.
+const CLOSE_QUALITY: u8 = 92;
 
 /// A picture in the memory of the computer, NV12 like on the card.
 pub struct Raw {
@@ -126,7 +129,40 @@ pub fn scene(raw: &Raw) -> Result<Vec<u8>> {
     compress(raw, whole, LONGEST_SIDE)
 }
 
-fn compress(raw: &Raw, [left, top, width, height]: [f32; 4], longest: f32) -> Result<Vec<u8>> {
+/// The object with some space around it, relative to its size, for looking closely.
+pub fn part(raw: &Raw, area: &Area, margin: f32, longest: f32) -> Result<Photo> {
+    let (w, h) = (raw.width as f32, raw.height as f32);
+    let side = |start: f32, size: f32, whole: f32| {
+        let from = ((start - size * margin) * whole).clamp(0.0, whole - 1.0);
+        let to = ((start + size * (1.0 + margin)) * whole).clamp(from + 1.0, whole);
+        (from, to - from)
+    };
+    let (left, width) = side(area.x, area.w, w);
+    let (top, height) = side(area.y, area.h, h);
+    let (columns, rows, pixels) = pixels(raw, [left, top, width, height], longest);
+    Photo::new(columns.into(), rows.into(), pixels)
+}
+
+pub fn photo_jpeg(photo: &Photo) -> Result<Vec<u8>> {
+    let (width, height) = (u16::try_from(photo.width)?, u16::try_from(photo.height)?);
+    encode(&photo.pixels, width, height, CLOSE_QUALITY)
+}
+
+fn encode(pixels: &[u8], columns: u16, rows: u16, quality: u8) -> Result<Vec<u8>> {
+    let mut file = Vec::new();
+    Encoder::new(&mut file, quality)
+        .encode(pixels, columns, rows, ColorType::Rgb)
+        .context("cannot compress a picture")?;
+    Ok(file)
+}
+
+fn compress(raw: &Raw, area: [f32; 4], longest: f32) -> Result<Vec<u8>> {
+    let (columns, rows, pixels) = pixels(raw, area, longest);
+    encode(&pixels, columns, rows, QUALITY)
+}
+
+/// A part of the picture in red, green and blue, not larger than it was.
+fn pixels(raw: &Raw, [left, top, width, height]: [f32; 4], longest: f32) -> (u16, u16, Vec<u8>) {
     let shown = width * raw.stretch;
     let scale = (longest / shown.max(height)).min(1.0);
     let columns = (shown * scale).round().max(8.0) as u16;
@@ -154,11 +190,7 @@ fn compress(raw: &Raw, [left, top, width, height]: [f32; 4], longest: f32) -> Re
             pixels.extend(raw.rgb(sum.map(|s| s / count)));
         }
     }
-    let mut file = Vec::new();
-    Encoder::new(&mut file, QUALITY)
-        .encode(&pixels, columns, rows, ColorType::Rgb)
-        .context("cannot compress a thumbnail")?;
-    Ok(file)
+    (columns, rows, pixels)
 }
 
 #[cfg(test)]
@@ -224,6 +256,31 @@ mod tests {
             assert!(top <= area.y * h && top + height >= (area.y + area.h) * h - 0.01);
             assert!(left >= 0.0 && top >= 0.0 && left + width <= w && top + height <= h);
         }
+    }
+
+    #[test]
+    fn parts_for_the_models_keep_their_size() {
+        let raw = raw(1.0);
+        let area = |x, y, w, h| Area { x, y, w, h };
+        // The red square alone.
+        let photo = part(
+            &raw,
+            &area(0.4375, 200.0 / 480.0, 0.125, 1.0 / 6.0),
+            0.0,
+            999.0,
+        )
+        .unwrap();
+        assert_eq!((photo.width, photo.height), (80, 80));
+        let middle = 3 * (40 * 80 + 40);
+        assert!(photo.pixels[middle] > 240 && photo.pixels[middle + 1] < 20);
+        assert_eq!(
+            part(&raw, &area(0.0, 0.0, 1.0, 1.0), 0.1, 320.0)
+                .unwrap()
+                .width,
+            320
+        );
+        let corner = part(&raw, &area(1.0, 1.0, 0.0, 0.0), 0.1, 320.0).unwrap();
+        assert!(size(&photo_jpeg(&corner).unwrap()).0 >= 8);
     }
 
     #[test]

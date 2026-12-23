@@ -295,6 +295,7 @@ mod tests {
             area: Area::default(),
             zones: vec![],
             description: None,
+            recognised: events::Recognised::default(),
         })
     }
 

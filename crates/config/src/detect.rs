@@ -136,6 +136,7 @@ pub(crate) struct RawCameraDetect {
     masks: Vec<Polygon>,
     zones: Vec<Zone>,
     only_zones: bool,
+    recognise: Option<bool>,
 }
 
 /// Complete settings of one camera.
@@ -152,6 +153,8 @@ pub struct CameraDetect {
     pub zones: Vec<Zone>,
     /// Events are made only by objects that were in one of the zones.
     pub only_zones: bool,
+    /// Number plates and faces, if they are looked for at all.
+    pub recognise: bool,
 }
 
 fn check_numbers(
@@ -216,6 +219,7 @@ impl Detect {
             masks: raw.masks,
             zones: raw.zones,
             only_zones: raw.only_zones,
+            recognise: raw.recognise.unwrap_or(true),
         };
         let scores = settings.objects.values().copied().flatten();
         check_numbers(

@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use config::Object;
-use events::{Event, Events};
+use events::{Event, Events, People};
 
 /// More at once would only come from an outage, and nobody reads so many.
 const MOST: u32 = 200;
@@ -16,6 +16,8 @@ pub enum What {
     Ended,
     /// The language model has seen it, which may change its kind.
     Described,
+    /// A face or a number plate was recognised, or a better one.
+    Recognised,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -39,7 +41,19 @@ pub struct Follower {
 }
 
 impl Follower {
-    pub fn look(&mut self, now_ms: i64, events: &Events) -> index::Result<Vec<News>> {
+    /// `people` have the names, if there are any.
+    pub fn look(
+        &mut self,
+        now_ms: i64,
+        events: &Events,
+        people: Option<&People>,
+    ) -> index::Result<Vec<News>> {
+        let named = |mut event: Event| {
+            if let Some(people) = people {
+                people.name(std::slice::from_mut(&mut event))?;
+            }
+            index::Result::Ok(event)
+        };
         let newest = events.next_id()? - 1;
         let last = match self.last {
             Some(last) if last <= newest => last,
@@ -57,13 +71,19 @@ impl Follower {
                 self.open.remove(&id);
                 continue;
             };
+            let event = named(event)?;
             let Some(known) = self.open.get_mut(&id) else {
                 continue;
             };
             let ended = known.event.end_ms.is_none() && event.end_ms.is_some();
             let described = known.event.description.is_none() && event.description.is_some();
+            let recognised = known.event.recognised != event.recognised;
             known.event = event.clone();
-            for (is, what) in [(ended, What::Ended), (described, What::Described)] {
+            for (is, what) in [
+                (recognised, What::Recognised),
+                (ended, What::Ended),
+                (described, What::Described),
+            ] {
                 if is {
                     let event = event.clone();
                     news.push(News { what, event });
@@ -73,6 +93,7 @@ impl Follower {
         let mut last = last;
         for event in events.since(last, MOST)? {
             last = event.id;
+            let event = named(event)?;
             news.push(News {
                 what: What::Began,
                 event: event.clone(),
@@ -136,6 +157,7 @@ pub(crate) mod tests {
             area: Area::default(),
             zones: vec![],
             description: None,
+            recognised: events::Recognised::default(),
         }
     }
 
@@ -150,7 +172,7 @@ pub(crate) mod tests {
         put(&mut db, event(1, T0 - 5000));
         let mut follower = Follower::default();
         let mut look = |db: &Events, now| {
-            let news = follower.look(now, db).unwrap();
+            let news = follower.look(now, db, None).unwrap();
             let present = follower.present().values().sum::<usize>();
             let news: Vec<_> = news.into_iter().map(|n| (n.event.id, n.what)).collect();
             (news, present)
@@ -174,5 +196,34 @@ pub(crate) mod tests {
         assert_eq!(look(&db, T0 + 6000), (vec![(2, What::Described)], 0));
         assert_eq!(look(&db, T0 + 100_000), (vec![], 0));
         assert!(follower.open.is_empty());
+    }
+
+    #[test]
+    fn who_was_recognised_is_told() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = Events::open(&dir.path().join("events.db")).unwrap();
+        let mut people = events::People::open(&dir.path().join("known.db")).unwrap();
+        let anna = people.add("Anna").unwrap();
+        let mut follower = Follower::default();
+        follower.look(T0, &db, Some(&people)).unwrap();
+        put(&mut db, event(1, T0));
+        follower.look(T0 + 1000, &db, Some(&people)).unwrap();
+        let face = events::FaceSeen {
+            time_ms: T0,
+            jpeg: vec![],
+            vector: vec![],
+            quality: 0.5,
+            person: Some(anna),
+            likeness: 0.6,
+        };
+        db.looked(1, false, Some(&face), None).unwrap();
+        let news = follower.look(T0 + 2000, &db, Some(&people)).unwrap();
+        assert_eq!(news.len(), 1);
+        assert_eq!(news[0].what, What::Recognised);
+        assert_eq!(news[0].event.recognised.name.as_deref(), Some("Anna"));
+        assert_eq!(
+            follower.look(T0 + 3000, &db, Some(&people)).unwrap(),
+            vec![]
+        );
     }
 }

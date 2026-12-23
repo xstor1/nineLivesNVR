@@ -108,6 +108,7 @@ pub struct AnalyzerStatus {
     pub lost_changes: u64,
     pub search: SearchStatus,
     pub describe: DescribeStatus,
+    pub recognise: RecogniseStatus,
 }
 
 /// Preparing events for searching.
@@ -147,6 +148,23 @@ pub struct DescribeStatus {
     pub dropped: u64,
     /// Time spent waiting for the model.
     pub seconds: f64,
+}
+
+/// Number plates and faces.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RecogniseStatus {
+    /// One of them is switched on.
+    pub wanted: bool,
+    pub error: Option<String>,
+    /// Looks at events. Each is looked at twice.
+    pub looked: u64,
+    /// Looks after which there was a face or a plate.
+    pub faces: u64,
+    pub plates: u64,
+    pub seconds: f64,
+    /// Pictures of people on which no face can be seen, by number.
+    pub faceless: Vec<i64>,
 }
 
 /// Row name of [`AnalyzerStatus`]; cannot be the name of a camera.

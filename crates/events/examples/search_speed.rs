@@ -48,6 +48,7 @@ fn main() -> Result<(), Problem> {
                 area: Area::default(),
                 zones: vec![],
                 description: None,
+                recognised: events::Recognised::default(),
             }));
             changes.extend((0..pictures).map(|_| Change::Picture(id, false, vec![0])));
         }

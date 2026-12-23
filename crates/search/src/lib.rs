@@ -15,6 +15,8 @@ use anyhow::{Context, Result, ensure};
 use gpu::{PlainModel, Runtime};
 use serde::Deserialize;
 
+pub use picture::decode;
+
 use pieces::Pieces;
 
 /// Longer questions are cut by the model anyway.

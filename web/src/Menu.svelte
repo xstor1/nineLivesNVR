@@ -19,10 +19,13 @@
   let drawer = $state<HTMLDialogElement>();
 
   const detected = $derived(Boolean(overview.analyzer?.seen_ms));
+  const faces = $derived(overview.analyzer?.faces ?? false);
+  const plates = $derived(overview.analyzer?.plates ?? false);
   const pages = $derived<[name: string, title: string, shown: boolean][]>([
     ["home", "Cameras", true],
     ["events", "Events", detected],
     ["activity", "Activity", detected],
+    ["people", faces && plates ? "People and plates" : plates ? "Number plates" : "People", faces || plates],
     ["exports", "Exports", overview.exports],
   ]);
   const tools = $derived<[name: string, title: string, shown: boolean][]>([

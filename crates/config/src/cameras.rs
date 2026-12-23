@@ -730,6 +730,9 @@ mod tests {
             .unwrap();
         assert_eq!(camera.main.credentials.unwrap().0, "a");
         assert!(settings.preview(Some("yard"), Map::new()).is_ok());
+        // Without a second stream nothing is detected, so nothing would be kept.
+        let nothing_kept = json!({"main": "rtsp://10.0.0.9/", "keep_days": 0});
+        assert!(settings.preview(None, patch(nothing_kept)).is_ok());
         settings.arrange(&["yard".into()]);
         let names = |s: &Settings| s.views().into_iter().map(|v| v.name).collect::<Vec<_>>();
         assert_eq!(names(&settings), ["yard", "gate"]);

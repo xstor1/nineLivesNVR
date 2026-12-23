@@ -28,6 +28,7 @@ export interface Values {
     keep_days?: number;
   };
   search?: { enabled?: boolean };
+  recognise?: { plates?: boolean; faces?: boolean };
   describe?: { enabled?: boolean; server?: string; model?: string };
   /** Of the password only that there is one. */
   mqtt?: { enabled?: boolean; server?: string; username?: string; password?: true; topic?: string; discovery?: boolean };
@@ -72,6 +73,8 @@ export interface GeneralForm {
   size: string;
   known: string;
   search: boolean;
+  plates: boolean;
+  faces: boolean;
   describe: boolean;
   server: string;
   model: string;
@@ -90,7 +93,7 @@ export const daysText = (keep: Keep | null | undefined): string =>
   keep === undefined || keep === null || keep === "auto" ? "" : String(keep);
 
 export function formOfGeneral({ values, defaults }: General): GeneralForm {
-  const { storage = {}, detect = {}, search = {}, describe = {}, mqtt = {} } = values;
+  const { storage = {}, detect = {}, search = {}, recognise = {}, describe = {}, mqtt = {} } = values;
   const text = (value: number | undefined, usual: number) => String(value ?? usual);
   return {
     keep: daysText(storage.keep_days),
@@ -109,6 +112,8 @@ export function formOfGeneral({ values, defaults }: General): GeneralForm {
     size: String(Math.round((detect.min_size ?? defaults.detect.min_size) * 1000) / 10),
     known: text(detect.keep_days, defaults.detect.keep_days),
     search: search.enabled ?? true,
+    plates: recognise.plates ?? false,
+    faces: recognise.faces ?? false,
     describe: (describe.enabled ?? true) && Boolean(describe.server),
     server: describe.server ?? "",
     model: describe.model ?? "",
@@ -183,6 +188,8 @@ export function patchOfGeneral(form: GeneralForm, general: General): Patch {
   set("detect", "min_size", "size", (text) => (read(text) ? read(text) / 100 : null));
   set("detect", "keep_days", "known", amount(defaults.detect.keep_days));
   set("search", "enabled", "search", (on) => on);
+  set("recognise", "plates", "plates", (on) => on || null);
+  set("recognise", "faces", "faces", (on) => on || null);
   set("describe", "enabled", "describe", (on) => on);
   const text = (value: string) => value.trim() || null;
   set("describe", "server", "server", text);

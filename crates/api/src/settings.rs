@@ -109,6 +109,7 @@ fn answer(app: &Shared, settings: &Settings) -> Value {
             "fps": detect.fps,
             "motion_threshold": detect.motion_threshold,
             "min_size": detect.min_size,
+            "recognise": config.recognise.plates || config.recognise.faces,
         },
     })
 }

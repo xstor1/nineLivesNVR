@@ -24,6 +24,7 @@ listen = "127.0.0.1:8080"
 # [[api.user]]
 # name = "me"
 # password_hash = "..."     # printed by `nvr hash-password`
+# role = "viewer"           # may watch everything and change nothing
 
 # Detection on an NVIDIA card. Every camera with a second stream is analysed.
 [detect]
@@ -32,7 +33,14 @@ listen = "127.0.0.1:8080"
 # objects = ["person", "car", "bicycle", "motorcycle", "dog", "cat"]
 # min_score = 0.6           # how sure the model has to be, from 0 to 1; usually the model knows best
 # min_scores = { dog = 0.7, cat = 0.7 }
+# min_size = 0.03           # leaves out smaller objects; the longer side, as a part of the picture
 # keep_days = 60            # events outlive recordings, they are small
+
+# Reads number plates and compares faces with people you add on the web. Looks at
+# the recording in full size, on the processor. Nothing leaves the computer.
+[recognise]
+# plates = true
+# faces = true
 
 # Finding events by a description in English. Runs on the processor, when there
 # is time.
@@ -69,11 +77,13 @@ name = "gate"               # letters, digits, - and _; also the directory name
 title = "Front gate"
 # Cameras with the same group can be shown together. A camera can be in more of them.
 # group = ["Outside", "Street"]
+# Also rtsps://, rtmp://, http:// (HLS and others), dvrip:// and bubble://.
 main = "rtsp://192.168.1.20/stream1"   # recorded as it is
 sub = "rtsp://192.168.1.20/stream2"    # live view and detection
 username = "viewer"
 password = "change me"      # or password_env = "GATE_PASSWORD"
 # transport = "udp"
+# ptz_port = 80             # the camera can turn and takes orders by ONVIF here
 # keep_days = 30            # or "auto"; also keep_events_days and keep_motion_days
 
 # Detection on this camera only. Areas are lists of points [x, y], measured from
@@ -82,10 +92,11 @@ password = "change me"      # or password_env = "GATE_PASSWORD"
 # [camera.detect]
 # objects = ["person", "dog"]
 # min_scores = { person = 0.7 }
+# recognise = false         # no number plates and faces on this camera
 # only_zones = true         # ignore objects that were in no zone
 # masks = [                 # never look here, such as at a road or a flag
 #   [[0.0, 0.0], [1.0, 0.0], [1.0, 0.2], [0.0, 0.25]],
 # ]
 # zones = [
-#   { name = "driveway", area = [[0.2, 0.5], [0.8, 0.5], [1.0, 1.0], [0.0, 1.0]] },
+#   { name = "driveway", area = [[0.2, 0.5], [0.8, 0.5], [1.0, 1.0], [0.0, 1.0]], stay_s = 5 },   # who only passes does not count
 # ]

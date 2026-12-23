@@ -17,6 +17,7 @@ mod camera;
 mod card;
 mod describe;
 mod detect;
+mod known;
 mod learn;
 mod motion;
 mod queue;
@@ -43,6 +44,7 @@ pub use crate::detect::{CardDetector, Detection, Detector};
 
 use crate::camera::{Eye, Input, Job, Look};
 use crate::describe::Describer;
+use crate::known::Observer;
 use crate::learn::Searching;
 use crate::queue::{Slate, lock};
 use crate::sharp::Recording;
@@ -97,6 +99,7 @@ struct Needs {
     cameras: Vec<(Camera, CameraDetect)>,
     search: bool,
     describe: Option<config::Describe>,
+    recognise: config::Recognise,
 }
 
 impl Needs {
@@ -105,6 +108,7 @@ impl Needs {
             cameras: watched(&config.cameras),
             search: config.search.enabled,
             describe: config.describe.clone(),
+            recognise: config.recognise.clone(),
         }
     }
 }
@@ -240,14 +244,28 @@ pub async fn run(config: Config, watch: Watch, every_picture: bool) -> Result<()
                         state: state.clone(),
                         stop: ending.clone(),
                         settings: settings.clone(),
-                        recording: Some(Recording {
-                            cuda: cuda.clone(),
-                            database: config.storage.recorder_db(),
-                            directory: config.storage.recordings.clone(),
-                        }),
+                        recording: Some(recording(&config, &cuda)),
                     };
                     // Nobody waits for its end.
                     thread("describe".into(), move || describer.run())?;
+                }
+                if config.recognise.plates || config.recognise.faces {
+                    let observer = Observer {
+                        path: config.storage.events_db(),
+                        known: config.storage.known_db(),
+                        state: state.clone(),
+                        stop: ending.clone(),
+                        settings: config.recognise.clone(),
+                        cameras: cameras
+                            .iter()
+                            .filter(|(_, d)| d.recognise)
+                            .map(|(c, _)| c.name.clone())
+                            .collect(),
+                        recording: recording(&config, &cuda),
+                    };
+                    let runtime = runtime.clone();
+                    // Nobody waits for its end.
+                    thread("recognise".into(), move || observer.run(&runtime))?;
                 }
                 let settings = cameras.iter().map(|(c, d)| (c.name.clone(), d.clone()));
                 let mut mind = Mind {
@@ -343,15 +361,24 @@ pub async fn run(config: Config, watch: Watch, every_picture: bool) -> Result<()
     // hangs still could, then there is time for what was sent before.
     drop(messages);
     let time = if gives_up { END / 2 } else { 2 * END };
-    if !ends(&storing, Instant::now() + time) || gives_up {
-        if let Err(e) = &result {
-            error!("{e:#}");
-        }
-        error!("a part of the analysis does not end, giving up");
-        gpu::exit_now(1);
+    gives_up |= !ends(&storing, Instant::now() + time);
+    if let Err(e) = &result {
+        error!("{e:#}");
     }
-    drop(lock_file);
-    result
+    if gives_up {
+        error!("a part of the analysis does not end, giving up");
+    }
+    // Everything is stored. An ordinary end would take the libraries of the card
+    // apart while threads that nobody waits for still use them, and hang.
+    gpu::exit_now(i32::from(gives_up || result.is_err()));
+}
+
+fn recording(config: &Config, cuda: &Arc<Cuda>) -> Recording {
+    Recording {
+        cuda: cuda.clone(),
+        database: config.storage.recorder_db(),
+        directory: config.storage.recordings.clone(),
+    }
 }
 
 type Prepared = (Arc<Cuda>, Arc<Kernels>, CardDetector, Arc<Runtime>);

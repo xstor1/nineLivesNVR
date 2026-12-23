@@ -66,6 +66,7 @@ pub struct Config {
     pub detect: Detect,
     pub search: Search,
     pub describe: Option<Describe>,
+    pub recognise: Recognise,
     pub notify: Vec<Notify>,
     pub mqtt: Option<Mqtt>,
     pub cameras: Arc<[Camera]>,
@@ -110,6 +111,27 @@ impl Default for Search {
         Self {
             enabled: true,
             model: "/usr/share/nvr/models/search".into(),
+        }
+    }
+}
+
+/// `[recognise]`: number plates and faces. Both are only looked for when somebody
+/// switches them on.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Recognise {
+    pub plates: bool,
+    pub faces: bool,
+    /// Directory with the files made by `models/export_details.py`.
+    pub model: PathBuf,
+}
+
+impl Default for Recognise {
+    fn default() -> Self {
+        Self {
+            plates: false,
+            faces: false,
+            model: "/usr/share/nvr/models/details".into(),
         }
     }
 }
@@ -170,6 +192,10 @@ impl Storage {
     /// Up to when each person has looked through the events.
     pub fn seen_file(&self) -> PathBuf {
         self.data.join("seen.json")
+    }
+    /// Names of people and number plates.
+    pub fn known_db(&self) -> PathBuf {
+        self.data.join("known.db")
     }
     pub fn events_db(&self) -> PathBuf {
         self.data.join("events.db")
@@ -370,6 +396,8 @@ struct RawConfig {
     search: Search,
     describe: Option<Describe>,
     #[serde(default)]
+    recognise: Recognise,
+    #[serde(default)]
     notify: Vec<Notify>,
     mqtt: Option<Mqtt>,
     #[serde(default)]
@@ -546,6 +574,7 @@ impl Config {
                 detect: raw.detect,
                 search: raw.search,
                 describe: raw.describe.filter(|d| d.enabled),
+                recognise: raw.recognise,
                 notify: raw.notify,
                 mqtt: raw.mqtt.filter(|m| m.enabled),
                 cameras: cameras.into(),

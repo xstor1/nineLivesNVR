@@ -238,10 +238,16 @@ fn linked(rule: &Notify, place: &str) -> Option<String> {
 fn about(rule: &Notify, event: &Event, config: &Config) -> Message {
     let camera = camera_title(config, &event.camera);
     let time = rule.time_of_day(event.start_ms);
-    let seen = match event.zones.as_slice() {
+    let mut seen = match event.zones.as_slice() {
         [] => format!("Seen at {time}."),
         zones => format!("Seen at {time} in {}.", zones.join(", ")),
     };
+    let known = &event.recognised;
+    if let Some(plate) = &known.plate {
+        seen = format!("{seen} Number plate {plate}.");
+    }
+    let name = known.name.clone().or_else(|| known.plate_name.clone());
+    let name = name.unwrap_or_else(|| title(event.object));
     let text = match &event.description {
         Some(d) => format!("{} {seen}", d.text),
         None => seen,
@@ -252,7 +258,7 @@ fn about(rule: &Notify, event: &Event, config: &Config) -> Message {
     }
     Message {
         rule: rule.clone(),
-        title: format!("{} at {camera}", title(event.object)),
+        title: format!("{name} at {camera}"),
         text,
         link: linked(
             rule,
@@ -300,7 +306,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let db = Events::open(&dir.path().join("events.db")).unwrap();
             let mut follower = Follower::default();
-            follower.look(T0, &db).unwrap();
+            follower.look(T0, &db, None).unwrap();
             Self {
                 _dir: dir,
                 db,
@@ -310,7 +316,7 @@ mod tests {
             }
         }
         fn look(&mut self, now_ms: i64) -> Vec<Message> {
-            self.follower.look(now_ms, &self.db).unwrap();
+            self.follower.look(now_ms, &self.db, None).unwrap();
             self.rules.events(now_ms, &self.config, &mut self.follower)
         }
         fn describe(&mut self, id: i64, text: &str, confirmed: bool, object: Option<Object>) {
@@ -318,6 +324,21 @@ mod tests {
             let seen = Description { text, confirmed };
             self.db.described(id, Some(&seen), object).unwrap();
         }
+    }
+
+    #[test]
+    fn messages_say_who_it_was() {
+        let f = Fixture::new("", false);
+        let mut car = event(1, T0);
+        car.object = Object::Car;
+        car.recognised.plate = Some("1AB2345".into());
+        let message = about(&f.config.notify[0], &car, &f.config);
+        assert_eq!(message.title, "Car at Front gate");
+        assert!(message.text.ends_with("Number plate 1AB2345."));
+        car.recognised.plate_name = Some("Our car".into());
+        let message = about(&f.config.notify[0], &car, &f.config);
+        assert_eq!(message.title, "Our car at Front gate");
+        assert_eq!(message.details["event"]["recognised"]["plate"], "1AB2345");
     }
 
     #[test]

@@ -76,14 +76,21 @@ others has to follow the terms of NVIDIA for redistribution.
 | [D-FINE-S](https://huggingface.co/ustc-community/dfine-small-coco), COCO only ([D-FINE](https://github.com/Peterande/D-FINE)) | Apache-2.0 | COCO 2017 |
 | [RF-DETR](https://huggingface.co/Roboflow/rf-detr-medium) Small, Medium and Large, only if chosen when the image is built ([RF-DETR](https://github.com/roboflow/rf-detr)) | Apache-2.0 | COCO 2017; pretrained on Objects365 according to [the paper](https://arxiv.org/abs/2511.09554) |
 | [SigLIP 2](https://huggingface.co/collections/google/siglip2-67b5dcef38c175486e240107) base, with its tokenizer | Apache-2.0 | WebLI, a collection of Google that is not public |
+| [RT-DETRv2-R18 for number plates](https://huggingface.co/Topurrra/rtdetr-license-plate-detection-onnx) | Apache-2.0 | Open Images (pictures CC BY 2.0, annotations CC BY 4.0) |
+| [fast-plate-ocr](https://github.com/ankandrew/fast-plate-ocr) cct-xs v2 | MIT; its author puts no restrictions on the weights | not published in detail |
+| [YuNet](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet) | MIT | WIDER FACE, according to [its training program](https://github.com/ShiqiYu/libfacedetection.train) |
+| [SFace](https://github.com/opencv/opencv_zoo/tree/main/models/face_recognition_sface) | Apache-2.0 | [the paper](https://arxiv.org/abs/2205.12010) names CASIA-WebFace, VGGFace2 and MS-Celeb-1M; which of them this file comes from is not stated |
 | [Qwen3-VL-4B](https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct-GGUF), only if chosen when the image is built, with 4 bits by its authors | Apache-2.0 | not published in detail |
 | [Qwen3.5-2B](https://huggingface.co/Qwen/Qwen3.5-2B), [quantised](https://huggingface.co/unsloth/Qwen3.5-2B-GGUF) to 4 bits by Unsloth | Apache-2.0 | not published in detail |
 
-The weights are downloaded and converted when the image is built (`models/export.py`, `models/export_search.py`); the
+The weights are downloaded and converted when the image is built (`models/export.py`, `models/export_search.py`, `models/export_details.py`); the
 repository contains none.
 Python, PyTorch, Transformers and ONNX are used only for that. See [ADR 0003](docs/adr/0003-detection-model.md).
 
 [COCO](https://cocodataset.org) val2017 is used to measure the accuracy (annotations CC BY 4.0; the pictures belong
 to their authors on Flickr). It is downloaded separately and not part of the repository.
 [Crossmodal-3600](https://google.github.io/crossmodal-3600/) (CC BY 4.0, pictures from Open Images under CC BY 2.0) is
-used in the same way to choose the model for searching.
+used in the same way to choose the model for searching. The European photographs of
+[OpenALPR's benchmark](https://github.com/openalpr/benchmarks) (AGPL-3.0) and
+[Labelled Faces in the Wild](https://vis-www.cs.umass.edu/lfw/) are used in the same way to measure number plates and
+faces.

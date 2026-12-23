@@ -287,6 +287,32 @@ fn analysis(p: &mut Page, now: i64, a: &AnalyzerStatus, cameras: &BTreeMap<Strin
             d.seconds,
         );
     }
+    let r = &a.recognise;
+    if r.wanted {
+        p.single(
+            "recognise_working",
+            GAUGE,
+            "Whether number plates and faces are looked for.",
+            u8::from(up && r.error.is_none()),
+        );
+        p.single(
+            "recognise_looks_total",
+            COUNTER,
+            "Looks at events for a plate or a face.",
+            r.looked,
+        );
+        let name = "recognise_found_total";
+        p.head(name, COUNTER, "Looks after which there was something.");
+        for (what, value) in [("face", r.faces), ("plate", r.plates)] {
+            p.line(name, &[("what", what)], value);
+        }
+        p.single(
+            "recognise_busy_seconds_total",
+            COUNTER,
+            "Time spent looking for plates and faces.",
+            r.seconds,
+        );
+    }
     p.histogram(
         "inference_seconds",
         "Time of one run of the model.",

@@ -192,6 +192,7 @@ fn told(config: &Config, News { what, event }: &News) -> Value {
             What::Began => "new",
             What::Ended => "end",
             What::Described => "described",
+            What::Recognised => "recognised",
         },
         "camera_title": camera.map(|c| &c.title),
         "event": event,
@@ -348,9 +349,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut db = Events::open(&dir.path().join("events.db")).unwrap();
         let mut follower = Follower::default();
-        follower.look(T0, &db).unwrap();
+        follower.look(T0, &db, None).unwrap();
         put(&mut db, event(1, T0));
-        let news = follower.look(T0 + 1000, &db).unwrap();
+        let news = follower.look(T0 + 1000, &db, None).unwrap();
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()

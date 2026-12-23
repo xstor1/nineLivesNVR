@@ -22,6 +22,7 @@ machine = { path = "../machine" }
 media = { path = "../media" }
 nvml-wrapper = "0.11"
 receive = { path = "../receive" }
+recognise = { path = "../recognise" }
 rustix = { version = "1", features = ["event"] }
 search = { path = "../search" }
 serde = { version = "1", features = ["derive"] }

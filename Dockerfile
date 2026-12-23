@@ -37,6 +37,10 @@ FROM export AS search
 RUN --mount=type=cache,target=/cache \
     mkdir /out && python /export_search.py siglip2-b32-256 --ship /search && rm -r /out
 
+FROM export AS details
+COPY models/export_details.py /
+RUN --mount=type=cache,target=/cache python /export_details.py --ship /details
+
 # ONNX Runtime with the libraries of NVIDIA, checked against known checksums.
 FROM python:3.13-slim-trixie AS runtime
 ADD --checksum=sha256:cb7df7ee2ca0f962c7ce7c839aeae36223d146a91fb4646d62fb0046f297479f \
@@ -79,6 +83,7 @@ COPY --from=runtime /runtime /usr/lib/onnxruntime
 RUN echo /usr/lib/onnxruntime > /etc/ld.so.conf.d/onnxruntime.conf && ldconfig
 COPY --from=model /out/detector.onnx /usr/share/nvr/models/detector.onnx
 COPY --from=search /search /usr/share/nvr/models/search
+COPY --from=details /details /usr/share/nvr/models/details
 # The root directory is read-only, so there is no place for a cache.
 ENV CUDA_CACHE_DISABLE=1
 # Otherwise the C library keeps the 350 MB of the model for questions after it has been forgotten.

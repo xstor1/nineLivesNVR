@@ -19,7 +19,7 @@ const HEADER: &str = "\
 # nvr.toml do not count.
 ";
 
-const MANAGED: [(&str, &[&str]); 5] = [
+const MANAGED: [(&str, &[&str]); 6] = [
     (
         "storage",
         &[
@@ -47,6 +47,7 @@ const MANAGED: [(&str, &[&str]); 5] = [
     ),
     ("search", &["enabled"]),
     ("describe", &["enabled", "server", "model"]),
+    ("recognise", &["plates", "faces"]),
     (
         "mqtt",
         &[
@@ -347,6 +348,7 @@ impl General {
             },
             "search": { "enabled": true },
             "describe": { "enabled": true, "server": null, "model": null },
+            "recognise": { "plates": false, "faces": false },
             "mqtt": {
                 "enabled": true,
                 "server": null,

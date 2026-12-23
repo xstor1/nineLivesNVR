@@ -521,6 +521,7 @@ mod tests {
                     area: events::Area::default(),
                     zones: vec![],
                     description: None,
+                    recognised: events::Recognised::default(),
                 };
                 events.apply(&[events::Change::Event(event)]).unwrap();
             }

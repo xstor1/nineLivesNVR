@@ -5,6 +5,11 @@ tested in runs of minutes; all wait for the owner's approval. The tests over 24 
 owner, so **neither M1 nor M2 is finished by its own definition**. M5, the same person or car on several cameras, has
 not been started: it has to be preceded by an assessment of the GDPR.
 
+Beyond the assignment, on the owner's wish: settings on the web ([0013](adr/0013-settings.md)), notifications
+([0014](adr/0014-notifications.md)), cameras that turn and cameras without RTSP ([0015](adr/0015-connecting-cameras.md)),
+number plates and faces ([0016](adr/0016-plates-and-faces.md), [report](reports/2026-12-23-plates-and-faces.md)). The
+last three were tried with simulated cameras only.
+
 ## Results of M3 and M4
 
 Searching finds events by a description in English ([decision](adr/0010-search.md),

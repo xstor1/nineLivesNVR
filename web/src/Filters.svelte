@@ -15,6 +15,7 @@
     timeText,
   } from "./events.ts";
   import { time } from "./now.svelte.ts";
+  import { getKnown, type Person } from "./people.ts";
   import { dayName, startOfDay } from "./time.ts";
 
   let { overview, choice }: { overview: Overview; choice: Choice } = $props();
@@ -42,10 +43,16 @@
     const same = groups.find((g) => [...members(g)].sort().join() === [...choice.cameras].sort().join());
     return same ?? `${choice.cameras.length} cameras`;
   });
+  const faces = $derived(overview.analyzer?.faces ?? false);
+  const plates = $derived(overview.analyzer?.plates ?? false);
+  let people = $state.raw<Person[]>([]);
+  $effect(() => {
+    if (faces || choice.person) getKnown().then((k) => (people = k.people), () => {});
+  });
   const cut = $derived(cutTo(choice));
   const timed = $derived(choice.day !== undefined || choice.hours !== undefined);
   const count = $derived(
-    [choice.cameras.length, timed, choice.zone, choice.long, choice.sure].filter(Boolean).length,
+    [choice.cameras.length, timed, choice.zone, choice.long, choice.sure, choice.person, choice.plate].filter(Boolean).length,
   );
 
   const choose = (change: Partial<Choice>) => {
@@ -216,6 +223,30 @@
         <option value={s}>{s < 60 ? `${s} s` : `${s / 60} min`} or longer</option>
       {/each}
     </select>
+    {#if faces || choice.person}
+      <select
+        class={["button", choice.person && "main"]}
+        aria-label="Person"
+        value={choice.person ?? ""}
+        onchange={(e) => choose({ person: e.currentTarget.value || undefined })}
+      >
+        <option value="">Anybody</option>
+        {#each people as p (p.id)}<option value={String(p.id)}>{p.name}</option>{/each}
+        <option value="unknown">Unknown faces</option>
+      </select>
+    {/if}
+    {#if plates || choice.plate}
+      <input
+        class="button plate"
+        type="search"
+        aria-label="Number plate"
+        placeholder="Number plate"
+        autocomplete="off"
+        maxlength="16"
+        value={choice.plate ?? ""}
+        onchange={(e) => choose({ plate: e.currentTarget.value.trim() || undefined })}
+      />
+    {/if}
     {#if overview.analyzer?.describe != null || choice.sure}
       <button
         class={["button", choice.sure && "main"]}
@@ -246,6 +277,14 @@
   select.button {
     max-width: 200px;
     text-overflow: ellipsis;
+  }
+  .plate {
+    width: 142px;
+    cursor: text;
+  }
+  .plate::placeholder {
+    color: var(--mute);
+    opacity: 1;
   }
   .drop {
     position: relative;

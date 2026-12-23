@@ -419,6 +419,15 @@
           </select>
           <span class="small mute">More means fewer mistakes, but also fewer people found.</span>
         </label>
+        {#if setup.defaults.recognise}
+          <div class="title">
+            <div class="field">
+              Faces and number plates
+              <span class="small mute">Switch it off where nobody comes close enough, it saves power.</span>
+            </div>
+            <Switch on={form.recognise} label="Faces and number plates" onchange={(on) => form && (form.recognise = on)} />
+          </div>
+        {/if}
         <details>
           <summary>Finer settings</summary>
           <div class="fine">

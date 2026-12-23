@@ -8,7 +8,7 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::HeaderMap;
 use config::General;
-use events::Events;
+use events::{Events, People};
 use notify::{Follower, Link, Message, News, Rules, Sender};
 use serde_json::{Value, json};
 
@@ -132,7 +132,12 @@ fn look(
     rules: &mut Rules,
 ) -> index::Result<Found> {
     let now = now_ms();
-    let news = follower.look(now, db)?;
+    let wanted = config.recognise.faces || config.recognise.plates;
+    let names = config.storage.known_db();
+    let people = (wanted && names.exists())
+        .then(|| People::open_read_only(&names))
+        .transpose()?;
+    let news = follower.look(now, db, people.as_ref())?;
     let mut messages = rules.events(now, config, follower);
     let mut pictures = HashMap::new();
     if config.mqtt.is_some() {

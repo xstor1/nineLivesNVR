@@ -26,6 +26,7 @@ dependencies = [
  "media",
  "nvml-wrapper",
  "receive",
+ "recognise",
  "rustix",
  "search",
  "serde",
@@ -1791,6 +1792,18 @@ dependencies = [
  "retina",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "recognise"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "gpu",
+ "jpeg-encoder",
+ "search",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

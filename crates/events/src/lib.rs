@@ -6,6 +6,8 @@
 
 mod describe;
 mod overview;
+mod people;
+mod recognised;
 mod search;
 mod status;
 mod watched;
@@ -19,10 +21,15 @@ use serde::Serialize;
 
 pub use describe::{Description, MOST_SIGHTS, Sights};
 pub use index::{Error, Result};
+/// Something that has to be unique exists already.
+pub const CONSTRAINT: rusqlite::ErrorCode = rusqlite::ErrorCode::ConstraintViolation;
 pub use overview::Mark;
+pub use people::{KnownPlate, People, Person, plain_plate, same_plate};
+pub use recognised::{FaceSeen, PlateSeen, Recognised};
 pub use search::{MOST_PICTURES, Picture};
 pub use status::{
-    AnalyzerStatus, DescribeStatus, DetectState, DetectStatus, Histogram, SearchStatus,
+    AnalyzerStatus, DescribeStatus, DetectState, DetectStatus, Histogram, RecogniseStatus,
+    SearchStatus,
 };
 pub use watched::{Known, Span};
 
@@ -99,6 +106,30 @@ const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (camera, motion, start_ms)
     ) WITHOUT ROWID;
 ",
+    "
+    CREATE TABLE look (
+        event INTEGER PRIMARY KEY,
+        ended INTEGER NOT NULL
+    );
+    CREATE INDEX look_again ON look (event) WHERE NOT ended;
+    CREATE TABLE face (
+        event    INTEGER PRIMARY KEY,
+        time_ms  INTEGER NOT NULL,
+        jpeg     BLOB    NOT NULL,
+        vector   BLOB    NOT NULL,
+        quality  REAL    NOT NULL,
+        person   INTEGER,
+        likeness REAL    NOT NULL
+    );
+    CREATE INDEX face_by_person ON face (person);
+    CREATE TABLE plate (
+        event   INTEGER PRIMARY KEY,
+        time_ms INTEGER NOT NULL,
+        jpeg    BLOB    NOT NULL,
+        text    TEXT    NOT NULL,
+        sure    REAL    NOT NULL
+    );
+",
 ];
 
 /// Left, top, width and height relative to the picture, from 0 to 1.
@@ -128,6 +159,8 @@ pub struct Event {
     pub zones: Vec<String>,
     /// Made later. Ignored when the event is stored.
     pub description: Option<Description>,
+    /// The same holds for this.
+    pub recognised: Recognised,
 }
 
 /// One place of the way an object took.
@@ -172,6 +205,13 @@ pub struct Filter {
     pub periods: Vec<(i64, i64)>,
     /// Without events where the language model does not see the object.
     pub hide_doubtful: bool,
+    /// Events with the face of any of them.
+    pub people: Vec<i64>,
+    /// Events with a face that nobody has given a name. Together with `people`
+    /// both are found.
+    pub strangers: bool,
+    /// Events with a number plate that contains this, see [`plain_plate`].
+    pub plate: Option<String>,
     /// Continues after the last event of the previous page.
     pub before: Option<(i64, i64)>,
     /// The events after this one, the oldest first.
@@ -182,14 +222,22 @@ pub struct Filter {
 const COLUMNS: &str =
     "id, camera, object, start_ms, last_ms, end_ms, score, best_ms, x, y, w, h, zones";
 
-/// What [`event`] reads: the columns and the description.
-const READ: &str = "id, camera, object, start_ms, last_ms, end_ms, score, best_ms, x, y, w, h, zones, \
-     (SELECT text FROM description WHERE description.event = event.id), \
-     (SELECT confirmed FROM description WHERE description.event = event.id)";
-
-/// The same from a database that was made before there were descriptions.
-const READ_OLD: &str =
-    "id, camera, object, start_ms, last_ms, end_ms, score, best_ms, x, y, w, h, zones, NULL, NULL";
+/// What [`event`] reads in a complete database: the columns, the description and
+/// what was recognised.
+fn read(described: bool, looked: bool) -> String {
+    let description = if described {
+        "(SELECT text FROM description WHERE description.event = event.id), \
+         (SELECT confirmed FROM description WHERE description.event = event.id)"
+    } else {
+        "NULL, NULL"
+    };
+    let recognised = if looked {
+        recognised::COLUMNS
+    } else {
+        recognised::NOTHING
+    };
+    format!("{COLUMNS}, {description}, {recognised}")
+}
 
 fn area(row: &Row<'_>, first: usize) -> Result<Area> {
     Ok(Area {
@@ -220,6 +268,7 @@ fn event(row: &Row<'_>) -> Result<Event> {
         description: text
             .zip(confirmed)
             .map(|(text, confirmed)| Description { text, confirmed }),
+        recognised: recognised::recognised(row, 15)?,
     })
 }
 
@@ -284,6 +333,26 @@ fn terms(filter: &Filter) -> (String, Vec<Value>) {
         let doubtful = "SELECT 1 FROM description d WHERE d.event = event.id AND NOT d.confirmed";
         terms.push(format!("NOT EXISTS ({doubtful})"));
     }
+    if !filter.people.is_empty() || filter.strangers {
+        let places = vec!["?"; filter.people.len()].join(",");
+        let stranger = if filter.strangers {
+            " OR person IS NULL"
+        } else {
+            ""
+        };
+        terms.push(format!(
+            "EXISTS (SELECT 1 FROM face WHERE face.event = event.id \
+             AND (person IN ({places}){stranger}))"
+        ));
+        values.extend(filter.people.iter().copied().map(Value::from));
+    }
+    if let Some(plate) = &filter.plate {
+        let plain = recognised::PLAIN;
+        terms.push(format!(
+            "EXISTS (SELECT 1 FROM plate WHERE plate.event = event.id AND instr({plain}, ?))"
+        ));
+        values.push(plate.clone().into());
+    }
     if let Some((start_ms, id)) = filter.before {
         terms.push("(start_ms, id) < (?, ?)".into());
         values.extend([start_ms.into(), id.into()]);
@@ -309,18 +378,14 @@ impl Events {
 
     /// Only the analysis brings the database up to date. Until it does, the list
     /// of events works as before.
-    fn has_descriptions(&self) -> Result<bool> {
-        let sql = "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'description')";
+    fn has(&self, table: &str) -> Result<bool> {
+        let sql = "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = ?)";
         self.conn
             .prepare_cached(sql)?
-            .query_row([], |row| row.get(0))
+            .query_row([table], |row| row.get(0))
     }
-    fn read(&self) -> Result<&'static str> {
-        Ok(if self.has_descriptions()? {
-            READ
-        } else {
-            READ_OLD
-        })
+    fn read(&self) -> Result<String> {
+        Ok(read(self.has("description")?, self.has("face")?))
     }
 
     pub fn next_id(&self) -> Result<i64> {
@@ -391,7 +456,11 @@ impl Events {
 
     /// `None` if nothing can fit.
     fn terms(&self, filter: &Filter) -> Result<Option<(String, Vec<Value>)>> {
-        if self.has_descriptions()? {
+        let recognised = !filter.people.is_empty() || filter.strangers || filter.plate.is_some();
+        if recognised && !self.has("face")? {
+            return Ok(None);
+        }
+        if self.has("description")? {
             return Ok(Some(terms(filter)));
         }
         let filter = Filter {
@@ -430,7 +499,7 @@ impl Events {
     /// How many events began after this moment, at most `limit`. Those that the
     /// language model doubts do not count.
     pub fn count_since(&self, ms: i64, limit: u32) -> Result<u32> {
-        let doubt = if self.read()? == READ {
+        let doubt = if self.has("description")? {
             "AND NOT EXISTS (SELECT 1 FROM description WHERE event = event.id AND confirmed = 0)"
         } else {
             ""
@@ -491,6 +560,9 @@ impl Events {
             "DELETE FROM vector WHERE event = ?",
             "DELETE FROM sight WHERE event = ?",
             "DELETE FROM description WHERE event = ?",
+            "DELETE FROM look WHERE event = ?",
+            "DELETE FROM face WHERE event = ?",
+            "DELETE FROM plate WHERE event = ?",
             "DELETE FROM event WHERE id = ?",
         ] {
             let mut statement = tx.prepare_cached(sql)?;
@@ -525,6 +597,7 @@ mod tests {
             },
             zones: vec!["gate \"A\"".into()],
             description: None,
+            recognised: crate::Recognised::default(),
         }
     }
 
@@ -540,6 +613,16 @@ mod tests {
         events
             .apply(&[Change::Event(sample(1, "gate", Object::Dog, 1000))])
             .unwrap();
+        let drop = "DROP TABLE face; DROP TABLE plate; DROP TABLE look;";
+        events.conn.execute_batch(drop).unwrap();
+        let old = Events::open_read_only(&dir.path().join("events.db")).unwrap();
+        let mut faces = Filter {
+            limit: 10,
+            ..Filter::default()
+        };
+        assert_eq!(old.list(&faces).unwrap().len(), 1);
+        faces.strangers = true;
+        assert!(old.list(&faces).unwrap().is_empty());
         let drop = "DROP TABLE description; DROP TABLE sight;";
         events.conn.execute_batch(drop).unwrap();
         let old = Events::open_read_only(&dir.path().join("events.db")).unwrap();

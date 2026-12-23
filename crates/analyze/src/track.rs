@@ -582,6 +582,7 @@ impl Tracker {
                 area: track.best.area,
                 zones: track.zones.clone(),
                 description: None,
+                recognised: events::Recognised::default(),
             };
             result.started += 1;
             result.changes.push(Change::Event(event.clone()));
@@ -772,6 +773,7 @@ mod tests {
             masks: vec![],
             zones: vec![],
             only_zones: false,
+            recognise: true,
         }
     }
 

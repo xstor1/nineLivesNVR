@@ -11,6 +11,7 @@
   import { parseChoice } from "./events.ts";
   import Login from "./Login.svelte";
   import Menu from "./Menu.svelte";
+  import People from "./People.svelte";
   import { runClock, setServerTime, time } from "./now.svelte.ts";
   import { summary } from "./status.ts";
   import Settings from "./Settings.svelte";
@@ -36,7 +37,7 @@
   let origin = $state("#home");
 
   history.scrollRestoration = "manual";
-  const kind = (hash: string) => /^#(camera|events|wall|activity|storage|system|zones|exports|settings|setup)/.exec(hash)?.[1] ?? "home";
+  const kind = (hash: string) => /^#(camera|events|wall|activity|people|storage|system|zones|exports|settings|setup)/.exec(hash)?.[1] ?? "home";
   let left = { hash: "", y: 0 };
   /** Pages begin at the top, but who comes back from a camera continues where they were. */
   async function moved() {
@@ -154,6 +155,8 @@
         <EventList {overview} onseen={refresh} choice={parseChoice(address[1] ?? "")} />
       {:else if route[0] === "activity"}
         <Activity {overview} address={address[1] ?? ""} />
+      {:else if route[0] === "people"}
+        <People {overview} watches={session.watches} />
       {:else if route[0] === "storage"}
         <Storage {overview} />
       {:else if route[0] === "system"}

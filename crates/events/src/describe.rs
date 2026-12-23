@@ -8,7 +8,7 @@ use serde::Serialize;
 
 use config::Object;
 
-use crate::{Event, Events, READ, Result, event};
+use crate::{Event, Events, Result, event, read};
 
 /// Pictures waiting for the model. With about 15 kB each this is 300 MB.
 pub const MOST_SIGHTS: u32 = 20_000;
@@ -32,8 +32,9 @@ impl Events {
     /// The newest event that has ended and waits for a description.
     pub fn undescribed(&self) -> Result<Option<(Event, Sights)>> {
         let sql = format!(
-            "SELECT {READ} FROM event WHERE id = (SELECT max(sight.event) FROM sight \
-             JOIN event e ON e.id = sight.event WHERE e.end_ms IS NOT NULL)"
+            "SELECT {} FROM event WHERE id = (SELECT max(sight.event) FROM sight \
+             JOIN event e ON e.id = sight.event WHERE e.end_ms IS NOT NULL)",
+            read(true, true)
         );
         let mut statement = self.conn.prepare_cached(&sql)?;
         let Some(event) = statement.query_row([], event).optional()? else {
@@ -114,6 +115,7 @@ mod tests {
             area: Area::default(),
             zones: vec![],
             description: None,
+            recognised: crate::Recognised::default(),
         })
     }
 

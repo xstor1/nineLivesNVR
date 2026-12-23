@@ -26,7 +26,19 @@ export type ObjectName = keyof typeof OBJECTS;
 /** The other opinion is doubt, not proof. */
 export const isDoubtful = (e: Found): boolean => e.description?.confirmed === false;
 
-export const nameOf = (e: Found): string => OBJECTS[e.object][0] + (isDoubtful(e) ? "?" : "");
+/** Who or what it was, as well as it is known. */
+export const nameOf = (e: Found): string =>
+  e.recognised.name ?? e.recognised.plate_name ?? OBJECTS[e.object][0] + (isDoubtful(e) ? "?" : "");
+
+/** Everybody who was recognised during a visit, or what it was. Who comes along with somebody known is not hidden. */
+export function namesOf({ events, best }: Visit): string {
+  const known = events.toReversed().flatMap((e) => e.recognised.name ?? e.recognised.plate_name ?? []);
+  if (known.length && events.some((e) => e.recognised.face && !e.recognised.name)) known.push("unknown face");
+  return [...new Set(known)].join(", ") || nameOf(best);
+}
+/** Number plates of a visit that have no name. */
+export const platesIn = ({ events }: Visit): string =>
+  [...new Set(events.flatMap((e) => (e.recognised.plate_name ? [] : (e.recognised.plate ?? []))))].join(", ");
 
 /** Playback starts a little earlier, to see where the object came from. */
 export const LEAD = 3 * SECOND;
@@ -47,6 +59,10 @@ export interface Choice {
   text?: string;
   /** Without events the language model doubts. */
   sure?: boolean;
+  /** Number of a known person, or "unknown" for faces without a name. */
+  person?: string;
+  /** Part of a number plate. */
+  plate?: string;
 }
 
 const isObject = (name: string): name is ObjectName => Object.hasOwn(OBJECTS, name);
@@ -85,6 +101,8 @@ export function parseChoice(address: string): Choice {
     long: Math.floor(Math.max(Number(values.get("long")) || 0, 0)) || undefined,
     text: values.get("text")?.trim() || undefined,
     sure: values.has("sure") || undefined,
+    person: /^(\d+|unknown)$/.exec(values.get("person") ?? "")?.[0],
+    plate: values.get("plate")?.trim() || undefined,
   };
 }
 
@@ -94,7 +112,8 @@ export function dateText(ms: number): string {
   return `${String(d.getFullYear()).padStart(4, "0")}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
 }
 
-export function choiceAddress({ objects, cameras, zone, day, until, hours, long, text: question, sure }: Choice): string {
+export function choiceAddress(choice: Choice): string {
+  const { objects, cameras, zone, day, until, hours, long, text: question, sure, person, plate } = choice;
   const values = new URLSearchParams();
   if (question) values.set("text", question);
   if (objects.length) values.set("object", objects.join(","));
@@ -105,6 +124,8 @@ export function choiceAddress({ objects, cameras, zone, day, until, hours, long,
   if (hours) values.set("hours", hours.map(hoursText).join("-"));
   if (long) values.set("long", String(long));
   if (sure) values.set("sure", "1");
+  if (person) values.set("person", person);
+  if (plate) values.set("plate", plate);
   const text = values.toString().replaceAll("%2C", ",").replaceAll("%3A", ":");
   return text && `?${text}`;
 }
@@ -142,7 +163,7 @@ export function cutTo({ day, until, hours }: Choice): number | undefined {
 
 /** The same choice as the server understands it. */
 export function choiceQuery(choice: Choice, now: number): string {
-  const { objects, cameras, zone, long, text, sure } = choice;
+  const { objects, cameras, zone, long, text, sure, person, plate } = choice;
   const values = new URLSearchParams();
   if (text) values.set("text", text);
   if (objects.length) values.set("object", objects.join(","));
@@ -152,6 +173,8 @@ export function choiceQuery(choice: Choice, now: number): string {
   if (times.length) values.set("periods", times.map((t) => t.join("-")).join(","));
   if (long) values.set("min_ms", String(long * SECOND));
   if (sure) values.set("hide_doubtful", "true");
+  if (person) values.set("person", person);
+  if (plate) values.set("plate", plate);
   return values.toString().replaceAll("%2C", ",");
 }
 

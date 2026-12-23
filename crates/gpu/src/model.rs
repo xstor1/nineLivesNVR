@@ -159,4 +159,15 @@ impl PlainModel {
         let (_, numbers) = outputs[0].try_extract_tensor::<f32>()?;
         Ok(numbers.to_vec())
     }
+
+    /// The same for a model with several outputs, in its order.
+    pub fn run_all(&mut self, shape: &[i64], numbers: Vec<f32>) -> Result<Vec<Vec<f32>>> {
+        let input = Value::from_array((Shape::new(shape.iter().copied()), numbers))?;
+        let outputs = self.session.run(ort::inputs![input])?;
+        let mut all = Vec::with_capacity(outputs.len());
+        for (_, output) in &outputs {
+            all.push(output.try_extract_tensor::<f32>()?.1.to_vec());
+        }
+        Ok(all)
+    }
 }

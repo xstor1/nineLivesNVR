@@ -607,7 +607,7 @@
             <span class="mute digits"
               >{moment(event.start_ms, now)}, {length(event.last_ms - event.start_ms)}{event.zones.length
                 ? `, ${event.zones.join(", ")}`
-                : ""}</span
+                : ""}{event.recognised.plate ? `, ${event.recognised.plate}` : ""}</span
             >
             {#if event.description}<span class="small words" title={event.description.text}
                 >{isDoubtful(event) ? `Probably not a ${OBJECTS[event.object][0].toLowerCase()}. ` : ""}{event.description.text}</span
