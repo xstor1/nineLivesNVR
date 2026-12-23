@@ -342,7 +342,7 @@ fn short(value: Option<f64>) -> Value {
 }
 
 async fn statuses(app: &Shared) -> Statuses {
-    let names: Vec<_> = app.config.cameras.iter().map(|c| c.name.clone()).collect();
+    let names: Vec<_> = app.cameras().iter().map(|c| c.name.clone()).collect();
     let recorded = app.index.query(move |index: &Index| {
         let cameras = names
             .iter()
@@ -380,7 +380,7 @@ pub async fn system(
     State(app): State<Shared>,
     Query(window): Query<Window>,
 ) -> Result<Json<Value>, Failure> {
-    let names: Vec<_> = app.config.cameras.iter().map(|c| c.name.clone()).collect();
+    let names: Vec<_> = app.cameras().iter().map(|c| c.name.clone()).collect();
     let since = now_ms() - LOST_MS;
     let lost = move |index: &index::Index| names.iter().map(|n| index.lost(n, since)).collect();
     // The rest of the page does not need the database.
@@ -475,8 +475,9 @@ fn cameras(known: &Known, app: &Shared, lost: &[i64]) -> Vec<Value> {
     let analyzer = known.span(|a, b| a.analyzer.started_ms == b.analyzer.started_ms);
     let recorder = recorder.filter(|[now, _]| now.at_ms - now.recorder.heartbeat_ms < HEARTBEAT_MS);
     let analyzer = analyzer.filter(|[now, _]| now.at_ms - now.analyzer.heartbeat_ms < HEARTBEAT_MS);
-    let cameras = app.config.cameras.iter();
+    let cameras = app.cameras();
     cameras
+        .iter()
         .enumerate()
         .map(|(number, camera)| {
             let recorded = |value: fn(&CameraStatus) -> u64| {

@@ -3,6 +3,7 @@
 //! What happens to the frames is up to the [`Sink`]: `record` writes the main
 //! streams to disk, `analyze` looks at the substreams.
 
+mod glance;
 mod timeline;
 
 use std::sync::{Arc, OnceLock};
@@ -18,6 +19,7 @@ use retina::codec::{CodecItem, ParametersRef};
 use tokio::time::{sleep, timeout};
 use tracing::{info, warn};
 
+pub use glance::{Glance, glance};
 pub use retina::codec::{FrameFormat, VideoFrame, VideoParameters};
 pub use timeline::{Arrival, JUMP_MS, Timeline, to_ms};
 

@@ -696,7 +696,7 @@ pub(crate) mod tests {
         let total: i64 = list.iter().map(|s| s.duration_ms).sum();
         assert_eq!(total, 20_000, "nothing is lost");
         f.check(&list);
-        assert!(f.shared.cameras[0].get().write_errors > 0);
-        assert_eq!(f.shared.cameras[0].get().error, None);
+        assert!(lock(&f.shared.cameras)[0].get().write_errors > 0);
+        assert_eq!(lock(&f.shared.cameras)[0].get().error, None);
     }
 }

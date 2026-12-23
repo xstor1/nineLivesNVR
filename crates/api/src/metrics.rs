@@ -369,7 +369,7 @@ pub async fn metrics(State(app): State<Shared>, headers: HeaderMap) -> Response 
         let ask = [(header::WWW_AUTHENTICATE, "Basic realm=\"metrics\"")];
         return (ask, Failure(StatusCode::UNAUTHORIZED, "login required")).into_response();
     }
-    let names: Vec<_> = app.config.cameras.iter().map(|c| c.name.clone()).collect();
+    let names: Vec<_> = app.cameras().iter().map(|c| c.name.clone()).collect();
     let run = move |index: &Index| {
         let cameras = names
             .iter()

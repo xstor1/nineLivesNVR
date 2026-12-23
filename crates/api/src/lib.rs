@@ -13,13 +13,14 @@ mod metrics;
 mod order;
 mod playlist;
 mod question;
+mod settings;
 mod still;
 mod storage;
 mod system;
 
 use std::io;
 use std::path::{Path as FilePath, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
@@ -28,9 +29,9 @@ use axum::extract::{DefaultBodyLimit, Path, Query, Request, State, WebSocketUpgr
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
-use config::{Config, Object};
+use config::{Camera, Config, Object, Watch};
 use database::Database;
 use events::DetectState;
 use events::Events;
@@ -44,6 +45,7 @@ use tracing::{info, warn};
 
 pub use live::go2rtc_config;
 pub use login::hash_password;
+pub use settings::Place;
 
 use login::Logins;
 use order::Order;
@@ -56,7 +58,13 @@ const MAX_RANGES_MS: i64 = 32 * DAY_MS;
 const MAX_LIVE: usize = 128;
 
 struct App {
+    /// Without cameras: those can change at any time, see `cameras`.
     config: Config,
+    cameras: RwLock<Arc<[Camera]>>,
+    place: Place,
+    /// Held while somebody changes the cameras.
+    changing: tokio::sync::Mutex<()>,
+    trials: Semaphore,
     logins: Logins,
     /// One password at a time: checking is expensive and guessing must be slow.
     login_queue: Arc<Semaphore>,
@@ -78,6 +86,17 @@ struct App {
 }
 
 type Shared = Arc<App>;
+
+impl App {
+    fn cameras(&self) -> Arc<[Camera]> {
+        let known = self.cameras.read();
+        known.unwrap_or_else(PoisonError::into_inner).clone()
+    }
+    fn set_cameras(&self, cameras: Vec<Camera>) {
+        let known = self.cameras.write();
+        *known.unwrap_or_else(PoisonError::into_inner) = cameras.into();
+    }
+}
 
 /// An error for the browser. Details stay in the log of the server.
 struct Failure(StatusCode, &'static str);
@@ -205,7 +224,7 @@ async fn log_out(State(app): State<Shared>, headers: HeaderMap) -> impl IntoResp
 struct CameraInfo {
     name: String,
     title: String,
-    group: Option<String>,
+    groups: Vec<String>,
     #[serde(flatten)]
     seen: Seen,
     /// `None` if the camera is not meant to be analysed.
@@ -244,7 +263,8 @@ fn seen(index: &Index, camera: &str) -> index::Result<Seen> {
 }
 
 async fn cameras(State(app): State<Shared>) -> Result<impl IntoResponse, Failure> {
-    let names: Vec<_> = app.config.cameras.iter().map(|c| c.name.clone()).collect();
+    let known = app.cameras();
+    let names: Vec<_> = known.iter().map(|c| c.name.clone()).collect();
     let result = app.index.query(move |index| {
         let cameras: Vec<_> = names
             .iter()
@@ -278,15 +298,13 @@ async fn cameras(State(app): State<Shared>) -> Result<impl IntoResponse, Failure
             "describe": app.config.describe.as_ref().map(|_| analyzer.describe.error.is_none()),
         })
     });
-    let cameras: Vec<_> = app
-        .config
-        .cameras
+    let cameras: Vec<_> = known
         .iter()
         .enumerate()
         .map(|(i, c)| CameraInfo {
             name: c.name.clone(),
             title: c.title.clone(),
-            group: c.group.clone(),
+            groups: c.groups.clone(),
             seen: seen.get(i).cloned().unwrap_or_default(),
             detect: c.detect.as_ref().filter(|_| analysed).map(|d| {
                 let status = detects.remove(&c.name).unwrap_or_default();
@@ -439,7 +457,8 @@ async fn live_view(
     Query(picture): Query<Picture>,
     upgrade: WebSocketUpgrade,
 ) -> Result<Response, Failure> {
-    let camera = app.config.cameras.iter().find(|c| c.name == camera);
+    let cameras = app.cameras();
+    let camera = cameras.iter().find(|c| c.name == camera);
     let source = live::source(camera.ok_or(NOT_FOUND)?, picture.full);
     let Ok(place) = app.live.clone().try_acquire_owned() else {
         return Err(Failure(StatusCode::SERVICE_UNAVAILABLE, "too many viewers"));
@@ -453,8 +472,12 @@ async fn live_view(
         }))
 }
 
-fn router(config: Config, web: &FilePath) -> Result<(Router, Shared)> {
+fn router(mut config: Config, place: Place, web: &FilePath) -> Result<(Router, Shared)> {
     let app = Arc::new(App {
+        cameras: RwLock::new(std::mem::take(&mut config.cameras).into()),
+        place,
+        changing: tokio::sync::Mutex::default(),
+        trials: Semaphore::new(settings::MOST_TRIALS),
         logins: Logins::new(config.api.user.clone(), config.api.https)?,
         login_queue: Arc::new(Semaphore::new(1)),
         live: Arc::new(Semaphore::new(MAX_LIVE)),
@@ -476,6 +499,25 @@ fn router(config: Config, web: &FilePath) -> Result<(Router, Shared)> {
         .route("/api/login", post(log_in))
         .route("/api/logout", post(log_out))
         .route("/api/cameras", get(cameras))
+        .route(
+            "/api/settings/cameras",
+            get(settings::list)
+                .post(settings::create)
+                .layer(DefaultBodyLimit::max(settings::LONGEST_CAMERA)),
+        )
+        .route(
+            "/api/settings/cameras/{camera}",
+            axum::routing::patch(settings::edit)
+                .delete(settings::remove)
+                .layer(DefaultBodyLimit::max(settings::LONGEST_CAMERA)),
+        )
+        .route("/api/settings/order", put(settings::arrange))
+        .route("/api/settings/groups", put(settings::group))
+        .route("/api/settings/try", post(settings::attempt))
+        .route(
+            "/api/settings/frigate",
+            post(settings::frigate).layer(DefaultBodyLimit::max(settings::LONGEST_FILE)),
+        )
         .route("/api/storage", get(storage::storage))
         .route("/api/system", get(system::system))
         .route("/api/cameras/{camera}/areas", get(areas))
@@ -517,7 +559,8 @@ async fn areas(
     State(app): State<Shared>,
     Path(camera): Path<String>,
 ) -> Result<impl IntoResponse, Failure> {
-    let camera = app.config.cameras.iter().find(|c| c.name == camera);
+    let cameras = app.cameras();
+    let camera = cameras.iter().find(|c| c.name == camera);
     let detect = camera.and_then(|c| c.detect.as_ref()).ok_or(NOT_FOUND)?;
     Ok(Json(json!({
         "zones": detect.zones,
@@ -527,14 +570,15 @@ async fn areas(
 }
 
 /// Serves until SIGTERM or SIGINT.
-pub async fn run(config: Config, web: PathBuf) -> Result<()> {
+pub async fn run(config: Config, watch: Watch, place: Place, web: PathBuf) -> Result<()> {
     if !web.join("index.html").exists() {
         warn!("{} has no web pages, only the API works", web.display());
     }
     let address = config.api.listen;
-    let (router, app) = router(config, &web)?;
+    let (router, app) = router(config, place, &web)?;
     let history = app.config.storage.system_history();
     tokio::spawn(system::watch(app.clone()));
+    tokio::spawn(settings::follow(app.clone(), watch));
     let listener = tokio::net::TcpListener::bind(address)
         .await
         .with_context(|| format!("cannot listen on {address}"))?;
@@ -580,7 +624,13 @@ mod tests {
                 "[storage]\nrecordings='{root}/rec'\ndata='{root}'\n{storage}\n{extra}\n\
                  [[camera]]\nname='cam'\ntitle='Gate'\nmain='rtsp://user:hunter2@10.9.8.7/x'"
             );
-            let config = Config::parse(&text, |_| None).unwrap();
+            let file = dir.path().join("nvr.toml");
+            std::fs::write(&file, text).unwrap();
+            let config = Config::load(&file).unwrap();
+            let place = Place {
+                config: file,
+                go2rtc: Some(dir.path().join("go2rtc.json")),
+            };
             let web = dir.path().join("web");
             std::fs::create_dir_all(&web).unwrap();
             std::fs::write(web.join("index.html"), "<html>").unwrap();
@@ -602,7 +652,7 @@ mod tests {
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();
             std::fs::write(file, vec![b'v'; 1000]).unwrap();
             Self {
-                router: router(config, &web).unwrap().0,
+                router: router(config, place, &web).unwrap().0,
                 dir,
             }
         }
@@ -1410,5 +1460,146 @@ mod tests {
             let a = f.send("GET", "/api/events", &header, "").await;
             assert_eq!(a.status, StatusCode::UNAUTHORIZED);
         }
+    }
+
+    /// Sends JSON and reads JSON.
+    async fn ask(
+        f: &Fixture,
+        method: &str,
+        uri: &str,
+        body: serde_json::Value,
+    ) -> (u16, serde_json::Value) {
+        let json = [("content-type", "application/json")];
+        let a = f.send(method, uri, &json, &body.to_string()).await;
+        assert!(!a.body.contains("hunter2"), "{method} {uri}: {}", a.body);
+        let value = serde_json::from_str(&a.body).unwrap_or_default();
+        (a.status.as_u16(), value)
+    }
+
+    #[tokio::test]
+    async fn cameras_are_managed_on_the_web() {
+        let f = Fixture::new("");
+        let list = "/api/settings/cameras";
+        let (status, before) = ask(&f, "GET", list, json!(null)).await;
+        assert_eq!(
+            (status, &before["cameras"][0]["main"]),
+            (200, &json!("rtsp://10.9.8.7/x"))
+        );
+        assert_eq!(before["cameras"][0]["username"], "user");
+
+        let new = json!({ "name": "yard", "title": "Yard", "main": "rtsp://a:hunter2@10.1.1.1/m",
+            "sub": "rtsp://10.1.1.1/s", "group": ["Outside"] });
+        let (status, _) = ask(&f, "POST", list, new.clone()).await;
+        assert_eq!(status, 200);
+        let (status, again) = ask(&f, "POST", list, new).await;
+        assert_eq!(status, 400);
+        assert!(again["error"].as_str().unwrap().contains("used twice"));
+
+        // Everything else sees it at once, and go2rtc gets its addresses.
+        let overview: serde_json::Value =
+            serde_json::from_str(&f.get("/api/cameras").await.body).unwrap();
+        assert_eq!(overview["cameras"][1]["title"], "Yard");
+        assert_eq!(overview["cameras"][1]["groups"], json!(["Outside"]));
+        let go2rtc = std::fs::read_to_string(f.dir.path().join("go2rtc.json")).unwrap();
+        assert!(go2rtc.contains("rtsp://a:hunter2@10.1.1.1/s"));
+
+        let yard = format!("{list}/yard");
+        let off = json!({ "detect": { "enabled": false } });
+        let (_, after) = ask(&f, "PATCH", &yard, off).await;
+        assert_eq!(after["cameras"][1]["detect"], json!({ "enabled": false }));
+        assert_eq!(f.get("/api/cameras/yard/areas").await.status, 404);
+
+        let (status, _) = ask(&f, "PUT", "/api/settings/order", json!(["yard", "cam"])).await;
+        assert_eq!(status, 200);
+        let groups = json!([{ "name": "Inside", "cameras": ["cam"] }]);
+        let (_, after) = ask(&f, "PUT", "/api/settings/groups", groups).await;
+        assert_eq!(after["cameras"][0]["name"], "yard");
+        assert_eq!(after["cameras"][0]["groups"], json!([]));
+        assert_eq!(after["cameras"][1]["groups"], json!(["Inside"]));
+
+        assert_eq!(ask(&f, "DELETE", &yard, json!(null)).await.0, 200);
+        assert_eq!(ask(&f, "DELETE", &yard, json!(null)).await.0, 400);
+        // Its recordings stay until they are old.
+        assert_eq!(
+            ask(&f, "DELETE", &format!("{list}/cam"), json!(null))
+                .await
+                .0,
+            200
+        );
+        assert!(f.dir.path().join("rec/cam").exists());
+        let start = f
+            .get(&format!(
+                "/api/cameras/cam/recordings?from={T0}&to={}",
+                T0 + 1
+            ))
+            .await;
+        assert_eq!(start.status, 200);
+    }
+
+    #[tokio::test]
+    async fn settings_need_the_login_and_reach_no_other_device() {
+        let f = Fixture::new(&with_user());
+        for (method, uri) in [
+            ("GET", "/api/settings/cameras"),
+            ("POST", "/api/settings/cameras"),
+            ("PATCH", "/api/settings/cameras/cam"),
+            ("DELETE", "/api/settings/cameras/cam"),
+            ("PUT", "/api/settings/order"),
+            ("PUT", "/api/settings/groups"),
+            ("POST", "/api/settings/try"),
+            ("POST", "/api/settings/frigate"),
+        ] {
+            assert_eq!(
+                ask(&f, method, uri, json!({})).await.0,
+                401,
+                "{method} {uri}"
+            );
+        }
+        // The stored password must not travel to another address.
+        let f = Fixture::new("");
+        let camera = json!({ "main": "rtsp://127.0.0.1:9/x" });
+        let trial = json!({ "name": "cam", "camera": camera });
+        let (status, answer) = ask(&f, "POST", "/api/settings/try", trial).await;
+        assert_eq!(status, 400);
+        assert!(answer["error"].as_str().unwrap().contains("password again"));
+        // A camera that is not there is an answer, not a mistake.
+        let camera = json!({ "main": "rtsp://a:hunter2@127.0.0.1:9/x" });
+        let (status, answer) =
+            ask(&f, "POST", "/api/settings/try", json!({ "camera": camera })).await;
+        assert_eq!(status, 200);
+        assert!(
+            answer["main"]["error"].is_string() && answer["sub"].is_null(),
+            "{answer}"
+        );
+    }
+
+    #[tokio::test]
+    async fn cameras_come_over_from_frigate() {
+        let f = Fixture::new("");
+        let text = "cameras:\n  cam: { ffmpeg: { inputs: [{ path: 'rtsp://u:hunter2@h/1', roles: [record] }] } }\n  \
+                    door: { ffmpeg: { inputs: [{ path: 'rtsp://u:{FRIGATE_PW}@10.2.2.2/1', roles: [record] }, \
+                    { path: 'rtsp://u:{FRIGATE_PW}@10.2.2.2/2', roles: [detect] }] } }\n";
+        let uri = "/api/settings/frigate";
+        let (status, found) = ask(&f, "POST", uri, json!({ "text": text })).await;
+        assert_eq!(status, 200);
+        assert_eq!(found["missing"], json!(["FRIGATE_PW"]));
+        assert_eq!(found["cameras"][0]["known"], "name");
+        assert_eq!(found["cameras"][0]["possible"], false);
+        assert_eq!(found["cameras"][1]["host"], "10.2.2.2");
+        let all =
+            json!({ "text": text, "variables": { "FRIGATE_PW": "hunter2" }, "take": ["door"] });
+        let (status, after) = ask(&f, "POST", uri, all).await;
+        assert_eq!(
+            (status, after["cameras"].as_array().unwrap().len()),
+            (200, 2)
+        );
+        assert_eq!(after["cameras"][1]["sub"], "rtsp://10.2.2.2/2");
+        assert_eq!(after["cameras"][1]["has_password"], true);
+        assert_eq!(
+            ask(&f, "POST", uri, json!({ "text": "hunter2: [" }))
+                .await
+                .0,
+            400
+        );
     }
 }

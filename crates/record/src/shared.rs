@@ -92,7 +92,10 @@ pub struct Shared {
     owned: Mutex<HashSet<PathBuf>>,
     /// The file each camera is writing, to be synced regularly.
     pub open_files: Mutex<HashMap<String, Arc<File>>>,
-    pub cameras: Vec<Arc<CameraState>>,
+    /// Those that are being recorded; they can change at any time.
+    pub cameras: Mutex<Vec<Arc<CameraState>>>,
+    /// For cameras that differ from the rest.
+    pub keep_days: Mutex<HashMap<String, f64>>,
     /// Problem with the disk or the index that concerns all cameras.
     pub disk_error: Mutex<Option<String>>,
     pub index_error: Mutex<Option<String>>,
@@ -110,7 +113,8 @@ impl Shared {
             changes: Mutex::default(),
             owned: Mutex::default(),
             open_files: Mutex::default(),
-            cameras,
+            cameras: Mutex::new(cameras),
+            keep_days: Mutex::default(),
             disk_error: Mutex::default(),
             index_error: Mutex::default(),
             need_space: Signal::default(),

@@ -5,6 +5,7 @@
 //! space and repair the index after a crash. None of them can stop the writing.
 
 mod camera;
+mod cameras;
 mod disk;
 mod shared;
 mod writer;
@@ -15,18 +16,16 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
-use config::{Config, Transport};
+use config::{Config, Watch};
 use index::{Index, RecorderStatus};
 use receive::now_ms;
 use tokio::signal::unix::{SignalKind, signal};
-use tokio::sync::{Semaphore, mpsc, oneshot};
-use tokio::task::JoinSet;
+use tokio::sync::oneshot;
 use tracing::{error, info, warn};
 
-use crate::camera::{QUEUE_FRAMES, QUEUE_KB, Recording};
+use crate::cameras::Cameras;
 use crate::disk::Retention;
-use crate::shared::{CameraState, Shared, lock};
-use crate::writer::Writer;
+use crate::shared::{Shared, lock};
 
 const COMMIT_EVERY: Duration = Duration::from_secs(1);
 const SYNC_EVERY: Duration = Duration::from_secs(5);
@@ -68,7 +67,7 @@ fn on_own_thread(
 
 /// Records until SIGTERM or SIGINT. Returns an error if something essential
 /// broke; the process is then expected to be started again.
-pub async fn run(config: Config) -> Result<()> {
+pub async fn run(config: Config, mut watch: Watch) -> Result<()> {
     let root = &config.storage.recordings;
     ensure!(
         root.is_dir(),
@@ -89,37 +88,14 @@ pub async fn run(config: Config) -> Result<()> {
     let index_path = config.storage.recorder_db();
     let mut index = disk::open_index(&index_path)?;
     let suspects = disk::suspects(&index, root)?;
-    let states: Vec<_> = config
-        .cameras
-        .iter()
-        .map(|c| Arc::new(CameraState::new(&c.name)))
-        .collect();
     let shared = Arc::new(
-        Shared::new(root, states.clone())
-            .with_context(|| format!("cannot use {}", root.display()))?,
+        Shared::new(root, Vec::new()).with_context(|| format!("cannot use {}", root.display()))?,
     );
 
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
-    let mut receivers = JoinSet::new();
-    let mut writers = Vec::new();
-    for (camera, state) in config.cameras.iter().zip(&states) {
-        let (queue, incoming) = mpsc::channel(QUEUE_FRAMES);
-        let writer = Writer::new(shared.clone(), state.clone());
-        writers.push(thread(&camera.name, move || writer.run(incoming))?);
-        let receiver = Recording {
-            camera: camera.clone(),
-            state: state.clone(),
-            queue,
-            space: Arc::new(Semaphore::new(QUEUE_KB)),
-            keyframes: 0,
-        };
-        match camera.main.transport {
-            Transport::Tcp => receivers.spawn(receiver.run()),
-            Transport::Udp => receivers.spawn(on_own_thread(&camera.name, receiver.run())?),
-        };
-    }
-    info!("recording {} cameras", config.cameras.len());
+    let mut cameras = Cameras::new(shared.clone(), config.cameras);
+    cameras.adjust()?;
 
     // Helpers end only when asked to; these three must always run.
     let keep_index = {
@@ -133,7 +109,7 @@ pub async fn run(config: Config) -> Result<()> {
         let shared = shared.clone();
         thread("sync", move || sync_loop(&shared))?
     };
-    let retention = Retention::new(shared.clone(), config.clone());
+    let retention = Retention::new(shared.clone(), config.storage.clone());
     let retention = thread("retention", move || retention.run())?;
     let repair = {
         let shared = shared.clone();
@@ -152,14 +128,23 @@ pub async fn run(config: Config) -> Result<()> {
         tokio::select! {
             _ = terminate.recv() => break Ok(()),
             _ = interrupt.recv() => break Ok(()),
-            ended = receivers.join_next() => {
-                break Err(anyhow::anyhow!("receiving stopped unexpectedly: {ended:?}"));
-            }
+            e = cameras.fails() => break Err(e),
             _ = check.tick() => {
-                let dead = writers.iter().any(JoinHandle::is_finished)
-                    || [&keep_index, &syncing, &retention].iter().any(|t| t.is_finished());
-                if dead {
+                if [&keep_index, &syncing, &retention].iter().any(|t| t.is_finished()) {
                     break Err(anyhow::anyhow!("a thread of the recorder died"));
+                }
+                match watch.changed() {
+                    Some(Ok(wanted)) => cameras.want(wanted),
+                    // What runs is worth more than what somebody just broke.
+                    Some(Err(e)) => error!("the cameras stay as they were, {e}"),
+                    None => {}
+                }
+                if let Err(e) = cameras.adjust() {
+                    break Err(e);
+                }
+                // A camera with a new address should not miss more than it has to.
+                if cameras.changing() {
+                    check.reset_after(Duration::from_millis(50));
                 }
             }
         }
@@ -168,7 +153,7 @@ pub async fn run(config: Config) -> Result<()> {
     info!("finishing the open segments");
     shared.stop();
     // Dropping the receivers closes the queues; writers then finish their files.
-    receivers.shutdown().await;
+    let writers = cameras.stop().await;
     let finish = tokio::task::spawn_blocking(move || {
         let writers_ok = writers.into_iter().all(|w| w.join().is_ok());
         for t in [retention, repair, syncing] {
@@ -207,8 +192,7 @@ fn commit_loop(shared: &Shared, index: &mut Index, path: &std::path::Path) {
                     .or_else(|| lock(&shared.index_error).clone()),
                 process: machine::Process::own(),
             };
-            let cameras: Vec<_> = shared
-                .cameras
+            let cameras: Vec<_> = lock(&shared.cameras)
                 .iter()
                 .map(|c| (c.name.clone(), c.get()))
                 .collect();
@@ -280,6 +264,7 @@ fn sync_loop(shared: &Shared) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::sync::mpsc;
 
     #[tokio::test]
     async fn own_thread_ends_with_its_future() {

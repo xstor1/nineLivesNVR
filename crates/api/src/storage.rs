@@ -32,10 +32,11 @@ pub async fn storage(State(app): State<Shared>) -> Result<Json<Value>, Failure> 
     drop(known);
     let settings = &app.config.storage;
     // Cameras that are no longer in the configuration take space, too.
+    let present = app.cameras();
     let cameras: Vec<_> = used
         .iter()
         .map(|used| {
-            let camera = app.config.cameras.iter().find(|c| c.name == used.camera);
+            let camera = present.iter().find(|c| c.name == used.camera);
             json!({
                 "name": used.camera,
                 "title": camera.map(|c| &c.title),

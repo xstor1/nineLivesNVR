@@ -3,6 +3,7 @@
 //! Loading reports every problem at once, in words a camera owner understands,
 //! and never repeats passwords.
 
+mod cameras;
 mod detect;
 
 use std::collections::BTreeSet;
@@ -13,6 +14,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use url::Url;
 
+pub use cameras::{Settings, View, Watch, write_private};
 pub use detect::{CameraDetect, Detect, Object, Polygon, Zone};
 
 /// The only place that defines the name of the product.
@@ -180,7 +182,7 @@ pub struct User {
 }
 
 /// A camera stream; the address never contains credentials.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct Stream {
     pub url: Url,
     pub credentials: Option<(String, Secret)>,
@@ -221,13 +223,13 @@ impl Stream {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Camera {
     /// Used in file names and addresses, so it cannot change freely.
     pub name: String,
     pub title: String,
     /// Cameras with the same one can be shown together.
-    pub group: Option<String>,
+    pub groups: Vec<String>,
     pub main: Stream,
     pub sub: Option<Stream>,
     pub keep_days: Option<f64>,
@@ -250,12 +252,38 @@ struct RawConfig {
     camera: Vec<RawCamera>,
 }
 
+/// `cameras.toml`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawCameras {
+    #[serde(default)]
+    camera: Vec<RawCamera>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged, expecting = "a name or a list of names")]
+enum Groups {
+    One(String),
+    Many(Vec<String>),
+}
+
+impl Groups {
+    fn names(self) -> Vec<String> {
+        let mut names = match self {
+            Self::One(name) => vec![name],
+            Self::Many(names) => names,
+        };
+        names.retain(|n| !n.trim().is_empty());
+        names
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawCamera {
     name: String,
     title: Option<String>,
-    group: Option<String>,
+    group: Option<Groups>,
     main: Secret,
     sub: Option<Secret>,
     username: Option<String>,
@@ -301,20 +329,31 @@ pub fn valid_name(name: &str) -> bool {
 
 impl Config {
     pub fn load(path: &Path) -> Result<Self, Problems> {
-        let text = std::fs::read_to_string(path)
-            .map_err(|e| Problems(vec![format!("cannot read {}: {e}", path.display())]))?;
-        Self::parse(&text, |name| std::env::var(name).ok())
+        let read = |path: &Path| {
+            std::fs::read_to_string(path)
+                .map_err(|e| Problems(vec![format!("cannot read {}: {e}", path.display())]))
+        };
+        let text = read(path)?;
+        let storage = read_toml::<RawConfig>(&text, "")?.storage;
+        let file = storage.cameras_file();
+        let cameras = file.exists().then(|| read(&file)).transpose()?;
+        Self::parse_with(&text, cameras.as_deref(), |name| std::env::var(name).ok())
     }
 
     pub fn parse(text: &str, env: impl Fn(&str) -> Option<String>) -> Result<Self, Problems> {
-        let mut raw: RawConfig = toml::from_str(text).map_err(|e| {
-            // The full error quotes the line, which may contain a password.
-            let line = e
-                .span()
-                .and_then(|s| text.get(..s.start))
-                .map_or(1, |before| before.matches('\n').count() + 1);
-            Problems(vec![format!("line {line}: {}", safe_message(e.message()))])
-        })?;
+        Self::parse_with(text, None, env)
+    }
+
+    /// `cameras` is the content of `cameras.toml`, which replaces those in `text`.
+    pub fn parse_with(
+        text: &str,
+        cameras: Option<&str>,
+        env: impl Fn(&str) -> Option<String>,
+    ) -> Result<Self, Problems> {
+        let mut raw: RawConfig = read_toml(text, "")?;
+        if let Some(cameras) = cameras {
+            raw.camera = read_toml::<RawCameras>(cameras, "cameras.toml, ")?.camera;
+        }
         let mut problems = Vec::new();
         check_storage(&raw.storage, &mut problems);
         check_api(&raw.api, &mut problems);
@@ -325,9 +364,6 @@ impl Config {
 
         let mut names = BTreeSet::new();
         let mut cameras = Vec::new();
-        if raw.camera.is_empty() {
-            problems.push("no camera is configured, add a [[camera]] section".into());
-        }
         for c in raw.camera {
             let who = format!("camera {:?}", c.name);
             if !valid_name(&c.name) {
@@ -360,6 +396,18 @@ impl Config {
             Err(Problems(problems))
         }
     }
+}
+
+fn read_toml<T: serde::de::DeserializeOwned>(text: &str, file: &str) -> Result<T, Problems> {
+    toml::from_str(text).map_err(|e| {
+        // The full error quotes the line, which may contain a password.
+        let line = e
+            .span()
+            .and_then(|s| text.get(..s.start))
+            .map_or(1, |before| before.matches('\n').count() + 1);
+        let message = safe_message(e.message());
+        Problems(vec![format!("{file}line {line}: {message}")])
+    })
 }
 
 /// Messages of the TOML parser may quote a value of the wrong type.
@@ -468,7 +516,7 @@ fn camera(
     Some(Camera {
         title: c.title.unwrap_or_else(|| c.name.clone()),
         name: c.name,
-        group: c.group.filter(|g| !g.trim().is_empty()),
+        groups: c.group.map(Groups::names).unwrap_or_default(),
         main: main?,
         sub: match sub {
             Some(sub) => Some(sub?),
@@ -617,7 +665,8 @@ mod tests {
         assert!(
             problem("[[camera]]\nname='a'\nmian='rtsp://h/'").contains("line 6: unknown field")
         );
-        assert!(problem("").contains("no camera"));
+        // Cameras can be added on the web later.
+        assert!(parse("").unwrap().cameras.is_empty());
     }
 
     #[test]

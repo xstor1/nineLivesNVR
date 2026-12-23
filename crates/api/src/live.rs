@@ -7,7 +7,7 @@
 use std::time::Duration;
 
 use axum::extract::ws::{Message, WebSocket};
-use config::{Camera, Config, Stream};
+use config::{Api, Camera, Stream};
 use futures::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::time::timeout;
@@ -35,18 +35,17 @@ pub fn source(camera: &Camera, want_full: bool) -> String {
 
 /// Configuration of go2rtc in JSON, which is also valid YAML. Contains camera
 /// passwords. A camera is asked for a stream only while somebody watches it.
-pub fn go2rtc_config(config: &Config) -> String {
+pub fn go2rtc_config(api: &Api, cameras: &[Camera]) -> String {
     let address = |s: &Stream| json!(s.url_with_credentials().reveal());
     let mut streams = serde_json::Map::new();
-    for c in &config.cameras {
+    for c in cameras {
         streams.insert(c.name.clone(), address(c.sub.as_ref().unwrap_or(&c.main)));
         if c.sub.is_some() {
             streams.insert(full(&c.name), address(&c.main));
         }
     }
-    let port = config.api.go2rtc.port().unwrap_or(80);
-    let local = config
-        .api
+    let port = api.go2rtc.port().unwrap_or(80);
+    let local = api
         .go2rtc
         .host_str()
         .is_none_or(|h| matches!(h, "127.0.0.1" | "localhost" | "[::1]"));
@@ -177,6 +176,7 @@ async fn sent(browser: &mut WebSocket, message: Message) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use config::Config;
 
     #[test]
     fn messages_with_addresses_do_not_pass() {
@@ -214,7 +214,8 @@ mod tests {
             [[camera]]\nname='a'\nmain='rtsp://h/main'\nsub='rtsp://h/sub'\nusername='u'\npassword='p#w'\n\
             [[camera]]\nname='b'\nmain='rtsp://h/main'";
         let config = Config::parse(text, |_| None).unwrap();
-        let value: Value = serde_json::from_str(&go2rtc_config(&config)).unwrap();
+        let value: Value =
+            serde_json::from_str(&go2rtc_config(&config.api, &config.cameras)).unwrap();
         assert_eq!(value["streams"]["a"], "rtsp://u:p%23w@h/sub");
         assert_eq!(value["streams"]["a.main"], "rtsp://u:p%23w@h/main");
         assert_eq!(value["streams"]["b"], "rtsp://h/main");

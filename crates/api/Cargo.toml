@@ -22,7 +22,9 @@ getrandom = "0.4"
 index = { path = "../index" }
 jiff = "0.2"
 machine = { path = "../machine" }
+import = { path = "../import" }
 media = { path = "../media" }
+receive = { path = "../receive" }
 rustix = { version = "1", features = ["fs"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

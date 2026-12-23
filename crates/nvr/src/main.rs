@@ -1,14 +1,12 @@
 //! One program for all processes of the system.
 
-use std::fs::File;
-use std::io::{IsTerminal, Write};
-use std::os::unix::fs::OpenOptionsExt;
-use std::path::{Path, PathBuf};
+use std::io::IsTerminal;
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
-use config::Config;
+use config::Watch;
 use tracing::error;
 use tracing_subscriber::EnvFilter;
 
@@ -43,6 +41,9 @@ enum Command {
         /// Directory with the web pages.
         #[arg(long, default_value = "/usr/share/nvr/web", env = "NVR_WEB")]
         web: PathBuf,
+        /// Configuration of go2rtc, kept up to date when cameras change.
+        #[arg(long, env = "NVR_GO2RTC")]
+        go2rtc: Option<PathBuf>,
     },
     /// Check the configuration file and exit.
     Check,
@@ -100,11 +101,19 @@ fn execute(cli: Cli) -> Result<()> {
         println!("{}", api::hash_password(password)?);
         return Ok(());
     }
-    let config = Config::load(&cli.config)?;
+    let (config, watch) = Watch::start(&cli.config)?;
     match cli.command {
-        Command::Record => block_on(2, record::run(config)),
-        Command::Analyze { every_picture } => block_on(2, analyze::run(config, every_picture)),
-        Command::Api { web } => block_on(2, api::run(config, web)),
+        Command::Record => block_on(2, record::run(config, watch)),
+        Command::Analyze { every_picture } => {
+            block_on(2, analyze::run(config, watch, every_picture))
+        }
+        Command::Api { web, go2rtc } => {
+            let place = api::Place {
+                config: cli.config,
+                go2rtc,
+            };
+            block_on(2, api::run(config, watch, place, web))
+        }
         Command::Check => {
             println!(
                 "the configuration is valid, {} cameras",
@@ -112,21 +121,11 @@ fn execute(cli: Cli) -> Result<()> {
             );
             Ok(())
         }
-        Command::Go2rtcConfig { output } => write_private(&output, &api::go2rtc_config(&config)),
+        Command::Go2rtcConfig { output } => {
+            let text = api::go2rtc_config(&config.api, &config.cameras);
+            config::write_private(&output, &text)
+                .with_context(|| format!("cannot write {}", output.display()))
+        }
         Command::HashPassword => Ok(()),
     }
-}
-
-/// Replaces a file in one step without ever making its content public.
-fn write_private(path: &Path, text: &str) -> Result<()> {
-    let new = path.with_extension("new");
-    let _ = std::fs::remove_file(&new);
-    let mut file = File::options()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&new)
-        .with_context(|| format!("cannot write {}", new.display()))?;
-    file.write_all(text.as_bytes())?;
-    std::fs::rename(&new, path).with_context(|| format!("cannot write {}", path.display()))
 }

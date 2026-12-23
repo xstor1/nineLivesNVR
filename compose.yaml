@@ -32,7 +32,17 @@ services:
     <<: *common
     command: api
     restart: unless-stopped
-    volumes: *volumes
+    environment:
+      # Cameras changed on the web get to go2rtc through this file.
+      NVR_GO2RTC: /go2rtc/go2rtc.json
+    volumes:
+      - "${NVR_CONFIG:-./nvr.toml}:/etc/nvr/nvr.toml:ro"
+      - "${NVR_DATA:-./data}:/data"
+      - "${NVR_RECORDINGS:?set NVR_RECORDINGS to a directory for video}:/recordings"
+      - "${NVR_EXPORTS:-./exports}:/exports"
+      - "go2rtc:/go2rtc"
+    depends_on:
+      go2rtc-config: { condition: service_completed_successfully }
 
   # Needs an NVIDIA card and the NVIDIA Container Toolkit, therefore it starts
   # only with COMPOSE_PROFILES=analyze in .env.
@@ -62,7 +72,11 @@ services:
   describe:
     <<: *common
     image: nvr-describe:local
-    build: { context: ., target: describe }
+    build:
+      context: .
+      target: describe
+      # small or medium, see README.md.
+      args: { DESCRIBER: "${DESCRIBER:-small}" }
     profiles: [describe]
     restart: unless-stopped
     environment:
@@ -83,6 +97,7 @@ services:
     command: go2rtc-config /go2rtc/go2rtc.json
     volumes:
       - "${NVR_CONFIG:-./nvr.toml}:/etc/nvr/nvr.toml:ro"
+      - "${NVR_DATA:-./data}:/data"
       - "go2rtc:/go2rtc"
 
   # Without a configuration go2rtc would silently listen on all addresses with

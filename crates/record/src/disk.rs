@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use config::Config;
+use config::Storage;
 use index::{Index, Segment};
 use receive::now_ms;
 use tracing::{error, info, warn};
@@ -197,16 +197,16 @@ pub fn free_bytes(root: &Path) -> io::Result<u64> {
 /// Deletes recordings that are too old or take too much space.
 pub struct Retention {
     shared: Arc<Shared>,
-    config: Config,
+    storage: Storage,
     index_path: PathBuf,
 }
 
 impl Retention {
-    pub fn new(shared: Arc<Shared>, config: Config) -> Self {
+    pub fn new(shared: Arc<Shared>, storage: Storage) -> Self {
         Self {
-            index_path: config.storage.recorder_db(),
+            index_path: storage.recorder_db(),
             shared,
-            config,
+            storage,
         }
     }
 
@@ -266,10 +266,8 @@ impl Retention {
 
     pub fn by_age(&self, index: &mut Index, now: i64) -> Result<()> {
         for name in recorded_cameras(&self.shared.root)? {
-            let own = self.config.cameras.iter().find(|c| c.name == name);
-            let days = own
-                .and_then(|c| c.keep_days)
-                .or(self.config.storage.keep_days);
+            let own = lock(&self.shared.keep_days).get(&name).copied();
+            let days = own.or(self.storage.keep_days);
             let Some(days) = days else { continue };
             let before = now - (days * 86_400_000.0) as i64;
             loop {
@@ -285,7 +283,7 @@ impl Retention {
     }
 
     pub fn by_size(&self, index: &mut Index) -> Result<()> {
-        let Some(max) = self.config.storage.max_gb else {
+        let Some(max) = self.storage.max_gb else {
             return Ok(());
         };
         let mut excess = index.total_bytes()? - (max * GB) as i64;
@@ -312,7 +310,7 @@ impl Retention {
         index: &mut Index,
         free: impl Fn() -> Result<u64>,
     ) -> Result<Option<String>> {
-        let wanted = (self.config.storage.min_free_gb * GB) as u64;
+        let wanted = (self.storage.min_free_gb * GB) as u64;
         let mut deleted = 0;
         while free()? < wanted {
             if self.shared.stopping() {
@@ -339,6 +337,7 @@ impl Retention {
 mod tests {
     use super::*;
     use crate::writer::tests::info;
+    use config::Config;
     use media::mp4::{Sample, fragment, header};
     use std::cell::Cell;
 
@@ -381,7 +380,10 @@ mod tests {
                  [[camera]]\nname='b'\nmain='rtsp://h/'\nkeep_days=10"
             );
             let config = Config::parse(&text, |_| None).unwrap();
-            Retention::new(self.shared.clone(), config)
+            let days = config.cameras.iter();
+            let days = days.filter_map(|c| Some((c.name.clone(), c.keep_days?)));
+            *lock(&self.shared.keep_days) = days.collect();
+            Retention::new(self.shared.clone(), config.storage)
         }
         fn starts(&self, camera: &str) -> Vec<i64> {
             let rows = self

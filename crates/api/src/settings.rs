@@ -1,0 +1,387 @@
+//! Cameras that are added and changed on the web.
+//!
+//! Passwords only come in. What goes out is made by `config::Settings::views`,
+//! which leaves them out.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use axum::Json;
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use base64::Engine;
+use base64::prelude::BASE64_STANDARD;
+use config::{Api, Camera, Problems, Settings, Stream, Watch};
+use media::mp4::{Sample, StreamInfo};
+use receive::Glance;
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tracing::{error, info, warn};
+
+use crate::order::Order;
+use crate::{Shared, live};
+
+/// The configuration of Frigate can be long.
+pub const LONGEST_FILE: usize = 2 << 20;
+/// Areas of many corners.
+pub const LONGEST_CAMERA: usize = 128 << 10;
+/// Trials connect to cameras, which allow only a few connections.
+pub const MOST_TRIALS: usize = 2;
+
+/// Files outside the database that belong to the settings.
+pub struct Place {
+    pub config: PathBuf,
+    /// Configuration of go2rtc. Without it the live view of a changed camera
+    /// needs a restart by hand.
+    pub go2rtc: Option<PathBuf>,
+}
+
+/// Something the person can correct, in words.
+pub struct Refusal(StatusCode, Vec<String>);
+
+impl From<Problems> for Refusal {
+    fn from(Problems(problems): Problems) -> Self {
+        Self(StatusCode::BAD_REQUEST, problems)
+    }
+}
+
+impl IntoResponse for Refusal {
+    fn into_response(self) -> Response {
+        let error = self.1.first().cloned().unwrap_or_default();
+        (self.0, Json(json!({ "error": error, "problems": self.1 }))).into_response()
+    }
+}
+
+fn refuse(text: &str) -> Refusal {
+    Refusal(StatusCode::BAD_REQUEST, vec![text.to_owned()])
+}
+
+type Patch = Map<String, Value>;
+
+/// Reads the settings, changes and saves them. One at a time, so that nobody
+/// overwrites what another person has just saved.
+async fn change(
+    app: &Shared,
+    headers: &HeaderMap,
+    what: &str,
+    change: impl FnOnce(&mut Settings) -> Result<(), Refusal> + Send + 'static,
+) -> Result<Json<Value>, Refusal> {
+    let _turn = app.changing.lock().await;
+    let path = app.place.config.clone();
+    let work = move || -> Result<_, Refusal> {
+        let mut settings = Settings::open(&path)?;
+        change(&mut settings)?;
+        let config = settings.save()?;
+        Ok((settings, config.cameras))
+    };
+    let work = tokio::task::spawn_blocking(work).await;
+    let (settings, cameras) = work.map_err(|_| internal())??;
+    let user = app.logins.user(headers);
+    info!(user = user.as_deref().unwrap_or("-"), "{what}");
+    take_over(app, cameras).await;
+    Ok(Json(answer(app, &settings)))
+}
+
+fn internal() -> Refusal {
+    Refusal(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        vec!["internal error".into()],
+    )
+}
+
+fn answer(app: &Shared, settings: &Settings) -> Value {
+    let detect = &app.config.detect;
+    json!({
+        "cameras": settings.views(),
+        "defaults": {
+            "keep_days": app.config.storage.keep_days,
+            "detect": detect.enabled,
+            "objects": detect.objects,
+            "min_score": detect.min_score,
+        },
+    })
+}
+
+pub async fn list(State(app): State<Shared>) -> Result<Json<Value>, Refusal> {
+    let path = app.place.config.clone();
+    let settings = tokio::task::spawn_blocking(move || Settings::open(&path)).await;
+    let settings = settings.map_err(|_| internal())??;
+    Ok(Json(answer(&app, &settings)))
+}
+
+pub async fn create(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Json(patch): Json<Patch>,
+) -> Result<Json<Value>, Refusal> {
+    let add = |s: &mut Settings| Ok(s.change(None, patch)?);
+    change(&app, &headers, "a camera was added", add).await
+}
+
+pub async fn edit(
+    State(app): State<Shared>,
+    Path(camera): Path<String>,
+    headers: HeaderMap,
+    Json(patch): Json<Patch>,
+) -> Result<Json<Value>, Refusal> {
+    let edit = move |s: &mut Settings| Ok(s.change(Some(&camera), patch)?);
+    change(&app, &headers, "a camera was changed", edit).await
+}
+
+pub async fn remove(
+    State(app): State<Shared>,
+    Path(camera): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, Refusal> {
+    let remove = move |s: &mut Settings| match s.remove(&camera) {
+        true => Ok(()),
+        false => Err(refuse("there is no such camera")),
+    };
+    change(&app, &headers, "a camera was removed", remove).await
+}
+
+pub async fn arrange(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Json(names): Json<Vec<String>>,
+) -> Result<Json<Value>, Refusal> {
+    let arrange = move |s: &mut Settings| {
+        s.arrange(&names);
+        Ok(())
+    };
+    change(&app, &headers, "the cameras were arranged", arrange).await
+}
+
+#[derive(Deserialize)]
+pub struct Group {
+    name: String,
+    cameras: Vec<String>,
+}
+
+pub async fn group(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Json(groups): Json<Vec<Group>>,
+) -> Result<Json<Value>, Refusal> {
+    let groups: Vec<_> = groups.into_iter().map(|g| (g.name, g.cameras)).collect();
+    let group = move |s: &mut Settings| {
+        s.group(&groups);
+        Ok(())
+    };
+    change(&app, &headers, "the groups were changed", group).await
+}
+
+#[derive(Deserialize)]
+pub struct Trial {
+    /// A camera that exists, whose other settings are used.
+    name: Option<String>,
+    camera: Patch,
+}
+
+/// Connects to a camera and tells what it sends, before anything is saved.
+pub async fn attempt(
+    State(app): State<Shared>,
+    Json(trial): Json<Trial>,
+) -> Result<Json<Value>, Refusal> {
+    let many = || {
+        let text = "other cameras are being tried, wait a moment";
+        Refusal(StatusCode::TOO_MANY_REQUESTS, vec![text.into()])
+    };
+    let _turn = app.trials.try_acquire().map_err(|_| many())?;
+    let path = app.place.config.clone();
+    let read = move || Settings::open(&path)?.preview(trial.name.as_deref(), trial.camera);
+    let camera = tokio::task::spawn_blocking(read).await;
+    let camera = camera.map_err(|_| internal())??;
+    let look = async |stream: Option<&Stream>| match stream {
+        Some(stream) => Some(receive::glance(stream).await),
+        None => None,
+    };
+    let (main, sub) = tokio::join!(look(Some(&camera.main)), look(camera.sub.as_ref()));
+    Ok(Json(
+        json!({ "main": main.map(seen), "sub": sub.map(seen) }),
+    ))
+}
+
+fn seen(result: Result<Glance, String>) -> Value {
+    let glance = match result {
+        Ok(glance) => glance,
+        Err(error) => return json!({ "error": error }),
+    };
+    let (width, height) = (glance.width, glance.height);
+    let info = StreamInfo {
+        entry: glance.entry,
+        codec: glance.codec,
+        width: u16::try_from(width).unwrap_or(u16::MAX),
+        height: u16::try_from(height).unwrap_or(u16::MAX),
+    };
+    let sample = Sample {
+        duration: 90_000,
+        offset: 0,
+        key: true,
+        data: glance.picture,
+    };
+    let video = [
+        media::mp4::header(&info),
+        media::mp4::fragment(1, 0, &[sample]),
+    ]
+    .concat();
+    json!({
+        "codec": info.codec,
+        "width": width,
+        "height": height,
+        "fps": (glance.fps * 10.0).round() / 10.0,
+        // A video with a single picture, which any browser can show.
+        "picture": BASE64_STANDARD.encode(Order::picture(video)),
+    })
+}
+
+#[derive(Deserialize)]
+pub struct Frigate {
+    text: String,
+    #[serde(default)]
+    variables: BTreeMap<String, String>,
+    /// Names of cameras to add. Without it nothing is saved.
+    take: Option<Vec<String>>,
+}
+
+/// Shows what would be taken over from Frigate, or takes it over.
+pub async fn frigate(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Json(given): Json<Frigate>,
+) -> Result<Json<Value>, Refusal> {
+    let read = move || import::frigate(&given.text, &given.variables);
+    let import = tokio::task::spawn_blocking(read).await;
+    let import = import.map_err(|_| internal())?.map_err(|e| refuse(&e))?;
+    if let Some(names) = given.take {
+        let add = move |s: &mut Settings| {
+            for camera in import.cameras {
+                if let Some(settings) = camera.settings.filter(|_| names.contains(&camera.name)) {
+                    s.change(None, settings)?;
+                }
+            }
+            Ok(())
+        };
+        return change(&app, &headers, "cameras of Frigate were added", add).await;
+    }
+    let path = app.place.config.clone();
+    let settings = tokio::task::spawn_blocking(move || Settings::open(&path)).await;
+    let settings = settings.map_err(|_| internal())??;
+    let known: Vec<_> = settings
+        .views()
+        .into_iter()
+        .map(|v| (v.name, v.main))
+        .collect();
+    let cameras: Vec<_> = import
+        .cameras
+        .into_iter()
+        .map(|c| described(c, &known))
+        .collect();
+    Ok(Json(
+        json!({ "cameras": cameras, "missing": import.missing }),
+    ))
+}
+
+/// What a person needs to decide, without addresses, which contain passwords.
+fn described(camera: import::Found, known: &[(String, String)]) -> Value {
+    let of = |key: &str| camera.settings.as_ref().and_then(|s| s.get(key)).cloned();
+    let host = |address: &str| {
+        let url = url::Url::parse(address).ok()?;
+        url.host_str().map(str::to_owned)
+    };
+    let main = of("main").and_then(|m| host(m.as_str()?));
+    let same_name = |n: &str| n.eq_ignore_ascii_case(&camera.name);
+    let named = known.iter().any(|(n, _)| same_name(n));
+    let there = known.iter().any(|(_, m)| main.is_some() && host(m) == main);
+    let detect = of("detect").unwrap_or_default();
+    let count = |key: &str| {
+        detect
+            .get(key)
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len)
+    };
+    json!({
+        "name": camera.name,
+        "title": of("title"),
+        "host": main,
+        "groups": of("group").unwrap_or_else(|| json!([])),
+        "possible": camera.settings.is_some() && !named,
+        "known": if named { json!("name") } else if there { json!("device") } else { Value::Null },
+        "enabled": of("enabled") != Some(Value::Bool(false)),
+        "detect": of("sub").is_some() && detect.get("enabled") != Some(&Value::Bool(false)),
+        "objects": detect.get("objects"),
+        "zones": count("zones"),
+        "masks": count("masks"),
+        "notes": camera.notes,
+    })
+}
+
+/// Uses new cameras in this process and in go2rtc. The recorder and the
+/// analysis notice the new file themselves.
+async fn take_over(app: &Shared, cameras: Vec<Camera>) {
+    app.set_cameras(cameras);
+    if let Some(file) = app.place.go2rtc.clone() {
+        let text = live::go2rtc_config(&app.config.api, &app.cameras());
+        let written = tokio::task::spawn_blocking(move || {
+            // An unchanged file would interrupt all live views for nothing.
+            let same = std::fs::read_to_string(&file).is_ok_and(|old| old == text);
+            (!same)
+                .then(|| config::write_private(&file, &text))
+                .transpose()
+        });
+        match written.await {
+            Ok(Ok(None)) => {}
+            Ok(Ok(Some(()))) => {
+                if let Err(e) = restart(&app.config.api).await {
+                    warn!("go2rtc does not take over the new cameras: {e}");
+                }
+            }
+            Ok(Err(e)) => error!("cannot write the configuration of go2rtc: {e}"),
+            Err(_) => error!("cannot write the configuration of go2rtc"),
+        }
+    }
+}
+
+/// go2rtc starts itself again and reads its file.
+async fn restart(api: &Api) -> std::io::Result<()> {
+    let host = api.go2rtc.host_str().unwrap_or("127.0.0.1");
+    let port = api.go2rtc.port().unwrap_or(80);
+    let ask = async {
+        let mut server =
+            tokio::net::TcpStream::connect((host.trim_matches(['[', ']']), port)).await?;
+        let request = format!(
+            "POST /api/restart HTTP/1.1\r\nHost: {host}:{port}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        server.write_all(request.as_bytes()).await?;
+        let mut answer = [0; 12];
+        // It may be gone before it answers.
+        match server.read_exact(&mut answer).await {
+            Ok(_) if !answer.ends_with(b"200") => {
+                Err(std::io::Error::other("it refused to restart"))
+            }
+            _ => Ok(()),
+        }
+    };
+    let ask = tokio::time::timeout(Duration::from_secs(5), ask);
+    ask.await
+        .unwrap_or_else(|_| Err(std::io::ErrorKind::TimedOut.into()))
+}
+
+/// Follows changes made by hand, and brings go2rtc up to date after a start.
+pub async fn follow(app: Shared, mut watch: Watch) {
+    take_over(&app, app.cameras().to_vec()).await;
+    loop {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        match watch.changed() {
+            Some(Ok(cameras)) => {
+                let _turn = app.changing.lock().await;
+                take_over(&app, cameras).await;
+            }
+            Some(Err(e)) => error!("the cameras stay as they were, {e}"),
+            None => {}
+        }
+    }
+}

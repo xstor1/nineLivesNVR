@@ -34,7 +34,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use config::{CameraDetect, Config};
+use config::{Camera, CameraDetect, Config, Watch};
 use gpu::{Cuda, Kernels, Runtime};
 use tokio::signal::unix::{SignalKind, signal};
 use tracing::{debug, error, info, warn};
@@ -65,6 +65,8 @@ const MOST_FAILURES: u32 = 10;
 const STUCK: Duration = Duration::from_secs(30);
 /// Loading the model takes seconds, more on a busy computer.
 const PREPARE: Duration = Duration::from_secs(180);
+/// After a change of cameras, others may follow.
+const SETTLED: Duration = Duration::from_secs(3);
 /// Time for threads to end, less than Docker allows.
 const END: Duration = Duration::from_secs(8);
 
@@ -89,15 +91,43 @@ fn ends<T>(thread: &JoinHandle<T>, until: Instant) -> bool {
     true
 }
 
-/// Analyses all cameras until the process is asked to stop.
-pub async fn run(config: Config, every_picture: bool) -> Result<()> {
+/// What the analysis has to know about cameras.
+fn watched(cameras: &[Camera]) -> Vec<(Camera, CameraDetect)> {
+    let detected = cameras.iter().filter_map(|c| Some((c, c.detect.clone()?)));
+    let plain = |c: &Camera| Camera {
+        title: String::new(),
+        groups: Vec::new(),
+        keep_days: None,
+        ..c.clone()
+    };
+    detected.map(|(c, d)| (plain(c), d)).collect()
+}
+
+/// Waits until somebody changed what concerns the analysis.
+async fn changes(mut watch: Watch, mut cameras: Vec<(Camera, CameraDetect)>) {
+    let running = cameras.clone();
+    let mut since = Instant::now();
+    loop {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        match watch.changed() {
+            Some(Ok(new)) => (cameras, since) = (watched(&new), Instant::now()),
+            Some(Err(e)) => error!("the cameras stay as they were, {e}"),
+            None => {}
+        }
+        if cameras != running && since.elapsed() >= SETTLED {
+            return;
+        }
+    }
+}
+
+/// Analyses all cameras until the process is asked to stop or they change.
+/// Whatever runs it has to start it again then, as Docker does.
+pub async fn run(config: Config, watch: Watch, every_picture: bool) -> Result<()> {
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
-    let cameras: Vec<_> = config
-        .cameras
-        .iter()
-        .filter_map(|c| Some((c.clone(), c.detect.clone()?)))
-        .collect();
+    let cameras = watched(&config.cameras);
+    let changes = changes(watch, cameras.clone());
+    tokio::pin!(changes);
     let states = cameras
         .iter()
         .map(|(c, _)| Arc::new(CameraState::new(&c.name)));
@@ -155,7 +185,11 @@ pub async fn run(config: Config, every_picture: bool) -> Result<()> {
     let ending: Arc<AtomicBool> = Arc::default();
     let result = if cameras.is_empty() {
         warn!("no camera has a substream to analyse");
-        tokio::select! { _ = terminate.recv() => {}, _ = interrupt.recv() => {} }
+        tokio::select! {
+            _ = terminate.recv() => {}
+            _ = interrupt.recv() => {}
+            () = &mut changes => info!("cameras changed, starting again"),
+        }
         Ok(())
     } else {
         let work = {
@@ -228,6 +262,10 @@ pub async fn run(config: Config, every_picture: bool) -> Result<()> {
                     tokio::select! {
                         _ = terminate.recv() => break Ok(()),
                         _ = interrupt.recv() => break Ok(()),
+                        () = &mut changes => {
+                            info!("cameras changed, starting again");
+                            break Ok(());
+                        }
                         ended = inputs.join_next() => {
                             break Err(anyhow!("receiving stopped unexpectedly: {ended:?}"));
                         }

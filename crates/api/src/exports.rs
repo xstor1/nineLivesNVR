@@ -271,7 +271,8 @@ pub async fn create(
     check_camera(&camera)?;
     Period { from, to }.check(DAY_MS)?;
     let name = tidy(&wanted.name)?;
-    let title = app.config.cameras.iter().find(|c| c.name == camera);
+    let cameras = app.cameras();
+    let title = cameras.iter().find(|c| c.name == camera);
     let title = title.map_or_else(|| camera.clone(), |c| c.title.clone());
     let (wanted, now) = (camera.clone(), now_ms());
     let run = move |index: &Index| index.playable(&wanted, from, to);
