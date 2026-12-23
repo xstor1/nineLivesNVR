@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use index::{Segment, TICKS_PER_S};
 
 use crate::frames::{Run, Stored, parameters};
-use crate::mp4::{self, KEY_FLAGS, box_at, boxed, find, length, number, put, read};
+use crate::mp4::{self, KEY_FLAGS, Kind, box_at, boxed, boxes, find, length, number, put, read};
 
 /// From 1904, where MP4 begins to count, to 1970.
 const EPOCH_S: i64 = 2_082_844_800;
@@ -41,6 +41,8 @@ struct Chunk {
     /// Which of the sample entries they need, counted from 0.
     entry: usize,
     frames: Vec<Frame>,
+    /// Sound of about the same time.
+    sound: Option<Box<Chunk>>,
 }
 
 impl Chunk {
@@ -80,7 +82,8 @@ impl Clip {
         to_ms: i64,
     ) -> io::Result<Option<Self>> {
         let (entries, mut chunks) = gather(segments, from_ms, to_ms)?;
-        fill_pauses(&mut chunks);
+        fill_pauses(chunks.iter_mut());
+        fit_sound(&mut chunks);
         Ok(Self::of(segments, &entries, &chunks).filter(|c| c.end_ms > from_ms))
     }
 
@@ -101,7 +104,7 @@ impl Clip {
     fn of(segments: &[(PathBuf, Segment)], entries: &[Entry], chunks: &[Chunk]) -> Option<Self> {
         let first = chunks.first()?.frames.first()?;
         let last = chunks.last()?.frames.last()?;
-        let sources = chunks.iter().filter_map(|c| {
+        let sources = in_order(chunks).filter_map(|c| {
             Some(Source {
                 path: segments.get(c.file)?.0.clone(),
                 at: c.at,
@@ -115,6 +118,36 @@ impl Clip {
             end_ms: end_of(last),
         })
     }
+}
+
+/// Pictures and sound as they follow each other in the clip.
+fn in_order(chunks: &[Chunk]) -> impl Iterator<Item = &Chunk> {
+    chunks
+        .iter()
+        .flat_map(|c| std::iter::once(c).chain(c.sound.as_deref()))
+}
+
+/// Leaves out sound from before and after the pictures. Its pauses last as long
+/// as they did.
+fn fit_sound(chunks: &mut [Chunk]) {
+    let first = chunks.first().and_then(|c| c.frames.first());
+    let last = chunks.last().and_then(|c| c.frames.last());
+    let Some((from, to)) = first.zip(last).map(|(f, l)| (f.ms, end_of(l))) else {
+        return;
+    };
+    for chunk in chunks.iter_mut() {
+        let Some(sound) = &mut chunk.sound else {
+            continue;
+        };
+        let early = sound.frames.iter().take_while(|f| f.ms < from).count();
+        skip(sound, early);
+        let late = sound.frames.iter().position(|f| f.ms >= to);
+        sound.frames.truncate(late.unwrap_or(usize::MAX));
+        if sound.frames.is_empty() {
+            chunk.sound = None;
+        }
+    }
+    fill_pauses(chunks.iter_mut().filter_map(|c| c.sound.as_deref_mut()));
 }
 
 fn end_of(frame: &Frame) -> i64 {
@@ -145,6 +178,7 @@ fn hurry(chunks: &[Chunk], speed: u32) -> Vec<Chunk> {
                     at,
                     entry: chunk.entry,
                     frames: vec![frame],
+                    sound: None,
                 });
             }
             at += u64::from(frame.size);
@@ -183,17 +217,22 @@ fn gather(
             previous = None;
             continue;
         };
-        let entry = match entries.iter().position(|e| *e == found.entry) {
-            Some(place) => place,
-            None => {
-                entries.push(found.entry);
+        let mut place = |entry: Entry| {
+            entries.iter().position(|e| *e == entry).unwrap_or_else(|| {
+                entries.push(entry);
                 entries.len() - 1
-            }
+            })
         };
+        let entry = place(found.entry);
+        let sound = found.sound.map(place);
         // Without its beginning nothing can be decoded up to a keyframe.
         let mut waits = !connected;
         for mut chunk in found.chunks {
             chunk.entry = entry;
+            match (sound, &mut chunk.sound) {
+                (Some(entry), Some(chunk)) => chunk.entry = entry,
+                _ => chunk.sound = None,
+            }
             if waits {
                 let Some(key) = chunk.frames.iter().position(|f| f.key) else {
                     continue;
@@ -249,6 +288,7 @@ impl Run {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Entry {
+    kind: Kind,
     bytes: Vec<u8>,
     width: u32,
     height: u32,
@@ -256,6 +296,7 @@ struct Entry {
 
 struct Found {
     entry: Entry,
+    sound: Option<Entry>,
     chunks: Vec<Chunk>,
 }
 
@@ -269,6 +310,7 @@ fn frames(file: &File, segment: &Segment, number_of_file: usize) -> io::Result<O
     let end = u64::try_from(segment.bytes).unwrap_or(0);
     let end = end.min(file.metadata()?.len());
     let mut entry = None;
+    let mut sound = None;
     let mut chunks = Vec::new();
     let mut pending = None;
     let mut at = 0;
@@ -276,20 +318,29 @@ fn frames(file: &File, segment: &Segment, number_of_file: usize) -> io::Result<O
         match &b.kind {
             b"moov" => {
                 let moov = read(file, &b)?.unwrap_or_default();
-                entry = read_entry(&moov);
+                entry = read_entry(&moov, Kind::Video);
+                sound = read_entry(&moov, Kind::Sound);
             }
             b"moof" => {
                 let moof = read(file, &b)?.unwrap_or_default();
-                pending = read_frames(&moof, segment);
+                let noise = read_frames(&moof, Kind::Sound, segment);
+                pending = read_frames(&moof, Kind::Video, segment).map(|f| (f, noise));
             }
             b"mdat" => {
-                if let Some(frames) = pending.take() {
-                    let chunk = Chunk {
+                if let Some((frames, noise)) = pending.take() {
+                    let chunk = |at, frames| Chunk {
                         file: number_of_file,
-                        at: b.body,
+                        at,
                         entry: 0,
                         frames,
+                        sound: None,
                     };
+                    let mut chunk_of_video = chunk(b.body, frames);
+                    let behind = b.body + chunk_of_video.bytes();
+                    chunk_of_video.sound = noise
+                        .map(|frames| Box::new(chunk(behind, frames)))
+                        .filter(|s| behind + s.bytes() <= b.end);
+                    let chunk = chunk_of_video;
                     // Never more than there is, whatever the table says.
                     if chunk.bytes() <= b.end - b.body {
                         chunks.push(chunk);
@@ -300,23 +351,37 @@ fn frames(file: &File, segment: &Segment, number_of_file: usize) -> io::Result<O
         }
         at = b.end;
     }
-    Ok(entry.map(|entry| Found { entry, chunks }))
+    Ok(entry.map(|entry| Found {
+        entry,
+        sound,
+        chunks,
+    }))
 }
 
-fn read_entry(moov: &[u8]) -> Option<Entry> {
-    let tkhd = find(moov, &[b"trak", b"tkhd"])?;
-    let table = [b"trak", b"mdia", b"minf", b"stbl", b"stsd"];
+/// The box of one track among several with the same name.
+fn track<'a>(data: &'a [u8], name: &[u8; 4], kind: Kind) -> Option<&'a [u8]> {
+    let place = usize::try_from(kind.number() - 1).ok()?;
+    let all = boxes(data).filter(|(n, _)| n == name);
+    all.map(|(_, content)| content).nth(place)
+}
+
+fn read_entry(moov: &[u8], kind: Kind) -> Option<Entry> {
+    let trak = track(moov, b"trak", kind)?;
+    let tkhd = find(trak, &[b"tkhd"])?;
+    let table = [b"mdia", b"minf", b"stbl", b"stsd"];
     Some(Entry {
-        bytes: find(moov, &table)?.get(8..)?.to_vec(),
+        kind,
+        bytes: find(trak, &table)?.get(8..)?.to_vec(),
         width: number(tkhd, 76)?,
         height: number(tkhd, 80)?,
     })
 }
 
-fn read_frames(moof: &[u8], segment: &Segment) -> Option<Vec<Frame>> {
-    let tfdt = find(moof, &[b"traf", b"tfdt"])?;
+fn read_frames(moof: &[u8], kind: Kind, segment: &Segment) -> Option<Vec<Frame>> {
+    let traf = track(moof, b"traf", kind)?;
+    let tfdt = find(traf, &[b"tfdt"])?;
     let mut ticks = i64::from_be_bytes(tfdt.get(4..12)?.try_into().ok()?);
-    let trun = find(moof, &[b"traf", b"trun"])?;
+    let trun = find(traf, &[b"trun"])?;
     let count = usize::try_from(number(trun, 4)?).ok()?;
     let entries = trun.get(12..)?;
     if count == 0 || entries.len() != count.checked_mul(16)? {
@@ -364,18 +429,18 @@ fn limit(chunks: &mut Vec<Chunk>, from_ms: i64, to_ms: i64) {
 
 /// While nothing was recorded, the last picture stays, so that the clip runs as
 /// fast as the time did.
-fn fill_pauses(chunks: &mut [Chunk]) {
-    for i in 1..chunks.len() {
-        let Some(next) = chunks[i].frames.first().map(|f| f.ms) else {
-            continue;
-        };
-        if let Some(last) = chunks[i - 1].frames.last_mut() {
+fn fill_pauses<'a>(chunks: impl Iterator<Item = &'a mut Chunk>) {
+    let mut before: Option<&mut Frame> = None;
+    for chunk in chunks {
+        let next = chunk.frames.first().map(|f| f.ms);
+        if let (Some(last), Some(next)) = (before.take(), next) {
             let pause = next - last.ms - i64::from(last.duration) / TICKS_PER_MS;
             if pause > PAUSE_MS {
                 let ticks = (next - last.ms).saturating_mul(TICKS_PER_MS);
                 last.duration = u32::try_from(ticks).unwrap_or(last.duration);
             }
         }
+        before = chunk.frames.last_mut();
     }
 }
 
@@ -394,7 +459,7 @@ fn runs<T: PartialEq + Copy>(values: impl Iterator<Item = T>) -> Vec<(u32, T)> {
 fn header(entries: &[Entry], chunks: &[Chunk], start_ms: i64) -> Vec<u8> {
     // The tables are as long with the right places as without them.
     let size = tables(entries, chunks, start_ms, 0).len() as u64;
-    let bytes: u64 = chunks.iter().map(Chunk::bytes).sum();
+    let bytes: u64 = in_order(chunks).map(Chunk::bytes).sum();
     let mut out = tables(entries, chunks, start_ms, size + 16);
     // The long form, because a clip may have more than 4 GB.
     put(&mut out, &[1]);
@@ -403,52 +468,113 @@ fn header(entries: &[Entry], chunks: &[Chunk], start_ms: i64) -> Vec<u8> {
     out
 }
 
+/// Chunks of one track, with their places in the clip.
+struct Track<'a> {
+    kind: Kind,
+    entries: Vec<&'a Entry>,
+    /// The number is where the chunk begins.
+    chunks: Vec<(u64, &'a Chunk)>,
+    /// Which of its own entries each chunk needs.
+    needs: Vec<usize>,
+}
+
+impl<'a> Track<'a> {
+    fn new(kind: Kind, entries: &'a [Entry], chunks: &'a [Chunk], first_byte: u64) -> Self {
+        let mut at = first_byte;
+        let mut track = Self {
+            kind,
+            entries: entries.iter().filter(|e| e.kind == kind).collect(),
+            chunks: Vec::new(),
+            needs: Vec::new(),
+        };
+        for chunk in in_order(chunks) {
+            if let Some(entry) = entries.get(chunk.entry).filter(|e| e.kind == kind) {
+                track.chunks.push((at, chunk));
+                let own = track.entries.iter().position(|e| *e == entry);
+                track.needs.push(own.unwrap_or(0));
+            }
+            at += chunk.bytes();
+        }
+        track
+    }
+
+    fn frames(&self) -> impl Iterator<Item = &'a Frame> {
+        self.chunks.iter().flat_map(|(_, c)| &c.frames)
+    }
+
+    fn ticks(&self) -> u32 {
+        let ticks: u64 = self.frames().map(|f| u64::from(f.duration)).sum();
+        u32::try_from(ticks).unwrap_or(u32::MAX)
+    }
+}
+
 fn tables(entries: &[Entry], chunks: &[Chunk], start_ms: i64, first_byte: u64) -> Vec<u8> {
-    let frames = || chunks.iter().flat_map(|c| &c.frames);
-    let ticks: u64 = frames().map(|f| u64::from(f.duration)).sum();
-    let ticks = u32::try_from(ticks).unwrap_or(u32::MAX);
+    let video = Track::new(Kind::Video, entries, chunks, first_byte);
+    let sound = Track::new(Kind::Sound, entries, chunks, first_byte);
     let made = u32::try_from(start_ms / 1000 + EPOCH_S).unwrap_or(0);
     let timescale = u32::try_from(TICKS_PER_S).unwrap_or(0);
-    let width = entries.iter().map(|e| e.width).max().unwrap_or(0);
-    let height = entries.iter().map(|e| e.height).max().unwrap_or(0);
 
-    let mut out = Vec::with_capacity(4096 + 8 * frames().count());
+    let mut out = Vec::with_capacity(4096 + 8 * video.frames().count());
     boxed(&mut out, b"ftyp", |o| {
         o.extend_from_slice(b"isom\0\0\x02\0isomiso2mp41");
     });
     boxed(&mut out, b"moov", |o| {
         boxed(o, b"mvhd", |o| {
-            put(o, &[0, made, made, timescale, ticks]);
+            put(o, &[0, made, made, timescale, video.ticks()]);
             put(o, &[0x0001_0000, 0x0100_0000, 0, 0]);
             put(o, &mp4::MATRIX);
-            put(o, &[0, 0, 0, 0, 0, 0, 2]);
+            put(o, &[0, 0, 0, 0, 0, 0, 3]);
         });
-        boxed(o, b"trak", |o| {
-            boxed(o, b"tkhd", |o| {
-                put(o, &[3, made, made, 1, 0, ticks, 0, 0, 0, 0]);
-                put(o, &mp4::MATRIX);
-                put(o, &[width, height]);
-            });
-            boxed(o, b"mdia", |o| {
-                boxed(o, b"mdhd", |o| {
-                    put(o, &[0, made, made, timescale, ticks, 0x55c4_0000])
-                });
-                mp4::handler(o);
-                boxed(o, b"minf", |o| {
-                    mp4::media_information(o);
-                    boxed(o, b"stbl", |o| frame_tables(o, entries, chunks, first_byte));
-                });
-            });
-        });
+        put_track(o, &video, made, 0);
+        if let Some(first) = sound.frames().next() {
+            let late = (first.ms - start_ms).max(0).saturating_mul(TICKS_PER_MS);
+            put_track(o, &sound, made, u32::try_from(late).unwrap_or(0));
+        }
     });
     out
 }
 
-fn frame_tables(o: &mut Vec<u8>, entries: &[Entry], chunks: &[Chunk], first_byte: u64) {
-    let frames = || chunks.iter().flat_map(|c| &c.frames);
+/// `late` is how long after the beginning of the clip the track begins.
+fn put_track(o: &mut Vec<u8>, track: &Track, made: u32, late: u32) {
+    let timescale = u32::try_from(TICKS_PER_S).unwrap_or(0);
+    let ticks = track.ticks();
+    let whole = ticks.saturating_add(late);
+    let width = track.entries.iter().map(|e| e.width).max().unwrap_or(0);
+    let height = track.entries.iter().map(|e| e.height).max().unwrap_or(0);
+    boxed(o, b"trak", |o| {
+        boxed(o, b"tkhd", |o| {
+            let (number, volume) = (track.kind.number(), track.kind.volume());
+            put(o, &[3, made, made, number, 0, whole, 0, 0, 0, volume]);
+            put(o, &mp4::MATRIX);
+            put(o, &[width, height]);
+        });
+        if late > 0 {
+            boxed(o, b"edts", |o| {
+                boxed(o, b"elst", |o| {
+                    // Nothing for a while, then everything from the beginning.
+                    put(o, &[0, 2, late, u32::MAX, 0x0001_0000]);
+                    put(o, &[ticks, 0, 0x0001_0000]);
+                });
+            });
+        }
+        boxed(o, b"mdia", |o| {
+            boxed(o, b"mdhd", |o| {
+                put(o, &[0, made, made, timescale, ticks, 0x55c4_0000])
+            });
+            mp4::handler(o, track.kind);
+            boxed(o, b"minf", |o| {
+                mp4::media_information(o, track.kind);
+                boxed(o, b"stbl", |o| frame_tables(o, track));
+            });
+        });
+    });
+}
+
+fn frame_tables(o: &mut Vec<u8>, track: &Track) {
+    let frames = || track.frames();
     boxed(o, b"stsd", |o| {
-        put(o, &[0, length(entries.len())]);
-        for e in entries {
+        put(o, &[0, length(track.entries.len())]);
+        for e in &track.entries {
             o.extend_from_slice(&e.bytes);
         }
     });
@@ -470,17 +596,26 @@ fn frame_tables(o: &mut Vec<u8>, entries: &[Entry], chunks: &[Chunk], first_byte
             }
         });
     }
-    boxed(o, b"stss", |o| {
-        let keys: Vec<u32> = (1..)
-            .zip(frames())
-            .filter(|(_, f)| f.key)
-            .map(|(i, _)| i)
-            .collect();
-        put(o, &[0, length(keys.len())]);
-        put(o, &keys);
-    });
+    // Without the table a player may begin anywhere, as it can with sound.
+    if track.kind == Kind::Video {
+        boxed(o, b"stss", |o| {
+            let keys: Vec<u32> = (1..)
+                .zip(frames())
+                .filter(|(_, f)| f.key)
+                .map(|(i, _)| i)
+                .collect();
+            put(o, &[0, length(keys.len())]);
+            put(o, &keys);
+        });
+    }
     boxed(o, b"stsc", |o| {
-        let runs = runs(chunks.iter().map(|c| (length(c.frames.len()), c.entry)));
+        let runs = runs(
+            track
+                .chunks
+                .iter()
+                .zip(&track.needs)
+                .map(|((_, c), entry)| (length(c.frames.len()), *entry)),
+        );
         put(o, &[0, length(runs.len())]);
         let mut first = 1;
         for (count, (frames, entry)) in runs {
@@ -495,11 +630,9 @@ fn frame_tables(o: &mut Vec<u8>, entries: &[Entry], chunks: &[Chunk], first_byte
         }
     });
     boxed(o, b"co64", |o| {
-        put(o, &[0, length(chunks.len())]);
-        let mut at = first_byte;
-        for c in chunks {
+        put(o, &[0, length(track.chunks.len())]);
+        for (at, _) in &track.chunks {
             o.extend_from_slice(&at.to_be_bytes());
-            at += c.bytes();
         }
     });
 }
@@ -547,6 +680,7 @@ mod tests {
             codec: "avc1.640033".into(),
             width: 640,
             height: 480,
+            sound: None,
         };
         let mut data = mp4::header(&info);
         let init_len = data.len() as i64;

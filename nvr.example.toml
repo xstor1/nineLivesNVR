@@ -83,6 +83,7 @@ sub = "rtsp://192.168.1.20/stream2"    # live view and detection
 username = "viewer"
 password = "change me"      # or password_env = "GATE_PASSWORD"
 # transport = "udp"
+# sound = true              # record sound, too. The camera has to send it as AAC
 # ptz_port = 80             # the camera can turn and takes orders by ONVIF here
 # keep_days = 30            # or "auto"; also keep_events_days and keep_motion_days
 

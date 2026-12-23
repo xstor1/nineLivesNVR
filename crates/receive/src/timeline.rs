@@ -83,6 +83,16 @@ impl Timeline {
         (decode, display)
     }
 
+    /// Media time of a timestamp.
+    pub fn media(&self, pts: i64) -> i64 {
+        pts.saturating_sub(self.first_pts)
+    }
+
+    /// Decode time of the last frame.
+    pub fn position(&self) -> i64 {
+        self.last_decode
+    }
+
     pub fn wall_ms(&self, media: i64) -> i64 {
         self.zero_ms + to_ms(media)
     }

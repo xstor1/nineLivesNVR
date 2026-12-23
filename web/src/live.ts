@@ -7,8 +7,9 @@
 
 export type LiveState = "loading" | "playing" | "unavailable" | "unsupported";
 
-// Sound is never played, so it is not asked for.
 const CODECS = ["avc1.640029", "avc1.64002A", "avc1.640033", "hvc1.1.6.L153.B0"];
+/** Asked for only by who listens. go2rtc makes FLAC of what browsers cannot play. */
+const SOUND = ["mp4a.40.2", "mp4a.40.5", "flac"];
 const RETRY_MS = 5000;
 /** A viewer further behind than this is moved to the present. */
 const MAX_DELAY_S = 4;
@@ -29,6 +30,7 @@ export function watch(
   camera: string,
   full: boolean,
   still: boolean,
+  sound: boolean,
   report: (state: LiveState) => void,
 ): Live {
   const Source: Source | undefined =
@@ -109,7 +111,7 @@ export function watch(
 
     const greet = () => {
       if (socket.readyState !== WebSocket.OPEN || media.readyState !== "open") return;
-      const playable = CODECS.filter((c) => Source.isTypeSupported(`video/mp4; codecs="${c}"`));
+      const playable = [...CODECS, ...(sound ? SOUND : [])].filter((c) => Source.isTypeSupported(`video/mp4; codecs="${c}"`));
       greeted = true;
       socket.send(JSON.stringify({ type: "mse", value: playable.join(), still }));
     };

@@ -20,6 +20,20 @@ pub fn decodable(segments: Vec<Segment>) -> Vec<Segment> {
     list
 }
 
+/// Up to where the kinds of tracks change, for example because sound was switched
+/// on. No player can go on beyond that; the page asks for the rest by itself.
+pub fn alike(mut segments: Vec<Segment>) -> Vec<Segment> {
+    let kinds = |s: &Segment| -> Vec<String> {
+        let kind = |c: &str| c.chars().take(4).collect();
+        s.codec.split(',').map(kind).collect()
+    };
+    if let Some(first) = segments.first().map(kinds) {
+        let end = segments.iter().position(|s| kinds(s) != first);
+        segments.truncate(end.unwrap_or(usize::MAX));
+    }
+    segments
+}
+
 /// The files are used as they are: the header is announced as a part of the
 /// first file of each connected run, the video as the rest of every file.
 pub fn hls(segments: &[Segment]) -> String {
@@ -86,6 +100,24 @@ mod tests {
             key: true,
             ..Segment::default()
         }
+    }
+
+    #[test]
+    fn a_playlist_ends_where_sound_begins() {
+        let with = |start, codec: &str| Segment {
+            codec: codec.into(),
+            ..seg(start, 1)
+        };
+        let list = vec![
+            with(0, "avc1.640033"),
+            with(10_000, "avc1.42C01F"),
+            with(20_000, "avc1.640033,mp4a.40.2"),
+            with(30_000, "avc1.640033"),
+        ];
+        let starts = |list: Vec<Segment>| list.iter().map(|s| s.start_ms).collect::<Vec<_>>();
+        assert_eq!(starts(alike(list.clone())), [0, 10_000]);
+        assert_eq!(starts(alike(list[2..].to_vec())), [20_000]);
+        assert!(alike(Vec::new()).is_empty());
     }
 
     #[test]

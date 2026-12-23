@@ -10,5 +10,5 @@ returns ready-made MP4 sample entries. The recorder therefore needs no FFI and n
 - TCP is the default. UDP can be selected per camera; retina calls it experimental.
 - Timestamps are not enforced by retina, because it would reject streams with B-frames.
   The recorder handles jumps itself.
-- Only video is recorded for now. Audio tracks are ignored and a log line says so.
+- Sound is recorded where the owner asks for it, see ADR 0017.
 - AV1 and other codecs are refused with an error that names the camera setting to change.

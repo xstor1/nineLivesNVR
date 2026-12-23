@@ -4,6 +4,7 @@
 //! streams to disk, `analyze` looks at the substreams.
 
 mod glance;
+mod sound;
 mod timeline;
 
 use std::sync::{Arc, OnceLock};
@@ -16,11 +17,12 @@ use retina::client::{
     SessionOptions, SetupOptions, TcpTransportOptions, Transport, UdpTransportOptions,
 };
 use retina::codec::{CodecItem, ParametersRef};
+use sound::{Hearing, Together};
 use tokio::time::{sleep, timeout};
-use tracing::{info, warn};
+use tracing::warn;
 
 pub use glance::{Glance, glance};
-pub use retina::codec::{FrameFormat, VideoFrame, VideoParameters};
+pub use retina::codec::{AudioFrame, AudioParameters, FrameFormat, VideoFrame, VideoParameters};
 pub use timeline::{Arrival, JUMP_MS, Timeline, to_ms};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -175,6 +177,18 @@ pub trait Sink: Send {
         frame: VideoFrame,
         parameters: Option<&VideoParameters>,
     ) -> impl Future<Output = Result<(), Failure>> + Send;
+    /// Said once for each connection, before the first frame. Without parameters
+    /// there will be no sound.
+    fn hears(&mut self, _: Option<&AudioParameters>) {}
+    /// Comes between the frames in the order in which the camera sends it. If the
+    /// camera says so, `picture` is the timestamp of a frame at the same moment.
+    fn sound(
+        &mut self,
+        _: AudioFrame,
+        _picture: Option<i64>,
+    ) -> impl Future<Output = Result<(), Failure>> + Send {
+        std::future::ready(Ok(()))
+    }
     /// The connection ended. The next attempt follows after a pause.
     fn ended(&mut self, reason: Option<&str>) -> impl Future<Output = Result<(), Failure>> + Send;
 }
@@ -184,6 +198,15 @@ pub struct Receiver<'a> {
     pub name: &'a str,
     pub stream: &'a Stream,
     pub format: FrameFormat,
+    /// Sound is wanted, if the camera has any that can be used.
+    pub sound: bool,
+}
+
+/// What a connection carries.
+struct Connected {
+    session: Demuxed,
+    video: usize,
+    sound: Option<usize>,
 }
 
 impl Receiver<'_> {
@@ -193,6 +216,7 @@ impl Receiver<'_> {
         let mut last_failure = String::new();
         let mut failures = 0u32;
         let sessions = Arc::new(SessionGroup::default().named(self.name.to_owned()));
+        let mut hearing = Hearing::default();
         loop {
             sink.connecting();
             let started = tokio::time::Instant::now();
@@ -201,7 +225,7 @@ impl Receiver<'_> {
             if old.num_sessions > 0 {
                 let _ = timeout(Duration::from_secs(5), sessions.await_stale_sessions(&old)).await;
             }
-            let (text, wait) = match self.receive(&sessions, sink).await {
+            let (text, wait) = match self.receive(&sessions, sink, &mut hearing).await {
                 Failure::Stopped => {
                     let _ = sink.ended(None).await;
                     return;
@@ -231,7 +255,11 @@ impl Receiver<'_> {
         }
     }
 
-    async fn connect(&self, sessions: &Arc<SessionGroup>) -> Result<(Demuxed, usize), Failure> {
+    async fn connect(
+        &self,
+        sessions: &Arc<SessionGroup>,
+        hearing: &mut Hearing,
+    ) -> Result<Connected, Failure> {
         let stream = self.stream;
         let explain = |e: retina::Error| explain(stream, &e);
         let credentials = stream
@@ -254,29 +282,78 @@ impl Receiver<'_> {
             .map(|s| (s.media(), s.encoding_name()))
             .collect();
         let track = choose(&tracks).map_err(Failure::Unsupported)?;
-        if tracks.iter().any(|(media, _)| *media == "audio") {
-            info!(camera = %self.name, "audio is not used");
-        }
+        let sound = if self.sound && hearing.is_wanted(Instant::now()) {
+            let offered = sound::choose(&tracks);
+            hearing.tell(self.name, &offered);
+            offered.ok()
+        } else {
+            None
+        };
         let transport = match stream.transport {
             config::Transport::Tcp => Transport::Tcp(TcpTransportOptions::default()),
             config::Transport::Udp => Transport::Udp(UdpTransportOptions::default()),
         };
-        let options = SetupOptions::default()
-            .transport(transport)
-            .frame_format(self.format);
-        session.setup(track, options).await.map_err(explain)?;
-        // There is only one track, nothing to synchronise it with.
-        let options = PlayOptions::default().initial_timestamp(InitialTimestampPolicy::Permissive);
+        let setup = |transport| {
+            SetupOptions::default()
+                .transport(transport)
+                .frame_format(self.format)
+        };
+        session
+            .setup(track, setup(transport.clone()))
+            .await
+            .map_err(explain)?;
+        let mut heard = None;
+        if let Some(sound) = sound {
+            match session.setup(sound, setup(transport)).await {
+                Ok(()) => heard = Some(sound),
+                // The next connection does without it.
+                Err(e) => {
+                    hearing.give_up(self.name, Instant::now());
+                    return Err(explain(e));
+                }
+            }
+        }
+        // Sound is put to the pictures by when it arrives. What cameras say about
+        // the time of both together is often wrong.
+        let policy = match heard {
+            Some(_) => InitialTimestampPolicy::Ignore,
+            None => InitialTimestampPolicy::Permissive,
+        };
+        let options = PlayOptions::default().initial_timestamp(policy);
         let playing = session.play(options).await.map_err(explain)?;
-        Ok((playing.demuxed().map_err(explain)?, track))
+        Ok(Connected {
+            session: playing.demuxed().map_err(explain)?,
+            video: track,
+            sound: heard,
+        })
     }
 
-    async fn receive(&self, sessions: &Arc<SessionGroup>, sink: &mut impl Sink) -> Failure {
-        let (mut session, track) = match timeout(CONNECT_TIMEOUT, self.connect(sessions)).await {
+    async fn receive(
+        &self,
+        sessions: &Arc<SessionGroup>,
+        sink: &mut impl Sink,
+        hearing: &mut Hearing,
+    ) -> Failure {
+        let connected = timeout(CONNECT_TIMEOUT, self.connect(sessions, hearing)).await;
+        let Connected {
+            mut session,
+            video: track,
+            sound,
+        } = match connected {
             Ok(Ok(connected)) => connected,
             Ok(Err(failure)) => return failure,
             Err(_) => return Failure::Temporary("the camera does not answer".into()),
         };
+        let parameters = sound.and_then(|i| session.streams().get(i)?.parameters());
+        let mut hears = false;
+        let mut together = Together::default();
+        sink.hears(match &parameters {
+            Some(ParametersRef::Audio(p)) => {
+                hears = true;
+                Some(p)
+            }
+            _ => None,
+        });
         let mut first = true;
         let mut whole = Wholeness::new(Instant::now());
         // Other items, such as sender reports, must not keep a dead video alive.
@@ -284,8 +361,30 @@ impl Receiver<'_> {
         loop {
             let frame = match tokio::time::timeout_at(deadline, session.next()).await {
                 Ok(Some(Ok(CodecItem::VideoFrame(frame)))) => frame,
+                Ok(Some(Ok(CodecItem::AudioFrame(frame)))) => {
+                    // Before the first picture there is nothing it belongs to.
+                    let pts = frame.timestamp().timestamp();
+                    if hears
+                        && !first
+                        && let Err(failure) = sink.sound(frame, together.picture(pts)).await
+                    {
+                        return failure;
+                    }
+                    continue;
+                }
+                Ok(Some(Ok(CodecItem::Rtcp(packet)))) => {
+                    if packet.stream_id() == track || sound == Some(packet.stream_id()) {
+                        together.note(&packet, packet.stream_id() != track);
+                    }
+                    continue;
+                }
                 Ok(Some(Ok(_))) => continue,
-                Ok(Some(Err(e))) => return explain(self.stream, &e),
+                Ok(Some(Err(e))) => {
+                    if sound.is_some() {
+                        hearing.failed(self.name, Instant::now());
+                    }
+                    return explain(self.stream, &e);
+                }
                 Ok(None) => return Failure::Temporary("the camera ended the stream".into()),
                 Err(_) => return Failure::Temporary("the camera stopped sending video".into()),
             };

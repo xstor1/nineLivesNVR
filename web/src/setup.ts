@@ -33,6 +33,7 @@ export interface CameraSetup {
   keep_events_days: Keep | null;
   detect: DetectSetup;
   ptz_port: number | null;
+  sound: boolean;
 }
 export interface Setup {
   cameras: CameraSetup[];
@@ -57,7 +58,7 @@ export type Patch = { [key: string]: unknown };
 /** What a camera sends, or why it sends nothing. */
 export type Seen =
   | { error: string }
-  | { error?: undefined; codec: string; width: number; height: number; fps: number; picture: string };
+  | { error?: undefined; codec: string; width: number; height: number; fps: number; picture: string; /** Such that it can be recorded. */ sound: boolean };
 export interface Trial {
   main: Seen;
   sub: Seen | null;
@@ -188,6 +189,7 @@ export interface Form {
   recognise: boolean;
   /** Where it takes orders to turn, or empty if it stands still. */
   turns: string;
+  sound: boolean;
 }
 
 export function formOf(c: CameraSetup | undefined, defaults: Setup["defaults"]): Form {
@@ -210,6 +212,7 @@ export function formOf(c: CameraSetup | undefined, defaults: Setup["defaults"]):
     threshold: String(c?.detect.motion_threshold ?? ""),
     recognise: c?.detect.recognise ?? true,
     turns: String(c?.ptz_port ?? ""),
+    sound: c?.sound ?? false,
     size: c?.detect.min_size === undefined ? "" : String(Math.round(c.detect.min_size * 1000) / 10),
   };
 }
@@ -245,6 +248,7 @@ export function patchOf(form: Form, before: Form, isNew: boolean): Patch {
     if (value !== before[field]) detect[key] = value ? Number(value.replace(",", ".")) / whole : null;
   }
   if (form.turns !== before.turns) patch.ptz_port = form.turns ? Number(form.turns) : null;
+  if (form.sound !== before.sound) patch.sound = form.sound;
   if (Object.keys(detect).length) patch.detect = detect;
   return patch;
 }
@@ -265,11 +269,13 @@ const CODECS: [RegExp, string][] = [
 export const codecName = (codec: string): string => CODECS.find(([r]) => r.test(codec))?.[1] ?? codec;
 
 /** What people should know about the streams before they save. */
-export function advice(trial: Trial): string[] {
+export function advice(trial: Trial, sound: boolean): string[] {
   const { main, sub } = trial;
   const found: string[] = [];
   if (main.error === undefined && codecName(main.codec) === "H.265")
     found.push("Not every browser can play H.265. H.264 works everywhere.");
+  if (sound && main.error === undefined && !main.sound)
+    found.push("The main stream has no sound that can be recorded. If the camera has a microphone, switch it on there and choose AAC.");
   if (sub && sub.error === undefined && main.error === undefined) {
     if (sub.width * sub.height > 1920 * 1080)
       found.push("The second stream is very large, which costs power. Set the camera to something like 640×480 or 1280×720.");

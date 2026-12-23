@@ -25,7 +25,7 @@ const HEADER: &str = "\
 const HIDDEN: &str = "[hidden]";
 /// What the web may set. `password_env` is missing on purpose: who logs in must
 /// not be able to send variables of the server somewhere.
-const FIELDS: [&str; 14] = [
+const FIELDS: [&str; 15] = [
     "name",
     "title",
     "group",
@@ -40,6 +40,7 @@ const FIELDS: [&str; 14] = [
     "keep_events_days",
     "detect",
     "ptz_port",
+    "sound",
 ];
 /// Parts of an address that are safe to show, whatever their value.
 const PLAIN: [&str; 10] = [
@@ -139,6 +140,7 @@ pub struct View {
     /// What this camera sets itself; the rest comes from `[detect]`.
     pub detect: Json,
     pub ptz_port: Option<i64>,
+    pub sound: bool,
 }
 
 /// All cameras in the form of the configuration, to be changed and saved.
@@ -214,6 +216,7 @@ impl Settings {
                 keep_motion_days: keep("keep_motion_days"),
                 keep_events_days: keep("keep_events_days"),
                 ptz_port: c.get("ptz_port").and_then(Value::as_integer),
+                sound: c.get("sound").and_then(Value::as_bool).unwrap_or(false),
                 detect: c
                     .get("detect")
                     .and_then(|d| serde_json::to_value(d).ok())

@@ -64,13 +64,22 @@ pub fn go2rtc_config(api: &Api, cameras: &[Camera]) -> String {
     format!("{text:#}\n")
 }
 
-/// What may pass from the browser: a list of codecs it can play.
-fn request(text: &str) -> Option<String> {
+/// What may pass from the browser: a list of codecs it can play. Sound only where
+/// the owner wants it.
+fn request(text: &str, sound: bool) -> Option<String> {
     let value: Value = serde_json::from_str(text).ok()?;
     let codecs = value.get("value")?.as_str()?;
     let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | ',' | '-' | ' ');
-    (value.get("type")? == "mse" && codecs.len() < 1000 && codecs.chars().all(plain))
-        .then(|| json!({ "type": "mse", "value": codecs }).to_string())
+    if value.get("type")? != "mse" || codecs.len() >= 1000 || !codecs.chars().all(plain) {
+        return None;
+    }
+    let video = |c: &str| ["avc", "hvc", "hev"].iter().any(|v| c.starts_with(v));
+    let list: Vec<_> = codecs
+        .split(',')
+        .map(str::trim)
+        .filter(|c| sound || video(c))
+        .collect();
+    Some(json!({ "type": "mse", "value": list.join(",") }).to_string())
 }
 
 /// Whether the video should stand still, in the first message or in a later one.
@@ -94,8 +103,8 @@ fn address(go2rtc: &Url, source: &str) -> String {
     format!("ws://{host}:{port}/api/ws?src={source}")
 }
 
-pub async fn relay(mut browser: WebSocket, go2rtc: Url, source: String) {
-    if stream(&mut browser, &go2rtc, &source).await.is_err() {
+pub async fn relay(mut browser: WebSocket, go2rtc: Url, source: String, sound: bool) {
+    if stream(&mut browser, &go2rtc, &source, sound).await.is_err() {
         let text = json!({ "type": "error", "value": "unavailable" }).to_string();
         sent(&mut browser, Message::Text(text.into())).await;
     }
@@ -103,13 +112,20 @@ pub async fn relay(mut browser: WebSocket, go2rtc: Url, source: String) {
     sent(&mut browser, Message::Close(None)).await;
 }
 
-async fn stream(browser: &mut WebSocket, go2rtc: &Url, source: &str) -> Result<(), ()> {
+async fn stream(
+    browser: &mut WebSocket,
+    go2rtc: &Url,
+    source: &str,
+    sound: bool,
+) -> Result<(), ()> {
     let first = timeout(PATIENCE, browser.recv()).await.map_err(drop)?;
     let Some(Ok(Message::Text(text))) = first else {
         return Ok(());
     };
-    let request = request(&text).ok_or(())?;
-    let mut still = Still::new(stillness(&text) == Some(true));
+    let request = request(&text, sound).ok_or(())?;
+    // Sound cannot stand still, and its pieces look like key frames.
+    let moves = sound && ["mp4a", "flac"].iter().any(|c| request.contains(c));
+    let mut still = Still::new(!moves && stillness(&text) == Some(true));
     let mut order = Order::default();
     let connecting = tokio_tungstenite::connect_async(address(go2rtc, source));
     let (mut server, _) = timeout(PATIENCE, connecting)
@@ -153,7 +169,9 @@ async fn stream(browser: &mut WebSocket, go2rtc: &Url, source: &str) -> Result<(
             message = browser.recv() => match message {
                 Some(Ok(Message::Close(_)) | Err(_)) | None => return Ok(()),
                 Some(Ok(Message::Text(text))) => {
-                    let Some(wanted) = stillness(&text) else { continue };
+                    let Some(wanted) = stillness(&text).filter(|_| !moves) else {
+                        continue;
+                    };
                     for piece in still.set(wanted) {
                         if !sent(browser, Message::Binary(piece)).await {
                             return Ok(());
@@ -190,20 +208,37 @@ mod tests {
 
     #[test]
     fn browsers_can_only_ask_for_video() {
-        assert!(request(r#"{"type":"mse","value":"avc1.640029,hvc1.1.6.L153.B0"}"#).is_some());
+        assert!(
+            request(
+                r#"{"type":"mse","value":"avc1.640029,hvc1.1.6.L153.B0"}"#,
+                false
+            )
+            .is_some()
+        );
         for bad in [
             r#"{"type":"webrtc/offer","value":"x"}"#,
             r#"{"type":"mse","value":"a\"b"}"#,
             r#"{"type":"mse"}"#,
             "x",
         ] {
-            assert_eq!(request(bad), None, "{bad}");
+            assert_eq!(request(bad, true), None, "{bad}");
         }
         let both = r#"{"type":"mse","value":"avc1.640029","still":true}"#;
-        assert!(!request(both).unwrap().contains("still"));
+        assert!(!request(both, false).unwrap().contains("still"));
         assert_eq!(stillness(both), Some(true));
         assert_eq!(stillness(r#"{"still":false}"#), Some(false));
         assert_eq!(stillness(r#"{"still":"yes"}"#), None);
+    }
+
+    #[test]
+    fn nobody_can_listen_where_the_owner_does_not_want_it() {
+        let text = r#"{"type":"mse","value":"avc1.640029, mp4a.40.2,flac"}"#;
+        let value = |text: Option<String>| -> Value {
+            let value: Value = serde_json::from_str(&text.unwrap()).unwrap();
+            value["value"].clone()
+        };
+        assert_eq!(value(request(text, false)), "avc1.640029");
+        assert_eq!(value(request(text, true)), "avc1.640029,mp4a.40.2,flac");
     }
 
     #[test]

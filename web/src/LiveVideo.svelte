@@ -13,6 +13,8 @@
     ratio?: number;
     /** Otherwise only key frames are shown. */
     moving?: boolean;
+    /** It is to be heard. */
+    sound?: boolean;
     /** There is a picture on the screen. */
     shown?: boolean;
     status?: LiveState;
@@ -23,6 +25,7 @@
     contain = false,
     ratio,
     moving = true,
+    sound = false,
     shown = $bindable(false),
     status = $bindable("loading"),
   }: Props = $props();
@@ -46,7 +49,7 @@
   $effect(() => {
     if (!video || !onScreen || !pageVisible) return;
     let failed = false;
-    live = watch(video, name, full, untrack(() => !moving), (state) => {
+    live = watch(video, name, full, untrack(() => !moving), sound, (state) => {
       // The next attempt is no news until it succeeds.
       if (state === "loading" && failed) return;
       failed = state === "unavailable";
@@ -85,7 +88,7 @@
   <video
     bind:this={video}
     class={{ shown }}
-    muted
+    muted={!sound}
     playsinline
     aria-hidden="true"
     onloadeddata={() => (shown = true)}

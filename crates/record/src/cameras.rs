@@ -17,6 +17,7 @@ use crate::{on_own_thread, thread};
 
 struct Active {
     stream: Stream,
+    sound: bool,
     state: Arc<CameraState>,
     receiver: AbortHandle,
     writer: JoinHandle<()>,
@@ -72,7 +73,9 @@ impl Cameras {
 
         let wanted = &self.wanted;
         let over = |name: &String, a: &mut Active| {
-            !wanted.iter().any(|c| c.name == *name && c.main == a.stream)
+            !wanted
+                .iter()
+                .any(|c| c.name == *name && c.main == a.stream && c.sound == a.sound)
         };
         for (name, active) in self.active.extract_if(over) {
             info!(camera = %name, "not recording any more");
@@ -102,12 +105,14 @@ impl Cameras {
         let writer = Writer::new(self.shared.clone(), state.clone());
         let writer = thread(&camera.name, move || writer.run(incoming))?;
         let (name, stream) = (camera.name.clone(), camera.main.clone());
+        let wants_sound = camera.sound;
         let recording = Recording {
             camera,
             state: state.clone(),
             queue,
             space: Arc::new(Semaphore::new(QUEUE_KB)),
             keyframes: 0,
+            sound: None,
         };
         let receiver = match stream.transport {
             Transport::Tcp => self.receivers.spawn(recording.run()),
@@ -115,6 +120,7 @@ impl Cameras {
         };
         let active = Active {
             stream,
+            sound: wants_sound,
             state,
             receiver,
             writer,
@@ -195,6 +201,14 @@ mod tests {
         all.want(cameras(&format!("{a}{}", b.replace("/1", "/2"))));
         all.adjust().unwrap();
         assert_eq!(all.ending.len(), 1);
+        settle(&mut all, 2).await;
+        assert!(untouched(&all) && !Arc::ptr_eq(&all.active["b"].state, &old));
+
+        // So does its sound, which is not in the address.
+        let old = all.active["b"].state.clone();
+        let b = b.replace("/1", "/2");
+        all.want(cameras(&format!("{a}{b}sound=true\n")));
+        all.adjust().unwrap();
         settle(&mut all, 2).await;
         assert!(untouched(&all) && !Arc::ptr_eq(&all.active["b"].state, &old));
 

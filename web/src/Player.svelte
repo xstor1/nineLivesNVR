@@ -10,13 +10,15 @@
     target: { ms: number };
     playing: boolean;
     speed: number;
+    /** It is to be heard. */
+    sound: boolean;
     ontime: (ms: number) => void;
     /** Everything known at the start of playback has been played. */
     onend: (ms: number) => void;
     /** There is no recording to start with. */
     onmissing: (ms: number) => void;
   }
-  let { camera, target, playing = $bindable(), speed, ontime, onend, onmissing }: Props = $props();
+  let { camera, target, playing = $bindable(), speed, sound, ontime, onend, onmissing }: Props = $props();
 
   /** One playlist covers this much; the next one follows by itself. */
   const LENGTH_MS = 2 * HOUR;
@@ -157,7 +159,7 @@
 <!-- svelte-ignore a11y_media_has_caption -->
 <video
   bind:this={video}
-  muted
+  muted={!sound}
   playsinline
   ontimeupdate={tick}
   onseeked={tick}

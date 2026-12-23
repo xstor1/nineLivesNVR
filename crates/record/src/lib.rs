@@ -9,6 +9,7 @@ mod cameras;
 mod disk;
 mod rules;
 mod shared;
+mod sound;
 mod writer;
 
 use std::fs::File;

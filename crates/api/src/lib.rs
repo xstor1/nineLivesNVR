@@ -253,6 +253,8 @@ struct CameraInfo {
     title: String,
     groups: Vec<String>,
     turns: bool,
+    /// Sound is recorded and can be heard.
+    sound: bool,
     #[serde(flatten)]
     seen: Seen,
     /// `None` if the camera is not meant to be analysed.
@@ -339,6 +341,7 @@ async fn cameras(
             title: c.title.clone(),
             groups: c.groups.clone(),
             turns: c.turning.is_some(),
+            sound: c.sound,
             seen: seen.get(i).cloned().unwrap_or_default(),
             detect: c.detect.as_ref().filter(|_| analysed).map(|d| {
                 let status = detects.remove(&c.name).unwrap_or_default();
@@ -417,7 +420,7 @@ async fn hls(
     check_camera(&camera)?;
     period.check(MAX_PLAYLIST_MS)?;
     let run = move |index: &Index| index.playable(&camera, period.from, period.to);
-    let segments = playlist::decodable(app.index.query(run).await?);
+    let segments = playlist::alike(playlist::decodable(app.index.query(run).await?));
     if segments.is_empty() {
         return Err(NOT_FOUND);
     }
@@ -494,7 +497,8 @@ async fn live_view(
 ) -> Result<Response, Failure> {
     let cameras = app.cameras();
     let camera = cameras.iter().find(|c| c.name == camera);
-    let source = live::source(camera.ok_or(NOT_FOUND)?, picture.full);
+    let camera = camera.ok_or(NOT_FOUND)?;
+    let (source, sound) = (live::source(camera, picture.full), camera.sound);
     let Ok(place) = app.live.clone().try_acquire_owned() else {
         return Err(Failure(StatusCode::SERVICE_UNAVAILABLE, "too many viewers"));
     };
@@ -502,7 +506,7 @@ async fn live_view(
     Ok(upgrade
         .max_message_size(16 << 10)
         .on_upgrade(async move |socket| {
-            live::relay(socket, go2rtc, source).await;
+            live::relay(socket, go2rtc, source, sound).await;
             drop(place);
         }))
 }
@@ -837,6 +841,7 @@ mod tests {
             codec: "avc1.640033".into(),
             width: 640,
             height: 480,
+            sound: None,
         };
         let frame = |i: u8| media::mp4::Sample {
             duration: 90_000,

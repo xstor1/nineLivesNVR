@@ -19,7 +19,17 @@ const gate: CameraSetup = {
   keep_events_days: null,
   detect: { min_score: 0.7 },
   ptz_port: null,
+  sound: false,
 };
+
+test("sound is off until somebody wants it", () => {
+  const before = formOf(undefined, usual);
+  assert.equal(before.sound, false);
+  assert.deepEqual(patchOf({ ...before, name: "a", main: "rtsp://h/", sound: true }, before, true), { name: "a", main: "rtsp://h/", sound: true });
+  const picture = { codec: "avc1.640033", width: 1920, height: 1080, fps: 25, picture: "" };
+  const told = (sound: boolean, wanted: boolean) => advice({ main: { ...picture, sound }, sub: { ...picture, sound: false } }, wanted).length;
+  assert.deepEqual([told(true, true), told(false, false), told(false, true)], [0, 0, 1]);
+});
 
 test("names for files come from the title", () => {
   assert.equal(shortName("Přední brána 2", []), "predni-brana-2");
@@ -72,9 +82,9 @@ test("the best two streams are chosen", () => {
 });
 
 test("streams are commented", () => {
-  const seen = (width: number, height: number, codec = "avc1.640033"): Seen => ({ codec, width, height, fps: 12, picture: "" });
-  assert.deepEqual(advice({ main: seen(3840, 2160), sub: seen(640, 480) }), []);
-  assert.match(advice({ main: seen(640, 480), sub: seen(1280, 720) }).join(), /swapped/);
-  assert.match(advice({ main: seen(3840, 2160, "hvc1.1"), sub: null }).join(), /H\.265.*Without a second/s);
-  assert.deepEqual(advice({ main: { error: "x" }, sub: seen(640, 480) }), []);
+  const seen = (width: number, height: number, codec = "avc1.640033"): Seen => ({ codec, width, height, fps: 12, picture: "", sound: false });
+  assert.deepEqual(advice({ main: seen(3840, 2160), sub: seen(640, 480) }, false), []);
+  assert.match(advice({ main: seen(640, 480), sub: seen(1280, 720) }, false).join(), /swapped/);
+  assert.match(advice({ main: seen(3840, 2160, "hvc1.1"), sub: null }, false).join(), /H\.265.*Without a second/s);
+  assert.deepEqual(advice({ main: { error: "x" }, sub: seen(640, 480) }, false), []);
 });

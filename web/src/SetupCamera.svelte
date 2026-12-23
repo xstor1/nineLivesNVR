@@ -308,6 +308,13 @@
           <option value="udp">UDP, for cameras that need it</option>
         </select>
       </label>
+      <div class="title">
+        <div class="field">
+          Record sound
+          <span class="small mute">Whoever may watch this camera can listen, too. In many places people have to be asked first.</span>
+        </div>
+        <Switch on={form.sound} label="Record sound" onchange={(on) => form && (form.sound = on)} />
+      </div>
       <div class="row">
         <button class="button" type="button" disabled={trying || !form.main.trim()} onclick={attempt}
           >{trying ? "Connecting…" : "Try it"}</button
@@ -319,7 +326,7 @@
           {@render stream("Main stream", trial.main)}
           {#if trial.sub}{@render stream("Second stream", trial.sub)}{/if}
         </div>
-        {#each advice(trial) as text (text)}<p class="small">{text}</p>{/each}
+        {#each advice(trial, form.sound) as text (text)}<p class="small">{text}</p>{/each}
       {/if}
     </section>
 

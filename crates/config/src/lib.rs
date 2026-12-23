@@ -375,6 +375,8 @@ pub struct Camera {
     pub detect: Option<CameraDetect>,
     /// `None` if it stands still.
     pub turning: Option<Turning>,
+    /// Sound is recorded, too, and can be heard live.
+    pub sound: bool,
 }
 
 impl Camera {
@@ -450,6 +452,9 @@ struct RawCamera {
     detect: detect::RawCameraDetect,
     /// Port of ONVIF, if the camera can be turned.
     ptz_port: Option<u16>,
+    /// Off unless wanted: in many places people may be filmed, but not listened to.
+    #[serde(default)]
+    sound: bool,
     #[serde(default = "default_true")]
     enabled: bool,
 }
@@ -729,6 +734,7 @@ fn camera(
         },
         detect: detect.filter(|_| c.sub.is_some()),
         turning,
+        sound: c.sound,
         keep: KeepRules {
             all: c.keep_days,
             motion: c.keep_motion_days,

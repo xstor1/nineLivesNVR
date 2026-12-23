@@ -85,6 +85,7 @@ impl Input {
             name: &camera.name,
             stream,
             format: FrameFormat::SIMPLE,
+            sound: false,
         };
         receiver.run(&mut self).await;
     }

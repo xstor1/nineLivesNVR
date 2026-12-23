@@ -315,6 +315,7 @@ fn seen(result: Result<Glance, String>) -> Value {
         codec: glance.codec,
         width: u16::try_from(width).unwrap_or(u16::MAX),
         height: u16::try_from(height).unwrap_or(u16::MAX),
+        sound: None,
     };
     let sample = Sample {
         duration: 90_000,
@@ -331,6 +332,7 @@ fn seen(result: Result<Glance, String>) -> Value {
         "codec": info.codec,
         "width": width,
         "height": height,
+        "sound": glance.sound,
         "fps": (glance.fps * 10.0).round() / 10.0,
         // A video with a single picture, which any browser can show.
         "picture": BASE64_STANDARD.encode(Order::picture(video)),

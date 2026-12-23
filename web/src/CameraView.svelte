@@ -131,6 +131,9 @@
   /** The buttons that turn the camera are shown. */
   let turning = $state(false);
   let fullscreen = $state(false);
+  /** Somebody listens. Browsers want a click before they make a sound, so it is never on by itself. */
+  let listening = $state(false);
+  const sound = $derived(listening && camera.sound);
 
   let trimmed = false;
   $effect(() => {
@@ -469,6 +472,7 @@
     else if (press === "g") panel = true;
     else if (press === "l") goLive();
     else if (press === "f") toggleFullscreen();
+    else if (press === "m" && camera.sound) listening = !listening;
     else if (press === "s" && camera.newest_ms !== null) openSave();
     else if ((press === "i" || press === "o") && camera.newest_ms !== null) {
       if (!chosen) openSave();
@@ -505,6 +509,16 @@
   {/snippet}
   {#snippet actions()}
     {#if detected}<a class="button desk" href="#events?camera={name}">Events</a>{/if}
+    {#if camera.sound}
+      <button
+        class="button icon"
+        type="button"
+        aria-label="Sound"
+        title={listening ? "Switch the sound off" : "Listen"}
+        aria-pressed={listening}
+        onclick={() => (listening = !listening)}><Icon name={listening ? "loud" : "muted"} /></button
+      >
+    {/if}
     {#if camera.turns && !watches}
       <button
         class="button icon"
@@ -546,6 +560,7 @@
           camera={name}
           {target}
           {speed}
+          {sound}
           ontime={played}
           onend={(ms) => (repeat ? again() : play(ms + SECOND, { quiet: true }))}
           onmissing={missing}
@@ -571,7 +586,7 @@
             <LiveVideo camera={name} contain ratio={shape} bind:shown={smallShown} bind:status={small} />
           {/if}
           {#if full !== "unsupported"}
-            <LiveVideo camera={name} full contain ratio={shape} bind:shown={fullShown} bind:status={full} />
+            <LiveVideo camera={name} full contain {sound} ratio={shape} bind:shown={fullShown} bind:status={full} />
           {/if}
         {/key}
         {#if !smallShown && !fullShown}

@@ -16,6 +16,8 @@ export interface Camera {
   groups: string[];
   /** It can be turned from the page. */
   turns: boolean;
+  /** Its sound is recorded and can be heard. */
+  sound: boolean;
   state: "connecting" | "recording" | "waiting";
   error: string | null;
   /** Whole pictures are missing because data gets lost on the way. */

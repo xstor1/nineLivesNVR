@@ -15,6 +15,7 @@ use tokio::sync::{OwnedSemaphorePermit, mpsc};
 use tracing::{error, warn};
 
 use crate::shared::{CameraState, Shared, lock};
+use crate::sound::{Noise, Track};
 use media::mp4::{self, Sample, StreamInfo};
 
 /// Files stay within this time as long as the camera sends enough keyframes.
@@ -40,6 +41,7 @@ pub struct Frame {
 
 pub enum Message {
     Frame(Frame),
+    Sound(Noise),
     /// The connection ended.
     End,
 }
@@ -78,6 +80,7 @@ pub struct Writer {
     key_distance: i64,
     fragments: u32,
     lost_packets: i64,
+    sound: Track,
 }
 
 impl Writer {
@@ -99,6 +102,7 @@ impl Writer {
             key_distance: 0,
             fragments: 0,
             lost_packets: 0,
+            sound: Track::default(),
         }
     }
 
@@ -106,10 +110,20 @@ impl Writer {
         while let Some(message) = queue.blocking_recv() {
             match message {
                 Message::Frame(frame) => self.frame(frame),
+                Message::Sound(noise) => self.sound(noise),
                 Message::End => self.end_run(),
             }
         }
         self.end_run();
+    }
+
+    pub fn sound(&mut self, mut noise: Noise) {
+        drop(noise.space.take());
+        let wanted = self.info.as_ref().is_some_and(|i| i.sound.is_some());
+        if let Some(timeline) = self.timeline.as_ref().filter(|_| wanted) {
+            let said = noise.picture.map(|pts| timeline.media(pts));
+            self.sound.add(noise, timeline.position(), said);
+        }
     }
 
     pub fn frame(&mut self, mut frame: Frame) {
@@ -137,7 +151,8 @@ impl Writer {
 
         let started = self.segment_start();
         if let Some(start) = started
-            && self.should_split(to_ms(decode - start), frame.key)
+            && (frame.key && self.starts_blind()
+                || self.should_split(to_ms(decode - start), frame.key))
         {
             self.close_segment();
             let continues = self.timeline.as_mut().is_none_or(Timeline::correct);
@@ -172,6 +187,16 @@ impl Writer {
             Some(open) => Some(open.segment.media_start),
             None if self.samples.is_empty() => None,
             None => Some(self.samples_start),
+        }
+    }
+
+    /// Whether the current segment begins with frames that nobody can decode. What
+    /// follows would be lost for viewers if it stayed in the same file.
+    fn starts_blind(&self) -> bool {
+        match (&self.open, self.samples.first()) {
+            (Some(open), _) => !open.segment.key,
+            (None, Some(first)) => !first.key,
+            (None, None) => false,
         }
     }
 
@@ -210,6 +235,7 @@ impl Writer {
             self.last_end_ms = Some(timeline.wall_ms(self.samples_start));
         }
         self.recent.clear();
+        self.sound = Track::default();
         self.last_key = None;
         self.key_distance = 0;
     }
@@ -275,7 +301,14 @@ impl Writer {
         self.samples_bytes = 0;
         let duration: i64 = samples.iter().map(|s| i64::from(s.duration)).sum();
         self.fragments += 1;
-        let data = mp4::fragment(self.fragments, self.samples_start, &samples);
+        let sound = std::mem::take(&mut self.sound.samples);
+        let data = mp4::fragment_with_sound(
+            self.fragments,
+            self.samples_start,
+            &samples,
+            self.sound.start,
+            &sound,
+        );
         let mut failures = 0;
         while let Err(e) = self.store(&data, duration, samples[0].key) {
             failures += 1;
@@ -369,7 +402,7 @@ impl Writer {
                 bytes,
                 init_len: bytes,
                 key,
-                codec: info.codec.clone(),
+                codec: info.codecs(),
                 width: i64::from(info.width),
                 height: i64::from(info.height),
                 ..Segment::default()
@@ -413,6 +446,7 @@ pub(crate) mod tests {
             codec: "avc1.640033".into(),
             width: 3840,
             height: 2160,
+            sound: None,
         }
     }
 
@@ -504,6 +538,63 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn sound_is_stored_with_its_pictures() {
+        let mut f = Fixture::new();
+        let with_sound = StreamInfo {
+            sound: Some(mp4::Sound {
+                entry: b"\0\0\0\x08mp4a".to_vec(),
+                codec: "mp4a.40.2".into(),
+            }),
+            ..info()
+        };
+        let noise = |i: i64| Noise {
+            pts: 5_000_000 + i * 1024,
+            length: 1024,
+            rate: 16_000,
+            picture: None,
+            data: vec![9; 50],
+            space: None,
+        };
+        let mut heard = 0;
+        for i in 0..250 {
+            let mut frame = f.message(i % 10 == 0);
+            if i == 0 {
+                frame.info = Some(Arc::new(with_sound.clone()));
+            }
+            f.writer.frame(frame);
+            // 16 kHz: a piece takes 64 ms.
+            while heard * 64 < f.pts_ms {
+                f.writer.sound(noise(heard));
+                heard += 1;
+            }
+            f.pts_ms += 100;
+            f.wait(100);
+        }
+        f.writer.end_run();
+        let list = f.segments();
+        assert_eq!(list.len(), 3);
+        assert!(list.iter().all(|s| s.codec == "avc1.640033,mp4a.40.2"));
+        f.check(&list);
+        // Cut out again, both are as long as each other.
+        let files: Vec<_> = list
+            .iter()
+            .map(|s| (s.path(f.dir.path()), s.clone()))
+            .collect();
+        let clip = media::Clip::cut(&files, T0 + 8_000, T0 + 12_000);
+        let clip = clip.unwrap().unwrap();
+        assert_eq!((clip.start_ms, clip.end_ms), (T0 + 8_000, T0 + 12_000));
+        let all: u64 = clip.sources.iter().map(|s| s.len).sum();
+        let sound = all - 40 * 1000;
+        assert!((61 * 50..=63 * 50).contains(&sound), "{sound}");
+
+        // Where none was announced, it is not even kept.
+        let mut f = Fixture::new();
+        f.play(5, 10);
+        f.writer.sound(noise(0));
+        assert!(f.writer.sound.samples.is_empty());
+    }
+
+    #[test]
     fn segments_begin_at_keyframes_and_follow_each_other() {
         let mut f = Fixture::new();
         f.play(250, 20);
@@ -539,6 +630,28 @@ pub(crate) mod tests {
         assert_eq!((list[0].key, list[1].key), (true, false));
         assert!(list[0].continues_in(&list[1]));
         f.check(&list);
+    }
+
+    #[test]
+    fn the_first_keyframe_begins_a_file_even_if_it_comes_late() {
+        // Some servers begin to send wherever the video is just now.
+        for (blind, first) in [(3, 300), (15, 1500)] {
+            let mut f = Fixture::new();
+            f.play(1, 10_000);
+            f.writer.pending.as_mut().unwrap().key = false;
+            for _ in 1..blind {
+                let frame = f.message(false);
+                f.writer.frame(frame);
+                f.pts_ms += 100;
+                f.wait(100);
+            }
+            f.play(40, 20);
+            f.writer.end_run();
+            let list = f.segments();
+            assert_eq!(times(&list), [(0, first), (first, 4000)]);
+            assert_eq!((list[0].key, list[1].key), (false, true));
+            f.check(&list);
+        }
     }
 
     #[test]

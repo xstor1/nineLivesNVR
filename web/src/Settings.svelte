@@ -157,6 +157,7 @@
     ["P N", "Previous and next event"],
     ["S", "Save video or picture"],
     ["I O", "Start and end of what is saved"],
+    ["M", "Sound on or off"],
     ["F", "Full screen"],
     ["1 to 99", "Show the camera with this number"],
     ["Esc", "Back to the page before"],

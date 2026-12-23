@@ -8,7 +8,7 @@ searches and describes what it has found.
 It has seen a real camera only for minutes, and tests longer than minutes are still to be done. See [docs/STATUS.md](docs/STATUS.md).
 
 - **Recording comes first.** `nvr record` is a process of its own. Nothing the web or the detection
-  does can interrupt it. Video is stored as the camera sends it, H.264 or H.265, without audio.
+  does can interrupt it. Video is stored as the camera sends it, H.264 or H.265, with sound if you want it.
 - **Power cuts cost seconds.** Files are written in one-second fragments that stay playable. The index is
   rebuilt from the files if it is lost.
 - **Detection stays on the graphics card.** Pictures are decoded, scaled and analysed there, in batches over all

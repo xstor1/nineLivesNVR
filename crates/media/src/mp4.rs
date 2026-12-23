@@ -1,4 +1,4 @@
-//! Writes and checks fragmented MP4 files with a single video track.
+//! Writes and checks fragmented MP4 files: a video track and, if wanted, sound.
 
 use std::fs::File;
 use std::io;
@@ -15,6 +15,24 @@ pub struct StreamInfo {
     pub codec: String,
     pub width: u16,
     pub height: u16,
+    pub sound: Option<Sound>,
+}
+
+/// The same for the sound that belongs to a video.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sound {
+    pub entry: Vec<u8>,
+    pub codec: String,
+}
+
+impl StreamInfo {
+    /// Everything that is in the file, as in the `codecs` parameter.
+    pub fn codecs(&self) -> String {
+        match &self.sound {
+            Some(sound) => format!("{},{}", self.codec, sound.codec),
+            None => self.codec.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,19 +69,48 @@ pub(crate) fn boxed(out: &mut Vec<u8>, kind: &[u8; 4], content: impl FnOnce(&mut
     out[start..start + 4].copy_from_slice(&len.to_be_bytes());
 }
 
-/// The track is a video.
-pub(crate) fn handler(out: &mut Vec<u8>) {
+/// The video is the first track of each file, the sound the second.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kind {
+    Video,
+    Sound,
+}
+
+impl Kind {
+    pub fn number(self) -> u32 {
+        match self {
+            Self::Video => 1,
+            Self::Sound => 2,
+        }
+    }
+    /// How loud the track is, as `tkhd` wants it.
+    pub fn volume(self) -> u32 {
+        match self {
+            Self::Video => 0,
+            Self::Sound => 0x0100_0000,
+        }
+    }
+}
+
+pub(crate) fn handler(out: &mut Vec<u8>, kind: Kind) {
+    let (short, name) = match kind {
+        Kind::Video => (b"vide", b"video\0"),
+        Kind::Sound => (b"soun", b"sound\0"),
+    };
     boxed(out, b"hdlr", |o| {
         put(o, &[0, 0]);
-        o.extend_from_slice(b"vide");
+        o.extend_from_slice(short);
         put(o, &[0, 0, 0]);
-        o.extend_from_slice(b"video\0");
+        o.extend_from_slice(name);
     });
 }
 
 /// The frames are in the same file.
-pub(crate) fn media_information(out: &mut Vec<u8>) {
-    boxed(out, b"vmhd", |o| put(o, &[1, 0, 0]));
+pub(crate) fn media_information(out: &mut Vec<u8>, kind: Kind) {
+    match kind {
+        Kind::Video => boxed(out, b"vmhd", |o| put(o, &[1, 0, 0])),
+        Kind::Sound => boxed(out, b"smhd", |o| put(o, &[0, 0])),
+    }
     boxed(out, b"dinf", |o| {
         boxed(o, b"dref", |o| {
             put(o, &[0, 1]);
@@ -82,80 +129,144 @@ pub fn header(info: &StreamInfo) -> Vec<u8> {
         o.extend_from_slice(b"iso6\0\0\0\0iso6mp41");
     });
     boxed(&mut out, b"free", |o| {
-        o.extend_from_slice(info.codec.as_bytes())
+        o.extend_from_slice(info.codecs().as_bytes())
     });
     boxed(&mut out, b"moov", |o| {
         boxed(o, b"mvhd", |o| {
             put(o, &[0, 0, 0, timescale, 0, 0x0001_0000, 0x0100_0000, 0, 0]);
             put(o, &MATRIX);
-            put(o, &[0, 0, 0, 0, 0, 0, 2]);
+            let next = if info.sound.is_some() { 3 } else { 2 };
+            put(o, &[0, 0, 0, 0, 0, 0, next]);
         });
-        boxed(o, b"trak", |o| {
-            boxed(o, b"tkhd", |o| {
-                put(o, &[3, 0, 0, 1, 0, 0, 0, 0, 0, 0]);
-                put(o, &MATRIX);
-                put(o, &[width << 16, height << 16]);
-            });
-            boxed(o, b"mdia", |o| {
-                // 0x55c4 is the language code "und".
-                boxed(o, b"mdhd", |o| {
-                    put(o, &[0, 0, 0, timescale, 0, 0x55c4_0000])
-                });
-                handler(o);
-                boxed(o, b"minf", |o| {
-                    media_information(o);
-                    boxed(o, b"stbl", |o| {
-                        boxed(o, b"stsd", |o| {
-                            put(o, &[0, 1]);
-                            o.extend_from_slice(&info.entry);
-                        });
-                        boxed(o, b"stts", |o| put(o, &[0, 0]));
-                        boxed(o, b"stsc", |o| put(o, &[0, 0]));
-                        boxed(o, b"stsz", |o| put(o, &[0, 0, 0]));
-                        boxed(o, b"stco", |o| put(o, &[0, 0]));
-                    });
-                });
-            });
-        });
+        empty_track(o, Kind::Video, &info.entry, width << 16, height << 16);
+        if let Some(sound) = &info.sound {
+            empty_track(o, Kind::Sound, &sound.entry, 0, 0);
+        }
         boxed(o, b"mvex", |o| {
             boxed(o, b"trex", |o| put(o, &[0, 1, 1, 0, 0, 0]));
+            if info.sound.is_some() {
+                boxed(o, b"trex", |o| put(o, &[0, 2, 1, 0, 0, 0]));
+            }
         });
     });
     out
 }
 
-/// One `moof` + `mdat` pair. `start` is the decode time of the first sample.
-pub fn fragment(number: u32, start: i64, samples: &[Sample]) -> Vec<u8> {
-    let size: usize = samples.iter().map(|s| s.data.len()).sum();
-    let mut out = Vec::with_capacity(size + 128 + samples.len() * 16);
-    let mut data_offset_at = 0;
-    boxed(&mut out, b"moof", |o| {
-        boxed(o, b"mfhd", |o| put(o, &[0, number]));
-        boxed(o, b"traf", |o| {
-            boxed(o, b"tfhd", |o| put(o, &[0x0002_0000, 1]));
-            boxed(o, b"tfdt", |o| {
-                put(o, &[0x0100_0000]);
-                o.extend_from_slice(&start.to_be_bytes());
+/// Describes a track whose samples are in the fragments.
+fn empty_track(out: &mut Vec<u8>, kind: Kind, entry: &[u8], width: u32, height: u32) {
+    let timescale = length(usize::try_from(TICKS_PER_S).unwrap_or(0));
+    boxed(out, b"trak", |o| {
+        boxed(o, b"tkhd", |o| {
+            put(o, &[3, 0, 0, kind.number(), 0, 0, 0, 0, 0, kind.volume()]);
+            put(o, &MATRIX);
+            put(o, &[width, height]);
+        });
+        boxed(o, b"mdia", |o| {
+            // 0x55c4 is the language code "und".
+            boxed(o, b"mdhd", |o| {
+                put(o, &[0, 0, 0, timescale, 0, 0x55c4_0000])
             });
-            boxed(o, b"trun", |o| {
-                put(o, &[0x0100_0f01, length(samples.len())]);
-                data_offset_at = o.len();
-                put(o, &[0]);
-                for s in samples {
-                    let flags = if s.key { KEY_FLAGS } else { OTHER_FLAGS };
-                    put(o, &[s.duration, length(s.data.len()), flags]);
-                    o.extend_from_slice(&s.offset.to_be_bytes());
-                }
+            handler(o, kind);
+            boxed(o, b"minf", |o| {
+                media_information(o, kind);
+                boxed(o, b"stbl", |o| {
+                    boxed(o, b"stsd", |o| {
+                        put(o, &[0, 1]);
+                        o.extend_from_slice(entry);
+                    });
+                    boxed(o, b"stts", |o| put(o, &[0, 0]));
+                    boxed(o, b"stsc", |o| put(o, &[0, 0]));
+                    boxed(o, b"stsz", |o| put(o, &[0, 0, 0]));
+                    boxed(o, b"stco", |o| put(o, &[0, 0]));
+                });
             });
         });
     });
-    let data_offset = length(out.len() + 8);
-    out[data_offset_at..data_offset_at + 4].copy_from_slice(&data_offset.to_be_bytes());
+}
+
+/// One `moof` + `mdat` pair. `start` is the decode time of the first sample.
+pub fn fragment(number: u32, start: i64, samples: &[Sample]) -> Vec<u8> {
+    fragment_with_sound(number, start, samples, 0, &[])
+}
+
+/// The same with sound, which follows the video inside of `mdat`.
+pub fn fragment_with_sound(
+    number: u32,
+    start: i64,
+    samples: &[Sample],
+    sound_start: i64,
+    sound: &[Sample],
+) -> Vec<u8> {
+    let bytes = |list: &[Sample]| list.iter().map(|s| s.data.len()).sum::<usize>();
+    let size = bytes(samples) + bytes(sound);
+    let count = samples.len() + sound.len();
+    let mut out = Vec::with_capacity(size + 256 + count * 16);
+    // Where the places of the data belong, and how far behind the first they are.
+    let mut places = Vec::with_capacity(2);
+    boxed(&mut out, b"moof", |o| {
+        boxed(o, b"mfhd", |o| put(o, &[0, number]));
+        places.push((fragment_track(o, Kind::Video, start, samples), 0));
+        if !sound.is_empty() {
+            let at = fragment_track(o, Kind::Sound, sound_start, sound);
+            places.push((at, bytes(samples)));
+        }
+    });
+    let first = out.len() + 8;
+    for (at, behind) in places {
+        out[at..at + 4].copy_from_slice(&length(first + behind).to_be_bytes());
+    }
     boxed(&mut out, b"mdat", |o| {
-        for s in samples {
+        for s in samples.iter().chain(sound) {
             o.extend_from_slice(&s.data);
         }
     });
+    out
+}
+
+/// Returns the position of the number that says where the data begin.
+fn fragment_track(out: &mut Vec<u8>, kind: Kind, start: i64, samples: &[Sample]) -> usize {
+    let mut data_offset_at = 0;
+    boxed(out, b"traf", |o| {
+        boxed(o, b"tfhd", |o| put(o, &[0x0002_0000, kind.number()]));
+        boxed(o, b"tfdt", |o| {
+            put(o, &[0x0100_0000]);
+            o.extend_from_slice(&start.to_be_bytes());
+        });
+        boxed(o, b"trun", |o| {
+            put(o, &[0x0100_0f01, length(samples.len())]);
+            data_offset_at = o.len();
+            put(o, &[0]);
+            for s in samples {
+                let flags = if s.key { KEY_FLAGS } else { OTHER_FLAGS };
+                put(o, &[s.duration, length(s.data.len()), flags]);
+                o.extend_from_slice(&s.offset.to_be_bytes());
+            }
+        });
+    });
+    data_offset_at
+}
+
+/// A file header without the sound, for a file that will have none.
+fn silent(header: &[u8]) -> Vec<u8> {
+    fn copy(data: &[u8], out: &mut Vec<u8>) {
+        let mut seen: Vec<&[u8]> = Vec::new();
+        for (kind, body) in boxes(data) {
+            // The first of each kind belongs to the video.
+            if matches!(kind, b"trak" | b"trex") && seen.contains(&kind) {
+                continue;
+            }
+            seen.push(kind);
+            let Ok(name) = <&[u8; 4]>::try_from(kind) else {
+                continue;
+            };
+            boxed(out, name, |o| match name {
+                b"moov" | b"mvex" => copy(body, o),
+                _ => o.extend_from_slice(body),
+            });
+        }
+    }
+    let mut out = Vec::with_capacity(header.len());
+    copy(header, &mut out);
     out
 }
 
@@ -187,6 +298,7 @@ pub fn first_picture(file: &File) -> io::Result<Option<Vec<u8>>> {
                 }
                 let mut out = vec![0; usize::try_from(header).unwrap_or(0)];
                 file.read_exact_at(&mut out, 0)?;
+                let mut out = silent(&out);
                 let Some(data) = read(file, &picture)? else {
                     break;
                 };
@@ -253,22 +365,25 @@ pub(crate) fn read(file: &File, b: &BoxAt) -> io::Result<Option<Vec<u8>>> {
     Ok(Some(data))
 }
 
-/// Content of the first box found by following `path`.
-pub(crate) fn find<'a>(mut data: &'a [u8], path: &[&[u8; 4]]) -> Option<&'a [u8]> {
-    let (kind, rest) = path.split_first()?;
-    while data.len() >= 8 {
+/// Boxes one after another: name and content. Ends where the data make no sense.
+pub(crate) fn boxes(mut data: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
+    std::iter::from_fn(move || {
         let len = usize::try_from(number(data, 0)?).ok()?;
-        let body = data.get(8..len)?;
-        if data.get(4..8)? == kind.as_slice() {
-            return if rest.is_empty() {
-                Some(body)
-            } else {
-                find(body, rest)
-            };
-        }
+        let found = (data.get(4..8)?, data.get(8..len)?);
         data = data.get(len..)?;
+        Some(found)
+    })
+}
+
+/// Content of the first box found by following `path`.
+pub(crate) fn find<'a>(data: &'a [u8], path: &[&[u8; 4]]) -> Option<&'a [u8]> {
+    let (kind, rest) = path.split_first()?;
+    let (_, body) = boxes(data).find(|(name, _)| *name == kind.as_slice())?;
+    if rest.is_empty() {
+        Some(body)
+    } else {
+        find(body, rest)
     }
-    None
 }
 
 pub(crate) fn number(data: &[u8], at: usize) -> Option<u32> {
@@ -354,6 +469,17 @@ mod tests {
             codec: "avc1.640033".into(),
             width: 3840,
             height: 2160,
+            sound: None,
+        }
+    }
+
+    fn info_with_sound() -> StreamInfo {
+        StreamInfo {
+            sound: Some(Sound {
+                entry: b"\0\0\0\x08mp4a".to_vec(),
+                codec: "mp4a.40.2".into(),
+            }),
+            ..info()
         }
     }
 
@@ -411,6 +537,40 @@ mod tests {
             (c.codec.as_str(), c.width, c.height),
             ("avc1.640033", 3840, 2160)
         );
+    }
+
+    #[test]
+    fn sound_changes_nothing_for_who_wants_the_video() {
+        let head = header(&info_with_sound());
+        let noise = Sample {
+            duration: 5760,
+            data: vec![3; 40],
+            ..sample(true)
+        };
+        let pictures = [sample(true), sample(false)];
+        let one = fragment_with_sound(1, 90_000, &pictures, 88_000, &[noise.clone(), noise]);
+        let c = scan(&file(&[&head, &one])).unwrap().unwrap();
+        assert_eq!((c.start, c.duration, c.key), (90_000, 12_000, true));
+        assert_eq!(c.bytes, (head.len() + one.len()) as u64);
+        assert_eq!(c.codec, "avc1.640033,mp4a.40.2");
+
+        // Both kinds of data are where the tables say.
+        let moof = find(&one, &[b"moof"]).unwrap();
+        let places: Vec<_> = boxes(moof)
+            .filter(|(name, _)| name == b"traf")
+            .map(|(_, traf)| number(find(traf, &[b"trun"]).unwrap(), 8).unwrap() as usize)
+            .collect();
+        assert_eq!(places.len(), 2);
+        assert_eq!(one[places[0]..places[1]], [7; 200]);
+        assert_eq!(one[places[1]..], [3; 80]);
+
+        // A single picture has no sound, and does not promise any.
+        let picture = first_picture(&file(&[&head, &one])).unwrap().unwrap();
+        assert!(picture.starts_with(&silent(&head)));
+        let moov = find(&picture, &[b"moov"]).unwrap();
+        assert_eq!(boxes(moov).filter(|(name, _)| name == b"trak").count(), 1);
+        let mvex = find(moov, &[b"mvex"]).unwrap();
+        assert_eq!(boxes(mvex).count(), 1);
     }
 
     #[test]

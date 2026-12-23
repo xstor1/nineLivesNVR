@@ -221,7 +221,9 @@ tried, because the browser used for the test does not support it. How the design
 - The 24-hour and 72-hour tests. "Runs for weeks" is therefore a goal, not a finding.
 - Detection at night, in rain and with insects. The simulated cameras show daylight and indoor scenes.
 - The numbers that decide when an event begins and ends were chosen by eye on MEVA clips.
-- Audio is not recorded.
+- Sound is recorded only if the camera sends AAC. It has been tried with a simulated camera that flashes and beeps
+  at the same moment, not with a real one. Picture and sound were as far apart as an independent receiver found them.
+- Playback pauses for a moment where the sound of a camera was switched on or off, because the player starts anew.
 - Searching and descriptions have been looked at by eye on four cameras. How often they are right on pictures from
   security cameras is not known.
 - UDP cameras can lose single frames when the computer is overloaded. A larger receive buffer needs a system

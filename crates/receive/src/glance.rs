@@ -17,10 +17,13 @@ pub struct Glance {
     pub fps: f64,
     /// The first keyframe, as MP4 files have it.
     pub picture: Vec<u8>,
+    /// Whether there is sound that can be recorded.
+    pub sound: bool,
 }
 
 #[derive(Default)]
 struct Visit {
+    sound: bool,
     parameters: Option<(Vec<u8>, String, (u32, u32))>,
     picture: Option<Vec<u8>>,
     /// When the first picture came and what time it bears.
@@ -31,6 +34,10 @@ struct Visit {
 
 impl Sink for Visit {
     fn connecting(&mut self) {}
+
+    fn hears(&mut self, parameters: Option<&AudioParameters>) {
+        self.sound = parameters.is_some();
+    }
 
     async fn frame(
         &mut self,
@@ -76,6 +83,7 @@ impl Visit {
                 0.0
             },
             picture: self.picture?,
+            sound: self.sound,
         })
     }
 }
@@ -87,10 +95,15 @@ pub async fn glance(stream: &Stream) -> Result<Glance, String> {
         name: "trial",
         stream,
         format: FrameFormat::MP4,
+        sound: true,
     };
     let sessions = Arc::new(SessionGroup::default());
     let mut visit = Visit::default();
-    let ended = timeout(LONGEST, receiver.receive(&sessions, &mut visit)).await;
+    let ended = timeout(
+        LONGEST,
+        receiver.receive(&sessions, &mut visit, &mut Hearing::default()),
+    )
+    .await;
     match ended {
         Ok(Failure::Temporary(text) | Failure::Unsupported(text)) => Err(text),
         Ok(Failure::Stopped) | Err(_) => visit

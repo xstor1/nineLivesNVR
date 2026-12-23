@@ -5,14 +5,16 @@ use std::sync::Arc;
 use config::Camera;
 use index::State;
 use receive::{
-    Arrival, DAMAGED, Failure, FrameFormat, Receiver, Sink, VideoFrame, VideoParameters,
+    Arrival, AudioFrame, AudioParameters, DAMAGED, Failure, FrameFormat, Receiver, Sink,
+    VideoFrame, VideoParameters,
 };
 use tokio::sync::{Semaphore, mpsc};
 use tracing::info;
 
 use crate::shared::CameraState;
+use crate::sound::Noise;
 use crate::writer::{Frame, Message};
-use media::mp4::StreamInfo;
+use media::mp4::{Sound, StreamInfo};
 
 /// Queue in front of the writer, about half a minute of a 4K camera.
 pub const QUEUE_KB: usize = 32 << 10;
@@ -25,6 +27,8 @@ pub struct Recording {
     pub space: Arc<Semaphore>,
     /// Keyframes of this connection.
     pub keyframes: u32,
+    /// What this connection says about its sound.
+    pub sound: Option<Sound>,
 }
 
 impl Recording {
@@ -35,6 +39,7 @@ impl Recording {
             name: &camera.name,
             stream: &camera.main,
             format: FrameFormat::MP4,
+            sound: camera.sound,
         };
         receiver.run(&mut self).await;
     }
@@ -43,6 +48,7 @@ impl Recording {
 impl Sink for Recording {
     fn connecting(&mut self) {
         self.keyframes = 0;
+        self.sound = None;
         self.state.enter(State::Connecting);
         self.state.update(|s| s.connections += 1);
     }
@@ -50,6 +56,31 @@ impl Sink for Recording {
     fn incomplete(&mut self) {
         self.state
             .update(|s| s.error = Some("waiting for video parameters".into()));
+    }
+
+    fn hears(&mut self, parameters: Option<&AudioParameters>) {
+        self.sound = parameters.and_then(|p| {
+            Some(Sound {
+                entry: p.mp4_sample_entry().build().ok()?,
+                codec: p.rfc6381_codec()?.to_owned(),
+            })
+        });
+    }
+
+    async fn sound(&mut self, frame: AudioFrame, picture: Option<i64>) -> Result<(), Failure> {
+        let data = frame.data().to_vec();
+        let kilobytes = u32::try_from((data.len() / 1024 + 1).min(QUEUE_KB)).unwrap_or(1);
+        let space = self.space.clone().acquire_many_owned(kilobytes).await;
+        let noise = Noise {
+            pts: frame.timestamp().timestamp(),
+            length: frame.frame_length().get(),
+            rate: frame.timestamp().clock_rate().get(),
+            picture,
+            data,
+            space: Some(space.map_err(|_| Failure::Stopped)?),
+        };
+        let sent = self.queue.send(Message::Sound(noise)).await;
+        sent.map_err(|_| Failure::Stopped)
     }
 
     /// Waits while the queue is full. The camera is then no longer read, which
@@ -73,14 +104,15 @@ impl Sink for Recording {
                     codec: p.rfc6381_codec().to_owned(),
                     width: u16::try_from(width).unwrap_or(u16::MAX),
                     height: u16::try_from(height).unwrap_or(u16::MAX),
+                    sound: self.sound.clone(),
                 }))
             }
         };
         if let Some(info) = &info {
-            info!(camera = %self.camera.name, "recording {} {}x{}", info.codec, info.width, info.height);
+            info!(camera = %self.camera.name, "recording {} {}x{}", info.codecs(), info.width, info.height);
             self.state.update(|s| {
                 s.error = None;
-                s.codec.clone_from(&info.codec);
+                s.codec = info.codecs();
                 s.width = i64::from(info.width);
                 s.height = i64::from(info.height);
             });
