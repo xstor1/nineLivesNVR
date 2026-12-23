@@ -4,6 +4,7 @@
   import AreaPicker from "./AreaPicker.svelte";
   import Cat from "./Cat.svelte";
   import {
+    choiceAddress,
     choiceQuery,
     hasRecording,
     isDoubtful,
@@ -32,6 +33,7 @@
   import Player from "./Player.svelte";
   import SaveBar from "./SaveBar.svelte";
   import { around, aroundEvent, fitting, type Grip, moveEnd, moveStart } from "./save.ts";
+  import { keepSpot, spotName } from "./spot.ts";
   import { isOffline, lastSeen, offlineSince, present, summary, trouble } from "./status.ts";
   import TimeBar from "./TimeBar.svelte";
   import {
@@ -248,10 +250,13 @@
     picking = false;
     part = undefined;
   }
+  let partBox = $state<HTMLElement>();
   function drawPart() {
     zoom = WHOLE;
     picking = true;
     turning = false;
+    // On a phone, the button is far below the picture.
+    if ((box?.getBoundingClientRect().top ?? 0) < 0) window.scrollTo({ top: 0, behavior: "smooth" });
   }
   const toggleSearch = () => (picking || part ? endSearch() : drawPart());
   $effect(() => {
@@ -498,16 +503,31 @@
   function trimEnded(grip: Grip) {
     if (repeat && grip !== "end") again();
   }
+  const ALL: Part = { x: 0, y: 0, w: 1, h: 1 };
   /** As large as the camera sends it, and never squeezed. */
-  async function picture(): Promise<Blob | undefined> {
+  async function picture(of: Part = ALL, quality = 0.95, longest = Infinity): Promise<Blob | undefined> {
     const videos = [...(box?.querySelectorAll<HTMLVideoElement>(".screen video") ?? [])];
     const video = videos.findLast((v) => v.videoWidth > 0 && v.readyState >= 2);
     if (!video) return undefined;
     const canvas = document.createElement("canvas");
-    canvas.width = shape ? Math.round(video.videoHeight * shape) : video.videoWidth;
-    canvas.height = video.videoHeight;
-    canvas.getContext("2d")?.drawImage(video, 0, 0, canvas.width, canvas.height);
-    return new Promise((done) => canvas.toBlob((blob) => done(blob ?? undefined), "image/jpeg", 0.95));
+    const [w, h] = [video.videoWidth, video.videoHeight];
+    const [width, height] = [(shape ? h * shape : w) * of.w, h * of.h];
+    const scale = Math.min(longest / Math.max(width, height), 1);
+    [canvas.width, canvas.height] = [Math.max(Math.round(width * scale), 1), Math.max(Math.round(height * scale), 1)];
+    canvas.getContext("2d")?.drawImage(video, of.x * w, of.y * h, of.w * w, of.h * h, 0, 0, canvas.width, canvas.height);
+    return new Promise((done) => canvas.toBlob((blob) => done(blob ?? undefined), "image/jpeg", quality));
+  }
+  /** Whatever is in the drawn part, on all cameras. Nobody has to have detected it. The model sees it small anyway. */
+  async function findAlike() {
+    const blob = part && (await picture(part, 0.9, 1024));
+    if (!blob) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const spot = spotName(name, live ? now : at);
+      keepSpot(spot, String(reader.result));
+      location.hash = `#events${choiceAddress({ objects: [], cameras: [], spot })}`;
+    };
+    reader.readAsDataURL(blob);
   }
 
   function toggleFullscreen() {
@@ -747,6 +767,11 @@
         </p>
         {#if !picking}
           <button class="button desk" type="button" onclick={drawPart}>Draw again</button>
+          {#if overview.analyzer?.search}
+            <button class="button desk" type="button" aria-label="Find what looks like this" title="Find what looks like this, on all cameras" onclick={findAlike}
+              ><Icon name="similar" size={18} />Find similar</button
+            >
+          {/if}
           {#if detected}
             <button class="button" type="button" aria-label="Previous motion" onclick={() => stepMotion(-1)}><Icon name="back" size={18} /></button>
             <button class="button" type="button" aria-label="Next motion" disabled={live} onclick={() => stepMotion(1)}
@@ -756,6 +781,12 @@
         {/if}
         <button class="button" type="button" aria-label="End the search" title="End the search" onclick={endSearch}><Icon name="close" size={18} /></button>
       </div>
+      {#if !picking}
+        <div class="next">
+          <button class="button" type="button" onclick={() => partBox?.scrollIntoView({ behavior: "smooth", block: "start" })}>Show pictures</button>
+          {#if overview.analyzer?.search}<button class="button" type="button" onclick={findAlike}>Find similar</button>{/if}
+        </div>
+      {/if}
     {:else if detected}
       <div class="about">
         <p>
@@ -895,7 +926,8 @@
 
   {#if part && !picking}
     {#key part}
-      <PartResults
+      <div class="results" bind:this={partBox}>
+        <PartResults
         camera={name}
         {part}
         {range}
@@ -906,8 +938,10 @@
         onplay={(ms) => {
           playing = true;
           void play(Math.max(ms, 0), { quiet: true });
+          if ((box?.getBoundingClientRect().top ?? 0) < 0) window.scrollTo({ top: 0, behavior: "smooth" });
         }}
-      />
+        />
+      </div>
     {/key}
   {:else}
     <nav class="card" aria-label="Cameras" bind:this={strip}>
@@ -1242,7 +1276,24 @@
       font-size: 13px;
     }
   }
+  /* Beside the picture there is room for both. */
+  .next {
+    display: none;
+  }
+  .results {
+    display: contents;
+  }
   @media (max-width: 760px) {
+    .next {
+      display: grid;
+      grid-auto-columns: 1fr;
+      grid-auto-flow: column;
+      gap: 8px;
+      padding: 0 13px 12px;
+    }
+    .results {
+      display: block;
+    }
     .desk {
       display: none;
     }

@@ -4,7 +4,16 @@ import { type Mode, modeName, modeText, morning, PAUSES } from "./mode.ts";
 import { DAY } from "./time.ts";
 
 const at = (day: number, h: number, m = 0) => new Date(2026, 11, day, h, m).getTime();
-const mode = (more: Partial<Mode> = {}): Mode => ({ away: false, since_ms: 0, quiet_until_ms: null, matters: true, ...more });
+const mode = (more: Partial<Mode> = {}): Mode => ({
+  away: false,
+  since_ms: 0,
+  quiet_until_ms: null,
+  matters: true,
+  by: "hand",
+  left_ms: null,
+  past_ms: null,
+  ...more,
+});
 
 test("morning is the next one", () => {
   assert.equal(morning(at(5, 22)), at(6, 7));

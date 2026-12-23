@@ -42,7 +42,8 @@ them. Cameras are added on the page: enter the address and the login, and *Find 
 - **Records what the camera sends**, unchanged, H.264 or H.265, with sound if you want it. Recordings stay as long as
   there is space, and those with events can stay longer.
 - **Finds people, cars, bicycles, motorcycles, dogs and cats**, in zones and with ignored areas you draw on the picture.
-- **Searches by a description**, such as "person with a red backpack", in English, or for events that look like another.
+- **Searches by a description**, such as "person with a red backpack", in English, or for what looks like an event or
+  like anything you draw around. Say what is the same, and see where it was and when.
 - **Searches a part of the picture:** draw over a door or a car and see every time something moved there, or when the car
   came and when it was gone, with pictures from before and after.
 - **Describes events in a sentence** with a language model that runs on your card, and has it doubt wrong detections.
@@ -50,7 +51,8 @@ them. Cameras are added on the page: enter the address and the login, and *Find 
 - **Reads number plates and recognises people** you have added. Both are off until you switch them on. Recognising people
   is still weak: in one home more than half of the faces got no name, and some the wrong one.
 - **Tells you** on your phone through [ntfy](https://ntfy.sh), by a webhook, or through MQTT, where Home Assistant finds the
-  cameras by itself. Other things at home than away, if you like. It also tells you when a camera has stopped working.
+  cameras by itself. Other things at home than away, if you like: it notices when
+  the last phone has left the Wi-Fi. A new rule is tried on the last week first, so you know how often it would ring. It also tells you when a camera has stopped working.
 - **Plays back with a time bar** that shows pictures while you move over it, up to eight times faster, and shows what the
   other cameras saw at that moment. Or play them together: quiet times are left out, and the camera that sees something
   becomes large by itself. Any part can be saved as MP4, from all of them at once, faster as well.

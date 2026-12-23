@@ -1,11 +1,12 @@
 <script lang="ts">
   /** Which events and failures are sent to whom. */
-  import type { Overview } from "./api.ts";
-  import { type ObjectName, OBJECTS } from "./events.ts";
-  import { formOfRule, patchOfRule, type Rule, type RuleForm, secretTopic, summary, WHEN, wrongInRule } from "./messages.ts";
+  import { type Overview, thumbnailUrl } from "./api.ts";
+  import { eventLink, nameOf, type ObjectName, OBJECTS } from "./events.ts";
+  import { type Rehearsal, rehearsalText } from "./home.ts";
+  import { formOfRule, patchOfRule, type Rule, type RuleForm, secretTopic, summary, trialOfRule, WHEN, wrongInRule } from "./messages.ts";
   import { time } from "./now.svelte.ts";
   import type { General } from "./settings.ts";
-  import { removeRule, saveRule, sentence, tryRule } from "./setup.ts";
+  import { rehearse, removeRule, saveRule, sentence, tryRule } from "./setup.ts";
   import Switch from "./Switch.svelte";
   import { moment } from "./time.ts";
 
@@ -36,6 +37,22 @@
   $effect(() => {
     unsaved = changed && !busy;
     return () => void (unsaved = false);
+  });
+
+  /** What it would have sent until now, while it is being set up. */
+  let past = $state.raw<Rehearsal>();
+  const trying = $derived(form && JSON.stringify(trialOfRule(form, place.timezone)));
+  $effect(() => {
+    if (!trying) return void (past = undefined);
+    const [rule, stop] = [JSON.parse(trying), new AbortController()];
+    // While somebody still types or chooses, nobody asks.
+    const soon = setTimeout(() => {
+      rehearse(rule).then((all) => !stop.signal.aborted && (past = all), () => !stop.signal.aborted && (past = undefined));
+    }, 300);
+    return () => {
+      clearTimeout(soon);
+      stop.abort();
+    };
   });
 
   function start(rule?: Rule) {
@@ -160,7 +177,7 @@
             <button type="button" aria-pressed={f.when === name} onclick={() => (f.when = name)}>{title}</button>
           {/each}
         </div>
-        {#if f.when !== "always"}<span class="small mute">Home and away are switched at the bottom of the menu.</span>{/if}
+        {#if f.when !== "always"}<span class="small mute">Home and away are switched at the bottom of the menu, or by themselves: see Home and away on this page.</span>{/if}
       </div>
       <div class="line">
         <div>
@@ -192,6 +209,22 @@
         <span class="unit"><input class="input" inputmode="decimal" bind:value={form.pause} /> minutes</span>
         <span class="small mute">After a message, others from the same camera are left out for so long.</span>
       </label>
+      {#if past}
+        {const said = $derived(rehearsalText(past, f.when, time.now, titleOf))}
+        <div class="past" role="status">
+          <span>{said.text}</span>
+          {#if said.hint}<span class="small mute">{said.hint}</span>{/if}
+          {#if past.latest.length}
+            <div class="pictures">
+              {#each past.latest as e (e.id)}
+                <a href={eventLink(e)} target="_blank" title="{nameOf(e)}, {titleOf(e.camera)}, {moment(e.start_ms, time.now)}"
+                  ><img src={thumbnailUrl(e)} alt="{nameOf(e)}, {titleOf(e.camera)}" loading="lazy" /></a
+                >
+              {/each}
+            </div>
+          {/if}
+        </div>
+      {/if}
     {/if}
     <hr />
     <div class="line">
@@ -343,6 +376,27 @@
   li:last-child {
     padding-bottom: 0;
     border-bottom: 0;
+  }
+  .past {
+    display: grid;
+    gap: 6px;
+    width: 100%;
+    padding: 12px 14px;
+    border-radius: 12px;
+    background: var(--fill);
+  }
+  .pictures {
+    display: flex;
+    gap: 8px;
+    margin-top: 4px;
+    overflow-x: auto;
+  }
+  .pictures img {
+    display: block;
+    width: 84px;
+    aspect-ratio: 4 / 3;
+    border-radius: 8px;
+    object-fit: cover;
   }
   .about {
     display: grid;

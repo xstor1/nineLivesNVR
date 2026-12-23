@@ -1,6 +1,8 @@
 import type { ObjectName } from "./events.ts";
 import type { Part as Place } from "./motion.ts";
 import type { Range } from "./time.ts";
+import type { By } from "./home.ts";
+import { bytesOf, spotPicture } from "./spot.ts";
 
 export interface Session {
   app: string;
@@ -91,8 +93,14 @@ export interface Overview {
     since_ms: number;
     /** Until then only failures are told. */
     quiet_until_ms: number | null;
-    /** A message depends on whether somebody is at home. */
+    /** Something depends on whether somebody is at home. */
     matters: boolean;
+    /** What switches it. */
+    by: By;
+    /** When the last one left, while nobody is at home. */
+    left_ms: number | null;
+    /** The last time that nobody was. */
+    past_ms: [from: number, to: number] | null;
   } | null;
   /** Parts of recordings can be kept on the server. */
   exports: boolean;
@@ -208,7 +216,13 @@ export async function getEvents(
 ): Promise<Page> {
   const values = new URLSearchParams(query);
   for (const [name, value] of Object.entries(more)) if (value) values.set(name, String(value));
-  return (await request(`/api/events?${values}`)).json();
+  const spot = values.get("spot");
+  if (spot === null) return (await request(`/api/events?${values}`)).json();
+  values.delete("spot");
+  const picture = spotPicture(spot);
+  if (!picture) throw new HttpError(410);
+  const headers = { "Content-Type": "image/jpeg" };
+  return (await request(`/api/events/alike?${values}`, { method: "POST", headers, body: bytesOf(picture) })).json();
 }
 
 export const getEvent = async (id: number): Promise<Found> => (await (await request(`/api/events/${id}`)).json()).event;

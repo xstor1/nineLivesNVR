@@ -14,6 +14,9 @@ pub const MOST_PICTURES: u32 = 20_000;
 /// A question may be about the surroundings, but an object that fits is better
 /// than one that merely was at a place that fits.
 const SCENE: f32 = 0.9;
+/// How much an example of what is not meant counts. Measured with a real home, see
+/// `examples/alike_quality.rs`; more or less than that finds less.
+const AGAINST: f32 = 0.5;
 
 /// A picture that waits.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,6 +26,17 @@ pub struct Picture {
     /// The whole picture of the camera, not only the object.
     pub scene: bool,
     pub jpeg: Vec<u8>,
+}
+
+/// What somebody is looking for, shown instead of described.
+#[derive(Debug, Clone, Default)]
+pub struct Examples {
+    /// Events with it.
+    pub like: Vec<i64>,
+    /// Events that look like it and are something else.
+    pub unlike: Vec<i64>,
+    /// What the model made of a picture that belongs to no event.
+    pub look: Option<Vec<f32>>,
 }
 
 /// Numbers as bytes, with the scale in front. The loss is far below the
@@ -164,29 +178,47 @@ impl Events {
         self.closest(filter, question, None)
     }
 
-    /// Events whose object looks most like the one of this event, without itself.
-    /// `None` if no picture of it has been understood.
-    pub fn alike(&self, filter: &Filter, id: i64) -> Result<Option<Vec<(Event, f32)>>> {
-        let sql = "SELECT data FROM vector WHERE event = ? AND NOT scene";
-        let mut statement = self.conn.prepare_cached(sql)?;
-        let mut rows = statement.query([id])?;
-        let mut looks = Vec::new();
-        while let Some(row) = rows.next()? {
-            looks.extend(unpack(row.get_ref(0)?.as_blob()?));
+    /// Events whose object looks most like the examples, which are left out.
+    /// `None` if no picture of what is wanted has been understood.
+    pub fn alike(&self, filter: &Filter, by: &Examples) -> Result<Option<Vec<(Event, f32)>>> {
+        // Every example counts the same, however many pictures there are of it.
+        let mut wanted = self.looks(&by.like)?;
+        wanted.extend(by.look.clone());
+        let Some(mut question) = middle(&wanted) else {
+            return Ok(None);
+        };
+        if let Some(other) = middle(&self.looks(&by.unlike)?) {
+            let pairs = question.iter_mut().zip(&other);
+            pairs.for_each(|(q, o)| *q -= AGAINST * o);
+            // Examples for both sides that look the same leave nothing.
+            question = middle(&[question]).unwrap_or_default();
         }
-        let question = middle(&looks);
-        question
-            .map(|q| self.closest(filter, &q, Some(id)))
-            .transpose()
+        self.closest(filter, &question, Some(by)).map(Some)
     }
 
-    /// With `like` only objects count: at the same place, everybody has the same
+    /// How each of these events looks, if somebody has looked.
+    fn looks(&self, ids: &[i64]) -> Result<Vec<Vec<f32>>> {
+        let sql = "SELECT data FROM vector WHERE event = ? AND NOT scene";
+        let mut statement = self.conn.prepare_cached(sql)?;
+        let mut all = Vec::new();
+        for id in ids {
+            let mut rows = statement.query([id])?;
+            let mut looks = Vec::new();
+            while let Some(row) = rows.next()? {
+                looks.extend(unpack(row.get_ref(0)?.as_blob()?));
+            }
+            all.extend(middle(&looks));
+        }
+        Ok(all)
+    }
+
+    /// With examples only objects count: at the same place, everybody has the same
     /// surroundings.
     fn closest(
         &self,
         filter: &Filter,
         question: &[f32],
-        like: Option<i64>,
+        by: Option<&Examples>,
     ) -> Result<Vec<(Event, f32)>> {
         let Some((terms, values)) = self.terms(filter)? else {
             return Ok(Vec::new());
@@ -201,7 +233,7 @@ impl Events {
         while let Some(row) = rows.next()? {
             let id: i64 = row.get(0)?;
             let scene: bool = row.get(1)?;
-            if like.is_some_and(|like| scene || like == id) {
+            if by.is_some_and(|by| scene || by.like.contains(&id) || by.unlike.contains(&id)) {
                 continue;
             }
             let data = row.get_ref(2)?.as_blob()?;
@@ -377,16 +409,85 @@ mod tests {
             (1 | 4, false) => Some(5),
             (event, false) => Some(event as usize + 6),
         });
-        let found = events.alike(&ALL, 1).unwrap().unwrap();
+        let found = events.alike(&ALL, &like(&[1])).unwrap().unwrap();
         assert_eq!(found[0].0.id, 4, "it looks the same");
         assert_eq!(found.len(), 3, "without itself");
         assert!(found[0].1 > 0.95 && found[1].1 < 0.5, "{found:?}");
         assert_eq!(
-            events.alike(&ALL, 5).unwrap(),
+            events.alike(&ALL, &like(&[5])).unwrap(),
             None,
             "nobody has looked yet"
         );
-        assert_eq!(events.alike(&ALL, 99).unwrap(), None);
+        assert_eq!(events.alike(&ALL, &like(&[99])).unwrap(), None);
+    }
+
+    fn like(ids: &[i64]) -> Examples {
+        Examples {
+            like: ids.to_vec(),
+            ..Examples::default()
+        }
+    }
+
+    #[test]
+    fn examples_for_and_against_change_the_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut events = open(&dir);
+        let mut changes: Vec<_> = (1..=6).map(|id| seen(id, "gate")).collect();
+        changes.extend((1..=6).map(|id| picture(id, false)));
+        events.apply(&changes).unwrap();
+        // A coat (0), a hat (1), a bag (2), and the numbers of nothing else.
+        let looks: [&[usize]; 6] = [&[0, 1], &[0, 2], &[1, 2], &[0], &[1], &[2]];
+        let pictures = events.pictures(100).unwrap();
+        let learned: Vec<_> = pictures
+            .into_iter()
+            .map(|p| {
+                let parts: Vec<_> = looks[p.event as usize - 1]
+                    .iter()
+                    .map(|d| towards(*d))
+                    .collect();
+                (p, middle(&parts))
+            })
+            .collect();
+        events.understood(&learned).unwrap();
+        let order = |by: &Examples| ids(&events.alike(&ALL, by).unwrap().unwrap());
+        // With a coat and a hat: either of them is as good.
+        let first = order(&like(&[1]));
+        assert_eq!(first.len(), 5);
+        assert!(first.iter().position(|id| *id == 6) > Some(3), "{first:?}");
+        // Another one with a coat says that it is about the coat.
+        assert_eq!(order(&like(&[1, 2]))[0], 4);
+        // Not the one with only a hat: again the coat, and neither example is shown.
+        let not = Examples {
+            unlike: vec![5],
+            ..like(&[1])
+        };
+        assert_eq!(order(&not)[..2], [4, 2]);
+        assert!(!order(&not).contains(&5));
+        // Something nobody has understood changes nothing.
+        let unknown = Examples {
+            like: vec![1, 77],
+            unlike: vec![78],
+            look: None,
+        };
+        assert_eq!(order(&unknown), first);
+        // A picture without an event.
+        let drawn = Examples {
+            look: Some(towards(2)),
+            ..Examples::default()
+        };
+        assert_eq!(order(&drawn)[0], 6);
+        // The same for and against leaves no direction worth following, but an answer.
+        let both = Examples {
+            unlike: vec![1],
+            ..like(&[1])
+        };
+        assert_eq!(order(&both).len(), 5);
+        // Pictures of another model fit nothing.
+        let other = Examples {
+            look: Some(vec![1.0; 3]),
+            ..Examples::default()
+        };
+        assert!(order(&other).is_empty());
     }
 
     #[test]

@@ -13,6 +13,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tracing::{info, warn};
 
+use crate::home::By;
 use crate::{Failure, Shared, now_ms};
 
 /// Kept in a small file, so that it outlasts a restart.
@@ -39,15 +40,25 @@ impl Kept {
     }
 
     fn change(&self, wanted: Change, now: i64) -> std::io::Result<Mode> {
+        self.save(|mut mode| {
+            if let Some(away) = wanted.away {
+                mode = mode.turned(away, now, now);
+            }
+            if let Some(until) = wanted.quiet_until_ms {
+                mode.quiet_until_ms = until.clamp(0, now + LONGEST_PAUSE_MS);
+            }
+            mode
+        })
+    }
+
+    /// Without anybody who has switched it.
+    pub fn turn(&self, away: bool, left_ms: i64, now: i64) -> std::io::Result<Mode> {
+        self.save(|mode| mode.turned(away, left_ms, now))
+    }
+
+    fn save(&self, change: impl FnOnce(Mode) -> Mode) -> std::io::Result<Mode> {
         let _turn = self.changing.lock();
-        let mode = self.now();
-        let mut new = mode;
-        if let Some(away) = wanted.away.filter(|away| *away != mode.away) {
-            (new.away, new.since_ms) = (away, now);
-        }
-        if let Some(until) = wanted.quiet_until_ms {
-            new.quiet_until_ms = until.clamp(0, now + LONGEST_PAUSE_MS);
-        }
+        let new = change(self.now());
         // Whoever relies on it has to hear if it cannot be remembered.
         config::write_private(&self.path, &json!(new).to_string())?;
         *self.mode.lock().unwrap_or_else(PoisonError::into_inner) = new;
@@ -63,10 +74,12 @@ pub struct Change {
     quiet_until_ms: Option<i64>,
 }
 
-/// For the page. `null` while nobody is told about events.
-pub fn state(config: &Config, mode: &Mode) -> Value {
+/// For the page. `null` while nobody is told about events and nothing switches
+/// by itself.
+pub fn state(config: &Config, mode: &Mode, by: By) -> Value {
+    let automatic = by != By::Hand;
     let rules = || config.notify.iter().filter(|r| r.enabled && r.events);
-    if rules().next().is_none() {
+    if rules().next().is_none() && !automatic {
         return Value::Null;
     }
     json!({
@@ -74,7 +87,10 @@ pub fn state(config: &Config, mode: &Mode) -> Value {
         "since_ms": mode.since_ms,
         "quiet_until_ms": mode.is_quiet(now_ms()).then_some(mode.quiet_until_ms),
         // Otherwise the switch would do nothing.
-        "matters": rules().any(|r| r.when != When::Always),
+        "matters": automatic || rules().any(|r| r.when != When::Always),
+        "by": by,
+        "left_ms": mode.away.then_some(mode.left_ms),
+        "past_ms": mode.past_ms,
     })
 }
 
@@ -97,5 +113,5 @@ pub async fn change(
         Err(_) => return Err(failed),
     };
     info!(mode = mode.name(), "messages were switched");
-    Ok(Json(state(&app.config(), &mode)))
+    Ok(Json(state(&app.config(), &mode, app.home.by())))
 }

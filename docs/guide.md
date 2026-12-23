@@ -86,9 +86,18 @@ draw over a place: a door, a parked car, a parcel. The page then shows, instead 
   came and went again between two of the pictures it looks at, 45 minutes apart in a day, can be missed; a shorter time
   finds it.
 
-*Similar*, on a card in the list and beside an event that is being played, finds what looks most like that event, on all
-cameras: the same car on another day, or somebody in the same coat. It compares looks, not faces, so it is a way to look
-through many events quickly and no proof.
+**What looks like this.** *Similar*, on a card in the list and beside an event that is being played, finds what looks most
+like that event, on all cameras. For something that is no event, draw around it in a picture, live or in a recording, and
+press *Find similar*: a bag, a van, somebody the detection has missed.
+
+Then say of what you see whether it is the *Same* or *Different*. Each answer makes the search better, and what is the same
+is put in order of time at the top: when it was where. *Just before and after* shows what all cameras saw within five minutes
+of that, which is where somebody is found most easily. *Side by side* plays the cameras of this trail together. The address
+of the page holds the answers, so it can be kept as a bookmark; a picture you have drawn around is only known to the browser
+in which you did it.
+
+It compares looks, not faces, and no more than roughly: it knows a man in dark clothes, but not which one. Expect to need
+your answers, and do not take the order for a proof. [How good it is](reports/2026-12-23-similar.md) was measured.
 
 ## Descriptions
 
@@ -145,7 +154,30 @@ two minutes.
 **At home and away.** A rule can be for *When away* only, so that the garden tells you about people while nobody is there and
 stays silent while children play in it. Then the menu shows *At home* or *Away* at the bottom, on a phone under *More*;
 press it to switch. What began before you pressed *Away* is left out, so you may still walk past the cameras. It is the same
-for everybody who uses this installation and does not switch by itself.
+for everybody who uses this installation.
+
+It can also switch **by itself**, under *Home and away* on the same page of settings:
+
+- *By phones*: open this page on each phone in the Wi-Fi at home, enter whose it is and press *Add this device*. Away begins
+  when none of them has been in the network for ten minutes, and home within about half a minute after the first one is back.
+  There is no app, nothing leaves your network, and it does not matter whether the phone knows where it is. The list tells
+  who is at home, so you see what it is based on.
+- *By a plan*: days and times at which nobody is at home.
+
+If you switch by hand, that holds until somebody comes or the last one leaves, or until the next time in the plan. Whoever
+presses *Away* and is back within ten minutes was never missed, so press *At home* again. If the server or the router loses
+the network, nobody counts as gone.
+
+For phones, the server and the Wi-Fi have to be in the same network, with a router. The phone needs a fixed Wi-Fi address
+for this network, which is what iPhones and Android do unless you choose *rotating*. Most routers also give it the same IP
+address each time. If yours does not, the phone counts as gone until this page is opened on it: reserve its address in the
+router. A phone that is left at home keeps everything at home, and so does one whose owner is asleep.
+
+After you come home, the first page begins with **what happened while nobody was there**.
+
+**How many messages would that be?** While you set up a rule, the page tries it on the last seven days: how many it would have
+sent, from which camera most, and the pictures of the latest. Change the zone or the hours and see the number change, before
+your phone rings all night.
 
 At the same place messages can be **paused** for an hour, until morning or for a day. Failures are still told, and what was
 seen in the meantime is in *Events* but not sent later.

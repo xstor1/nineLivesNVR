@@ -1,7 +1,7 @@
 /** Whether people are at home, and until when messages rest. */
 
 import type { Overview } from "./api.ts";
-import { clock, DAY, HOUR, startOfDay } from "./time.ts";
+import { clock, DAY, HOUR, moment, startOfDay } from "./time.ts";
 
 export type Mode = NonNullable<Overview["mode"]>;
 
@@ -26,7 +26,10 @@ export function modeName(mode: Mode, now: number): string {
 /** What it means for messages right now. */
 export function modeText(mode: Mode, now: number): string {
   const end = pausedUntil(mode, now);
-  if (end === undefined) return "Messages are sent as they are set up.";
+  if (end === undefined) {
+    const since = mode.away && mode.left_ms ? `Nobody is at home since ${moment(mode.left_ms, now)}. ` : "";
+    return `${since}Messages are sent as they are set up.`;
+  }
   const tomorrow = startOfDay(end) !== startOfDay(now) ? " tomorrow" : "";
   return `No messages about events until ${clock(end, false)}${tomorrow}. Failures are still told.`;
 }

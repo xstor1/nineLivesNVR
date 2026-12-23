@@ -204,6 +204,20 @@ phone, light and dark, and in Safari of an iPhone simulator:
 - With a rule for *When away*, a webhook got nothing in a minute at home, four messages in 50 s away and nothing in 50 s of a
   pause. People walked in front of the cameras all the time.
 
+**Similar events** can be refined with what is the same and what is different, they start from anything drawn around in a picture,
+and make a trail from camera to camera. Tried with simulated cameras in Chromium, on the width of a phone as well: an answer
+came in 16 to 43 ms, for a drawn picture in 0.15 to 0.43 s, with 300 events. On real cameras the search itself was
+[measured](reports/2026-12-23-similar.md) and finds the same person on another camera badly; answers help, but not enough.
+
+**Home and away switch by themselves**, by phones or by a plan of the week, and the first page tells what happened while nobody was
+at home. Tried on the reference server with a container that had a network card of its own in place of a phone: it was away
+10 minutes and 2 seconds after the container had stopped, and at home 27 s after it was back. **Not tested with a real
+phone**, which sleeps and changes networks. That a lost network sends nobody away is covered by a test of the program only.
+A new rule is tried on the last seven days while it is set up; with 20,000 events that took 26 ms.
+
+In Safari of an iPhone simulator eight cameras side by side, drawing a part and finding what looks like it worked. It showed
+that the button to search a part was out of sight of the picture, which was corrected.
+
 **Playing together** got a row of events for each camera, up to 16 cameras of which four play, a large picture that follows what
 happens, playing without quiet times, and saving from all cameras at once. Tried with eight simulated cameras in Chromium:
 four played, the clock ran 22 s in 22.2 s and 26 s in 26.2 s while the players changed, and the large picture went to the

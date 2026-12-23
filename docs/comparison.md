@@ -46,7 +46,8 @@ repository, so anybody can repeat it.
 | Wrong detections | certainty, size, areas | the same, and the language model doubts what it does not see; messages wait for it |
 | [Faces](https://docs.frigate.video/configuration/face_recognition) and [plates](https://docs.frigate.video/configuration/license_plate_recognition) | in the stream for detection | in the recording in full size, some seconds later |
 | Messages | [in the browser](https://docs.frigate.video/configuration/notifications), needs HTTPS | ntfy and webhooks, no HTTPS needed |
-| Searching | [many languages](https://docs.frigate.video/configuration/semantic_search), also by a similar picture | English, also by a similar event |
+| Searching | [many languages](https://docs.frigate.video/configuration/semantic_search), also by a similar picture of an object | English, also by a similar event or by anything drawn around in a picture |
+| Similar events | the most similar ones | answers *same* and *different* make the next search better, and those that are the same become a trail from camera to camera. In [one home](reports/2026-12-23-similar.md) the answers made it 2.5 times as good, but it stays rough |
 | [Motion in a part of the picture](https://docs.frigate.video/usage/review) | recordings are read again when somebody asks; a list of times | written down while recording, so the answer comes at once, but only for the time since then; every time with its picture |
 | When something came or was gone | the same search | a search of its own that halves the time again and again: some dozens of pictures for a day; a change of light is left out |
 | Licence | MIT | Apache-2.0 |
@@ -62,7 +63,7 @@ repository, so anybody can repeat it.
 | [Following with a camera that turns](https://docs.frigate.video/configuration/autotracking) | turning by hand and saved positions exist |
 | More kinds of objects, parcels, [birds](https://docs.frigate.video/configuration/bird_classification), [classes of your own](https://docs.frigate.video/configuration/custom_classification/object_classification) | six kinds here |
 | [Summaries](https://docs.frigate.video/configuration/genai/genai_review) of what happened | single events are described |
-| [Profiles](https://docs.frigate.video/configuration/profiles) that change detection and recording | home and away exist for messages |
+| [Profiles](https://docs.frigate.video/configuration/profiles) that change detection and recording | home and away exist for messages. They switch by themselves, by phones in the network or by a plan; Frigate [leaves that](https://docs.frigate.video/configuration/profiles) to other programs |
 | [One picture of all cameras](https://docs.frigate.video/configuration/birdseye) as a stream for others | a page with all cameras exists |
 | [Rights for single cameras](https://docs.frigate.video/configuration/authentication) | two roles: may change, may watch |
 | Page in other languages | English |
