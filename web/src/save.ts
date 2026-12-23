@@ -8,7 +8,7 @@ const AROUND = 30 * SECOND;
 
 /** Half a minute on both sides of what is on the screen, but nothing from the future. */
 export function around(at: number, now: number): Range {
-  const to = Math.min(at + AROUND, now);
+  const to = Math.floor(Math.min(at + AROUND, now));
   return [to - 2 * AROUND, to];
 }
 
@@ -19,11 +19,14 @@ export function aroundEvent(e: { start_ms: number; last_ms: number }, now: numbe
 }
 
 /** Moves one end. If it passes the other one, that goes along. */
-export function moveStart([from, to]: Range, ms: number, now: number): Range {
+export function moveStart([from, to]: Range, at: number, now: number): Range {
+  // Players know fractions, and an hour with a fraction is longer than an hour.
+  const ms = Math.floor(at);
   const kept = Math.min(Math.max(to - from, SECOND), LONGEST);
   return ms < to ? [ms, to] : [ms, Math.max(Math.min(ms + kept, now), ms + SECOND)];
 }
-export function moveEnd([from, to]: Range, ms: number): Range {
+export function moveEnd([from, to]: Range, at: number): Range {
+  const ms = Math.floor(at);
   const kept = Math.min(Math.max(to - from, SECOND), LONGEST);
   return ms > from ? [from, ms] : [ms - kept, ms];
 }

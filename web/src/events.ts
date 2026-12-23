@@ -129,6 +129,17 @@ export function periods({ day, until, hours }: Choice, now: number): Range[] {
   return list.filter(([a, b]) => a < b).reverse();
 }
 
+/** Something was chosen that does not exist, such as the hour that is left out in spring. */
+export const isEmpty = (choice: Choice, now: number): boolean =>
+  (choice.day !== undefined || choice.hours !== undefined) && periods(choice, now).length === 0;
+
+/** The first day that is searched if there are more than possible. */
+export function cutTo({ day, until, hours }: Choice): number | undefined {
+  if (!hours || day === undefined || until === undefined) return undefined;
+  const first = startOfDay(until, 1 - MOST_DAYS);
+  return first > startOfDay(day) ? first : undefined;
+}
+
 /** The same choice as the server understands it. */
 export function choiceQuery(choice: Choice, now: number): string {
   const { objects, cameras, zone, long, text, sure } = choice;

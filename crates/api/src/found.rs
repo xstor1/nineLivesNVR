@@ -10,6 +10,7 @@ use config::Object;
 use events::{Event, Events, Filter};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tokio::sync::OwnedSemaphorePermit;
 
 use crate::question::{self, ask};
 use crate::{DAY_MS, Failure, NOT_FOUND, Period, Shared};
@@ -91,6 +92,7 @@ fn words(text: &str) -> Vec<String> {
             Some(one) if one.len() > 2 && !one.ends_with('s') => one.to_owned(),
             _ => w.to_owned(),
         })
+        .take(MAX_WORDS)
         .collect()
 }
 
@@ -111,7 +113,7 @@ impl Wanted {
             .map(|p| pair(p).filter(|(from, to)| from < to).ok_or(BAD))
             .collect::<Result<_, _>>()?;
         let words = words(self.words.as_deref().unwrap_or_default());
-        if zones.len() > MAX_NAMES || periods.len() > MAX_PERIODS || words.len() > MAX_WORDS {
+        if zones.len() > MAX_NAMES || periods.len() > MAX_PERIODS {
             return Err(BAD);
         }
         if self.before.is_some() && self.after.is_some() {
@@ -159,7 +161,17 @@ pub async fn list(
     let page = filter.limit as usize;
     // One more tells whether there is another page.
     filter.limit += 1;
-    let mut events = app.events.query(move |db| db.list(&filter)).await?;
+    let mut events = if filter.words.is_empty() {
+        app.events.query(move |db| db.list(&filter)).await?
+    } else {
+        // Reads all descriptions, which takes seconds if there are very many.
+        let turn = turn(&app).await?;
+        let run = move |db: &Events| {
+            let _turn = &turn;
+            db.list(&filter)
+        };
+        app.search.query(run).await?
+    };
     let more = events.len() > page;
     events.truncate(page);
     let next = events
@@ -216,16 +228,20 @@ pub async fn activity(
     Ok(Json(json!({ "parts": parts })))
 }
 
+/// The turn belongs to the work: who hangs up early does not get another one.
+async fn turn(app: &Shared) -> Result<OwnedSemaphorePermit, Failure> {
+    let turn = tokio::time::timeout(TURN, app.questions.clone().acquire_owned());
+    let turn = turn.await.ok().and_then(Result::ok);
+    turn.ok_or(Failure(StatusCode::TOO_MANY_REQUESTS, "too many questions"))
+}
+
 async fn search(app: &Shared, filter: Filter, text: &str) -> Result<Json<Value>, Failure> {
     if filter.before.is_some() || filter.after.is_some() || text.chars().count() > question::LONGEST
     {
         return Err(BAD);
     }
-    let turn = tokio::time::timeout(TURN, app.questions.clone().acquire_owned());
-    let turn = turn.await.ok().and_then(Result::ok);
-    let turn = turn.ok_or(Failure(StatusCode::TOO_MANY_REQUESTS, "too many questions"))?;
+    let turn = turn(app).await?;
     let vector = ask(&app.config.storage.questions_socket(), text).await?;
-    // The turn belongs to the work: who hangs up early does not get another one.
     let run = move |db: &Events| {
         let _turn = &turn;
         db.find(&filter, &vector)

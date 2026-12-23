@@ -12,7 +12,8 @@ export interface Listed {
   apart: ReadonlySet<number>;
 }
 
-let kept: Listed | undefined;
+// The camera appears before the list is gone, so it has to notice that this changes.
+let kept = $state.raw<Listed>();
 export const keepList = (list: Listed | undefined): void => {
   kept = list;
 };

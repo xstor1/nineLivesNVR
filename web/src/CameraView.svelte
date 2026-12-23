@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from "svelte";
-  import { getEvent, getEvents, getMarks, getRanges, type Camera, type Found, type Mark, type Overview } from "./api.ts";
+  import { getEvent, getEvents, getMarks, getRanges, type Camera, type Found, type Mark, type Overview, type Page } from "./api.ts";
   import Cat from "./Cat.svelte";
   import {
     choiceQuery,
@@ -16,7 +16,7 @@
   } from "./events.ts";
   import Header from "./Header.svelte";
   import Icon from "./Icon.svelte";
-  import { keptList } from "./listed.ts";
+  import { keptList } from "./listed.svelte.ts";
   import type { LiveState } from "./live.ts";
   import LiveVideo from "./LiveVideo.svelte";
   import { time } from "./now.svelte.ts";
@@ -84,7 +84,8 @@
   let known = $state.raw<{ camera: string; range: Range }>();
   /** The small picture is often squeezed. */
   const shape = $derived(camera.height ? camera.width / camera.height : undefined);
-  let marks = $state.raw<Mark[]>([]);
+  let marked = $state.raw<{ camera: string; marks: Mark[] }>();
+  const marks = $derived(marked?.camera === name ? marked.marks : []);
   let note = $state<{ text: string; to?: number; label?: string }>();
   let small = $state<LiveState>("loading");
   let smallShown = $state(false);
@@ -119,8 +120,10 @@
 
   // The address decides, so that the back button and links work.
   $effect(() => {
+    // Only the address counts. The target is set a moment before it.
+    const now = untrack(() => target);
     if (start === undefined) target = undefined;
-    else if (start !== target?.ms) {
+    else if (start !== now?.ms) {
       target = { ms: start };
       current = undefined;
     }
@@ -149,15 +152,18 @@
   });
   const detected = $derived(camera.detect !== null && Boolean(overview.analyzer?.seen_ms));
   $effect(() => {
-    if (!detected) return void (marks = []);
+    if (!detected) return void (marked = undefined);
     const [camera, a, b] = [name, from, to];
     let active = true;
+    let failed = false;
     const load = async () => {
       const found = await getMarks(camera, a, b).catch(() => undefined);
-      if (active && found) marks = found;
+      if (!active) return;
+      failed = !found;
+      if (found) marked = { camera, marks: found };
     };
     const first = setTimeout(load, 150);
-    const timer = setInterval(() => b > time.now && !document.hidden && load(), 10_000);
+    const timer = setInterval(() => (failed || b > time.now) && !document.hidden && load(), 10_000);
     return () => {
       active = false;
       clearTimeout(first);
@@ -214,13 +220,18 @@
       const cursor = event
         ? `${event.start_ms}-${event.id}`
         : `${Math.floor(at) + LEAD}-${direction > 0 ? Number.MAX_SAFE_INTEGER : 0}`;
-      const more = { limit: 20, ...(direction > 0 ? { after: cursor } : { before: cursor }) };
-      const page = await getEvents(query, more).catch(() => undefined);
-      if (id !== stepping) return;
-      if (!page) return say("The events cannot be read right now. Try again in a moment.");
-      found = page.events.find(recordedStill);
+      // Events live longer than recordings, so many may have to be skipped.
+      let next: string | null = cursor;
+      for (let i = 0; i < 10 && next && !found; i++) {
+        const more: { limit: number; after?: string; before?: string } = { limit: i ? 500 : 20, ...(direction > 0 ? { after: next } : { before: next }) };
+        const page: Page | undefined = await getEvents(query, more).catch(() => undefined);
+        if (id !== stepping) return;
+        if (!page) return say("The events cannot be read right now. Try again in a moment.");
+        found = page.events.find(recordedStill);
+        next = page.next;
+      }
     }
-    if (!found) return say(direction > 0 ? "This is the last event." : "There is no earlier event with a recording.");
+    if (!found) return say(direction > 0 ? "There is no later event with a recording." : "There is no earlier event with a recording.");
     event = found;
     playing = true;
     location.replace(addressOf(`${found.camera}/${Math.max(found.start_ms - LEAD, 0)}`, found.id));

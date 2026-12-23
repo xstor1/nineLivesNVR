@@ -5,8 +5,10 @@ import {
   byDay,
   choiceAddress,
   choiceQuery,
+  cutTo,
   detectionTrouble,
   hasRecording,
+  isEmpty,
   isGoingOn,
   lastNight,
   length,
@@ -94,6 +96,22 @@ test("a night belongs to the day it begins", () => {
   assert.deepEqual(periods(last, at(22, 9)), [[at(21, 22), at(22, 6)]]);
   assert.equal(timeText(last, at(22, 9)), "Yesterday, 22:00–06:00");
   assert.equal(timeText({ ...nights, until: at(22, 0), hours: undefined }, at(22, 9)), "Sat, Dec 5 to today");
+});
+
+test("more nights than can be searched are not hidden", () => {
+  const long = parseChoice("day=2026-01-01&until=2026-12-01&hours=22:00-06:00");
+  const times = periods(long, at(22, 9));
+  assert.equal(times.length, 62);
+  assert.equal(new Date(cutTo(long) ?? 0).toDateString(), new Date(times[0]?.[0] ?? 0).toDateString());
+  assert.equal(cutTo(parseChoice("day=2026-12-01&until=2026-12-05&hours=22:00-06:00")), undefined);
+  assert.equal(cutTo(parseChoice("day=2026-01-01&until=2026-12-05")), undefined);
+});
+
+test("an hour that does not exist finds nothing instead of everything", () => {
+  // Only meaningful with TZ=Europe/Prague.
+  const spring = parseChoice("day=2026-03-29&hours=02:00-03:00");
+  assert.equal(isEmpty(spring, at(22, 9)), periods(spring, at(22, 9)).length === 0);
+  assert.equal(isEmpty(parseChoice("object=dog"), at(22, 9)), false);
 });
 
 test("news replace what is known and stay sorted", () => {

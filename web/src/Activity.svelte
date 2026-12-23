@@ -62,12 +62,14 @@
   /** Small numbers have to differ, too, so not in proportion. */
   const shade = (n: number) => (n ? Math.round(18 + 72 * Math.sqrt(n / most)) : 0);
   const minutes = (ms: number) => new Date(ms).getHours() * 60;
+  /** In autumn one hour comes twice, and a filter cannot tell them apart. */
+  const until = (from: number) => (minutes(from + HOUR) === minutes(from) ? minutes(from) + 60 : minutes(from + HOUR));
   const events = (camera: string, from?: number) =>
     `#events${choiceAddress({
       objects: object ? [object] : [],
       cameras: [camera],
       day,
-      hours: from === undefined ? undefined : [minutes(from), minutes(from + HOUR)],
+      hours: from === undefined ? undefined : [minutes(from), until(from)],
     })}`;
   const many = (n: number) => (n === 1 ? "1 event" : `${n} events`);
 

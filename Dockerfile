@@ -76,6 +76,8 @@ COPY --from=model /out/dfine-s-fp16.onnx /usr/share/nvr/models/detector.onnx
 COPY --from=search /search /usr/share/nvr/models/search
 # The root directory is read-only, so there is no place for a cache.
 ENV CUDA_CACHE_DISABLE=1
+# Otherwise the C library keeps the 350 MB of the model for questions after it has been forgotten.
+ENV MALLOC_ARENA_MAX=2 MALLOC_MMAP_THRESHOLD_=1048576 MALLOC_TRIM_THRESHOLD_=1048576
 USER 1000:1000
 
 # A small language model that understands pictures, and a server for it. Vulkan

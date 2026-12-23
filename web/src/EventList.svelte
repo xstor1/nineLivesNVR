@@ -10,6 +10,7 @@
     detectionTrouble,
     FITS,
     hasRecording,
+    isEmpty,
     isDoubtful,
     isGoingOn,
     LEAD,
@@ -24,7 +25,7 @@
   import Filters from "./Filters.svelte";
   import Header from "./Header.svelte";
   import Icon from "./Icon.svelte";
-  import { keepList, keptList } from "./listed.ts";
+  import { keepList, keptList } from "./listed.svelte.ts";
   import { time } from "./now.svelte.ts";
   import { clock, moment } from "./time.ts";
 
@@ -38,6 +39,7 @@
   const query = $derived(choiceQuery(choice, now));
   /** The most similar first instead of the newest. */
   const searching = $derived(choice.text !== undefined);
+  const impossible = $derived(isEmpty(choice, now));
   const filtered = $derived(choiceAddress(choice) !== "");
 
   const kept = untrack(() => keptList(query));
@@ -72,21 +74,35 @@
     const wanted = query;
     const once = searching;
     const text = choice.text;
+    const nothing = impossible;
     let active = true;
+    let loading = false;
+    let words: Page | undefined;
     const load = async () => {
       // An answer that changes while somebody looks through it only confuses.
       if (once && loaded === wanted) return;
+      if (nothing) {
+        [events, described, waiting, fresh, next, loaded, failed] = [[], [], [], undefined, null, wanted, false];
+        return;
+      }
+      // Searching may take longer than the time between two attempts.
+      if (loading) return;
+      loading = true;
+      await ask();
+      loading = false;
+    };
+    const ask = async () => {
       const values = new URLSearchParams(wanted);
       values.delete("text");
-      const [page, words] = await Promise.all([
+      const [page, found] = await Promise.all([
         getEvents(wanted).catch(() => undefined),
-        once
+        once && !words
           ? getEvents(values.toString(), { words: text, limit: DESCRIBED }).catch(() => undefined)
-          : undefined,
+          : words,
       ]);
+      words = found;
       if (!active) return;
       failed = !page;
-      if (words) described = words.events;
       if (!page) return;
       if (!once && loaded === wanted && events.length) {
         const result = update(events, page);
@@ -97,7 +113,7 @@
         waiting = [];
         fresh = undefined;
         events = page.events;
-        if (!once) described = [];
+        described = words?.events ?? [];
       }
       loaded = wanted;
     };
@@ -159,9 +175,9 @@
   function search(e: SubmitEvent) {
     e.preventDefault();
     const field = new FormData(e.currentTarget as HTMLFormElement).get("text");
-    ask(String(field ?? "").trim() || undefined);
+    question(String(field ?? "").trim() || undefined);
   }
-  const ask = (text: string | undefined) => location.replace(`#events${choiceAddress({ ...choice, text })}`);
+  const question = (text: string | undefined) => location.replace(`#events${choiceAddress({ ...choice, text })}`);
 
   /** The rest of the address tells the video which events come before and after. */
   const link = (e: Found) =>
@@ -223,7 +239,7 @@
       enterkeyhint="search"
       value={choice.text ?? ""}
       oninput={(e) => {
-        if (!e.currentTarget.value && searching) ask(undefined);
+        if (!e.currentTarget.value && searching) question(undefined);
       }}
     />
     <button class="button main" type="submit">Search</button>

@@ -63,6 +63,7 @@ struct App {
     questions: Arc<Semaphore>,
     /// Preparing clips reads all over the disk that the recorder writes to.
     clips: Arc<Semaphore>,
+    pace: clip::Pace,
 }
 
 type Shared = Arc<App>;
@@ -408,6 +409,7 @@ fn router(config: Config, web: &FilePath) -> Result<Router> {
         search: Database::new(config.storage.events_db(), Events::open_read_only),
         questions: Arc::new(Semaphore::new(2)),
         clips: Arc::new(Semaphore::new(1)),
+        pace: clip::Pace::default(),
         config,
     });
     let pages = ServeDir::new(web);
@@ -901,8 +903,8 @@ mod tests {
         for nothing in ["red+dog", "%25", "with+the", "ca_"] {
             assert_eq!(ids(nothing).await, [0; 0], "{nothing}");
         }
-        let many = f.get("/api/events?words=b+c+d+e+f+g+h+i+j").await;
-        assert_eq!(many.status, StatusCode::BAD_REQUEST);
+        // A long question is cut, not refused.
+        assert_eq!(ids("red+red+red+red+red+red+red+red+dog").await, [1]);
     }
 
     /// Plays the analysis: a question about a dog looks like the second event.

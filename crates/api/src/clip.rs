@@ -3,6 +3,7 @@
 use std::fs::File;
 use std::io;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use axum::body::{Body, Bytes};
@@ -12,6 +13,7 @@ use axum::response::{IntoResponse, Response};
 use futures::stream;
 use index::{Index, Segment};
 use media::{Clip, Source};
+use tokio::time::Instant;
 use tracing::warn;
 
 use crate::{Failure, NOT_FOUND, Period, Shared, check_camera, playlist};
@@ -20,6 +22,24 @@ use crate::{Failure, NOT_FOUND, Period, Shared, check_camera, playlist};
 pub const LONGEST_MS: i64 = 3_600_000;
 const TURN: Duration = Duration::from_secs(30);
 const PIECE: usize = 256 << 10;
+/// Bytes per second for all downloads together. The recorder writes to the same
+/// disk, and sixteen cameras with 4K need 15 MB/s of it.
+const SPEED: u64 = 40_000_000;
+
+/// Spreads the reading of all clips evenly over time.
+#[derive(Clone, Default)]
+pub struct Pace(Arc<Mutex<Option<Instant>>>);
+
+impl Pace {
+    /// When the next piece may be read.
+    fn next(&self, now: Instant) -> Instant {
+        let mut free = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let start = free.map_or(now, |free| free.max(now));
+        let takes = Duration::from_nanos(PIECE as u64 * 1_000_000_000 / SPEED);
+        *free = Some(start + takes);
+        start
+    }
+}
 
 pub async fn clip(
     State(app): State<Shared>,
@@ -60,7 +80,7 @@ pub async fn clip(
         (header::CONTENT_DISPOSITION, "attachment".to_owned()),
         (header::CACHE_CONTROL, "no-store".to_owned()),
     ];
-    Ok((headers, body(clip)).into_response())
+    Ok((headers, body(clip, app.pace.clone())).into_response())
 }
 
 struct Copying {
@@ -98,18 +118,46 @@ impl Copying {
 
 /// Read only as fast as the browser takes it. If a file disappears meanwhile, the
 /// download fails instead of ending early without a word.
-fn body(clip: Clip) -> Body {
+fn body(clip: Clip, pace: Pace) -> Body {
     let copying = Copying {
         sources: clip.sources.into_iter(),
         now: None,
         done: 0,
     };
     let header = stream::iter([Ok(Bytes::from(clip.header))]);
-    let video = stream::try_unfold(copying, async |mut copying| {
-        let read = move || copying.next().map(|bytes| bytes.map(|b| (b, copying)));
+    let video = stream::try_unfold((copying, pace), async |(mut copying, pace)| {
+        tokio::time::sleep_until(pace.next(Instant::now())).await;
+        let read = move || {
+            copying
+                .next()
+                .map(|bytes| bytes.map(|b| (b, (copying, pace))))
+        };
         tokio::task::spawn_blocking(read)
             .await
             .unwrap_or_else(|e| Err(io::Error::other(e)))
     });
     Body::from_stream(futures::StreamExt::chain(header, video))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_downloads_share_one_speed() {
+        let (one, now) = (Pace::default(), Instant::now());
+        let other = one.clone();
+        let mut last = now;
+        for _ in 0..200 {
+            one.next(now);
+            last = other.next(now);
+        }
+        let bytes = 399.0 * PIECE as f64;
+        let speed = bytes / (last - now).as_secs_f64();
+        assert!((speed / SPEED as f64 - 1.0).abs() < 0.01, "{speed}");
+        // Time that nobody used is not made up for by a burst.
+        let later = last + Duration::from_secs(60);
+        assert_eq!(one.next(later), later);
+        assert!(one.next(later) > later);
+    }
 }

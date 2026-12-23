@@ -4,6 +4,7 @@
   import {
     type Choice,
     choiceAddress,
+    cutTo,
     dateText,
     hoursText,
     lastNight,
@@ -14,7 +15,7 @@
     timeText,
   } from "./events.ts";
   import { time } from "./now.svelte.ts";
-  import { startOfDay } from "./time.ts";
+  import { dayName, startOfDay } from "./time.ts";
 
   let { overview, choice }: { overview: Overview; choice: Choice } = $props();
 
@@ -41,6 +42,7 @@
     const same = groups.find((g) => [...members(g)].sort().join() === [...choice.cameras].sort().join());
     return same ?? `${choice.cameras.length} cameras`;
   });
+  const cut = $derived(cutTo(choice));
   const timed = $derived(choice.day !== undefined || choice.hours !== undefined);
   const count = $derived(
     [choice.cameras.length, timed, choice.zone, choice.long, choice.sure].filter(Boolean).length,
@@ -185,6 +187,7 @@
             <p class="small mute">
               {choice.hours[1] < choice.hours[0] ? "A night belongs to the day it begins." : ""}
               {choice.day === undefined ? "Without days, the last 31 are searched." : ""}
+              {cut === undefined ? "" : `With hours, only the days since ${dayName(cut, now)} are searched.`}
               <button type="button" onclick={() => choose({ hours: undefined })}>Any hour</button>
             </p>
           {/if}

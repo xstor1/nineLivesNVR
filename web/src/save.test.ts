@@ -25,6 +25,13 @@ test("an end that passes the other one takes it along", () => {
   assert.equal(to - from, LONGEST, "never longer than what can be saved");
 });
 
+test("an hour stays an hour with times from a player", () => {
+  const [from, to] = moveStart([0, 9 * LONGEST], 9 * LONGEST + 0.4, 99 * LONGEST);
+  assert.equal(Math.ceil(to) - Math.floor(from), LONGEST);
+  const [a, b] = moveEnd([5 * LONGEST, 9 * LONGEST], 4 * LONGEST + 0.7);
+  assert.equal(Math.ceil(b) - Math.floor(a), LONGEST);
+});
+
 test("lengths are written as people say them", () => {
   assert.equal(lasts(300), "1 s");
   assert.equal(lasts(59_000), "59 s");
