@@ -145,6 +145,8 @@ export interface Usage {
   bytes: number;
   /** Recorded in the last 24 hours. */
   day_bytes: number;
+  /** How much of them there is a recording of. */
+  day_ms: number;
   oldest_ms: number;
   keep_days: number | null;
 }

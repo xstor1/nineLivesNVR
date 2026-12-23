@@ -1,7 +1,7 @@
 <script lang="ts">
   /** Drawing where a camera looks for something. The recorder reads it from its file. */
-  import { untrack } from "svelte";
-  import { type Area, fromConfig, place, problem, toToml } from "./areas.ts";
+  import { tick, untrack } from "svelte";
+  import { type Area, fromConfig, place, problem, snapped, toToml } from "./areas.ts";
   import { getAreas, type Overview } from "./api.ts";
   import Header from "./Header.svelte";
   import Icon from "./Icon.svelte";
@@ -72,11 +72,12 @@
   function at(event: PointerEvent): [number, number] | undefined {
     const box = picture?.getBoundingClientRect();
     if (!box?.width) return undefined;
-    return [place((event.clientX - box.left) / box.width), place((event.clientY - box.top) / box.height)];
+    return [snapped((event.clientX - box.left) / box.width), snapped((event.clientY - box.top) / box.height)];
   }
   function draw(event: PointerEvent) {
     const point = at(event);
-    if (current && point && event.button === 0) current.points.push(point);
+    // A second finger or the palm is no corner.
+    if (current && point && event.isPrimary && event.button === 0) current.points.push(point);
   }
   function drag(event: PointerEvent, index: number) {
     const point = at(event);
@@ -100,6 +101,18 @@
       current.points.splice(index, 1);
     } else return;
     event.preventDefault();
+  }
+  /** For the keyboard: begins in the middle and is moved with the arrows. */
+  async function corner() {
+    if (!current) return;
+    current.points.push([0.5, 0.5]);
+    await tick();
+    [...(picture?.querySelectorAll<HTMLElement>(".corner") ?? [])].at(-1)?.focus();
+  }
+  const mayLeave = () => !changed || confirm("Your changes to the zones have not been copied. Leave them?");
+  function choose(select: HTMLSelectElement) {
+    if (mayLeave()) location.replace(`#zones/${select.value}`);
+    else select.value = name ?? "";
   }
   async function copy() {
     try {
@@ -125,7 +138,7 @@
 
 <Header title="Zones" {onlogout}>
   {#snippet lead()}
-    <a class="button icon" href="#home" aria-label="Back to all cameras" title="Back to all cameras"><Icon name="back" /></a>
+    <a class="button icon" href="#home" onclick={(e) => mayLeave() || e.preventDefault()} aria-label="Back to all cameras" title="Back to all cameras"><Icon name="back" /></a>
   {/snippet}
   {#snippet detail()}Where to look for events{/snippet}
   {#snippet actions()}
@@ -134,7 +147,7 @@
         class="button"
         aria-label="Camera"
         value={name}
-        onchange={(e) => location.replace(`#zones/${e.currentTarget.value}`)}
+        onchange={(e) => choose(e.currentTarget)}
       >
         {#each cameras as c (c.name)}<option value={c.name}>{c.title}</option>{/each}
       </select>
@@ -215,6 +228,7 @@
           <button class="button" type="button" disabled={!current.points.length} onclick={() => current?.points.pop()}
             >Undo corner</button
           >
+          <button class="button" type="button" onclick={corner}>Add corner</button>
           <button class="button main" type="button" onclick={() => (chosen = undefined)}>Done</button>
         </div>
       {:else}

@@ -4,7 +4,7 @@
   import Header from "./Header.svelte";
   import Icon from "./Icon.svelte";
   import { time } from "./now.svelte.ts";
-  import { days, many, pace, room, size } from "./storage.ts";
+  import { days, many, pace, room, size, unknown } from "./storage.ts";
   import { moment } from "./time.ts";
 
   let { overview, onlogout }: { overview: Overview; onlogout?: () => void } = $props();
@@ -30,14 +30,18 @@
   const free = $derived(overview.recorder.free_bytes);
   const used = $derived(storage?.cameras.reduce((sum, c) => sum + c.bytes, 0) ?? 0);
   const whole = $derived(storage ? room(storage, free) : 0);
-  const enough = $derived(storage && days(storage, free, time.now));
+  const left = $derived(storage && days(storage, free));
+  const missing = $derived(storage ? unknown(overview.cameras.map((c) => c.name), storage) : []);
+  /** That there is room for everything is only known if everything is known. */
+  const enough = $derived(left === Infinity && missing.length ? undefined : left);
+  const silent = $derived(overview.cameras.filter((c) => missing.includes(c.name)).map((c) => c.title));
   const most = $derived(Math.max(1, ...(storage?.cameras ?? []).map((c) => c.bytes)));
-  const limits = $derived([...new Set(storage?.cameras.map((c) => c.keep_days))]);
+  const limits = $derived([...new Set(storage?.cameras.filter((c) => c.title !== null).map((c) => c.keep_days))]);
   const rows = $derived([...(storage?.cameras ?? [])].sort((a, b) => b.bytes - a.bytes));
   const explained = $derived.by(() => {
-    if (enough === undefined) return "How long the disk is enough shows after an hour of recording.";
+    if (enough === undefined) return "How long that is enough shows after an hour of recording on every camera.";
     if (enough !== Infinity) {
-      return "Then the oldest recordings are deleted to make room for new ones. Judged by the last 24 hours.";
+      return "Then the oldest recordings are deleted to make room for new ones. Judged by the last 24 hours." + (silent.length ? ` Without ${silent.join(", ")}, not recorded for long enough.` : "");
     }
     const [limit] = limits;
     return limits.length === 1 && limit
@@ -91,7 +95,7 @@
         </thead>
         <tbody>
           {#each rows as c (c.name)}
-            {const daily = $derived(pace(c, time.now))}
+            {const daily = $derived(pace(c))}
             <tr>
               <th scope="row">
                 {#if c.title}<a href="#camera/{c.name}">{c.title}</a>{:else}{c.name} <span class="small mute">(removed)</span>{/if}

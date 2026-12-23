@@ -12,11 +12,13 @@ export function size(bytes: number): string {
   return gb >= 0.05 ? `${gb.toFixed(1)} GB` : `${Math.round(bytes / 1e6)} MB`;
 }
 
-/** Bytes per day, judged by the last one. Missing while there is too little to judge by. */
-export function pace(usage: Usage, now: number): number | undefined {
-  const known = Math.min(DAY, now - usage.oldest_ms);
-  return known < HOUR ? undefined : (usage.day_bytes * DAY) / known;
-}
+/** Bytes per day of recording, judged by the last one. Missing if that was less than an hour. */
+export const pace = ({ day_bytes, day_ms }: Usage): number | undefined =>
+  day_ms < HOUR ? undefined : (day_bytes * DAY) / day_ms;
+
+/** Names of those that need space nobody knows. */
+export const unknown = (names: string[], { cameras }: Storage): string[] =>
+  names.filter((name) => !cameras.some((c) => c.name === name && pace(c) !== undefined));
 
 /** What recordings may take in all, with what they take now. */
 export function room({ cameras, max_bytes, min_free_bytes }: Storage, free: number): number {
@@ -28,9 +30,11 @@ export function room({ cameras, max_bytes, min_free_bytes }: Storage, free: numb
  * Days until the oldest recordings have to make room, or Infinity if all of them
  * are deleted because of their age before that. Missing without a pace.
  */
-export function days(storage: Storage, free: number, now: number): number | undefined {
+export function days(storage: Storage, free: number): number | undefined {
   const cameras = storage.cameras
-    .map((c) => ({ pace: pace(c, now) ?? 0, keep: c.keep_days ?? Infinity }))
+    // Those without a title were removed and need nothing new.
+    .filter((c) => c.title !== null)
+    .map((c) => ({ pace: pace(c) ?? 0, keep: c.keep_days ?? Infinity }))
     .filter((c) => c.pace > 0)
     .sort((a, b) => a.keep - b.keep);
   if (!cameras.length) return undefined;

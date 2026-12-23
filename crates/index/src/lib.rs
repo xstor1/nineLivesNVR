@@ -154,6 +154,8 @@ pub struct Usage {
     pub bytes: i64,
     /// Only what was recorded since the time that was asked for.
     pub recent_bytes: i64,
+    /// How long that is. Cameras may be off.
+    pub recent_ms: i64,
     pub oldest_ms: i64,
 }
 
@@ -190,6 +192,7 @@ pub fn open(path: &Path, migrations: &[&str]) -> Result<Connection> {
     conn.pragma_update(None, "journal_mode", "WAL")?;
     // A power failure may take the last seconds, but does not damage the file.
     conn.pragma_update(None, "synchronous", "NORMAL")?;
+    sort_in_memory(&conn)?;
     let version: u32 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
     if version as usize > migrations.len() {
         return Err(Error::InvalidParameterName(format!(
@@ -209,7 +212,14 @@ pub fn open_read_only(path: &Path) -> Result<Connection> {
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let conn = Connection::open_with_flags(path, flags)?;
     conn.busy_timeout(Duration::from_secs(2))?;
+    sort_in_memory(&conn)?;
     Ok(conn)
+}
+
+/// Otherwise larger results are sorted in a temporary file, and in a container
+/// that is read-only the question fails as soon as there is enough data.
+fn sort_in_memory(conn: &Connection) -> Result<()> {
+    conn.pragma_update(None, "temp_store", "MEMORY")
 }
 
 impl Index {
@@ -373,8 +383,10 @@ impl Index {
 
     /// Reads the whole index, which is not something for every second.
     pub fn usage(&self, since_ms: i64) -> Result<Vec<Usage>> {
-        let sql = "SELECT camera, SUM(bytes), SUM(CASE WHEN start_ms >= ? THEN bytes ELSE 0 END), \
-                   MIN(start_ms) FROM segment INDEXED BY segment_by_time GROUP BY camera ORDER BY camera";
+        // In the order of the primary key, so nothing has to be sorted.
+        let sql = "SELECT camera, SUM(bytes), SUM(IIF(start_ms >= ?1, bytes, 0)), \
+                   SUM(IIF(start_ms >= ?1, duration_ms, 0)), MIN(start_ms) \
+                   FROM segment GROUP BY camera ORDER BY camera";
         self.conn
             .prepare_cached(sql)?
             .query_map([since_ms], |r| {
@@ -382,7 +394,8 @@ impl Index {
                     camera: r.get(0)?,
                     bytes: r.get(1)?,
                     recent_bytes: r.get(2)?,
-                    oldest_ms: r.get(3)?,
+                    recent_ms: r.get(3)?,
+                    oldest_ms: r.get(4)?,
                 })
             })?
             .collect()
@@ -477,6 +490,18 @@ mod tests {
     }
 
     #[test]
+    fn needs_no_temporary_files() {
+        let (dir, i) = index(&[]);
+        let read = open_read_only(&dir.path().join("i.db")).unwrap();
+        for conn in [&i.conn, &read] {
+            let place: i64 = conn
+                .pragma_query_value(None, "temp_store", |r| r.get(0))
+                .unwrap();
+            assert_eq!(place, 2);
+        }
+    }
+
+    #[test]
     fn finds_segments_by_time() {
         let (_dir, i) = index(&[
             seg("a", 100, 0, true),
@@ -498,15 +523,19 @@ mod tests {
             [100, 110]
         );
         assert_eq!(i.total_bytes().unwrap(), 400);
-        let usage = |camera: &str, bytes, recent_bytes, oldest_ms| Usage {
+        let usage = |camera: &str, bytes, recent_bytes, recent_ms, oldest_ms| Usage {
             camera: camera.into(),
             bytes,
             recent_bytes,
+            recent_ms,
             oldest_ms,
         };
         assert_eq!(
             i.usage(110_000).unwrap(),
-            [usage("a", 300, 200, 100_000), usage("b", 100, 100, 110_000)]
+            [
+                usage("a", 300, 200, 20_000, 100_000),
+                usage("b", 100, 100, 10_000, 110_000)
+            ]
         );
     }
 

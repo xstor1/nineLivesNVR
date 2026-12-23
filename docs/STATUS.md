@@ -31,6 +31,9 @@ model for questions, which is given back after five minutes without a question. 
 kills the analysis twice. In the demo it took five minutes, too, but only after the C library was told to return large
 pieces: private memory fell from 1.68 to 1.34 GB.
 
+After the last changes of the analysis the same test passed again: [report](reports/2026-12-23-nvr-detect-final.md),
+95 % stored within 0.25 s, 0.11 % dropped, 679 MB of graphics memory, 1.8 GB of memory and 0.98 threads for both.
+
 ## The web since then
 
 Two simulated people, a householder and a guard, were asked to do their work with the page, and a third looked for what
@@ -61,6 +64,10 @@ mattered: all downloads together now read at most 40 MB/s, because the recorder 
 500 MB at once took 29 s), and a search in the descriptions no longer holds up everything else. While drawing zones
 another one came up: a person so close that the feet are below the picture was in no zone, so with `only_zones` there
 was no event at all.
+
+A second look at these corrections found six more, also corrected. The worst: the page about storage would have stopped
+working after hours or days, because SQLite sorts larger results in a temporary file and the container is read-only.
+With an index of four million recordings the old image failed and the new one answers in 0.75 s.
 
 ## Results of M2
 

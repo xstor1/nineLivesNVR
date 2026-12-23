@@ -67,7 +67,9 @@
       : byDay(events, now).map((d) => ({ title: d.title, visits: visits(d.events, apart) })),
   );
   const trouble = $derived(detectionTrouble(overview, now));
-  const vague = $derived(searching && !described.length && (events[0]?.likeness ?? 1) < FITS);
+  /** The descriptions could not be searched so far. */
+  let wordless = $state(false);
+  const vague = $derived(searching && !wordless && !described.length && (events[0]?.likeness ?? 1) < FITS);
   const unsearched = $derived(overview.analyzer?.search_waiting ?? 0);
 
   $effect(() => {
@@ -77,10 +79,12 @@
     const nothing = impossible;
     let active = true;
     let loading = false;
+    let pictures: Page | undefined;
     let words: Page | undefined;
+    // An answer that changes while somebody looks through it only confuses.
+    let done = untrack(() => once && loaded === wanted);
     const load = async () => {
-      // An answer that changes while somebody looks through it only confuses.
-      if (once && loaded === wanted) return;
+      if (done) return;
       if (nothing) {
         [events, described, waiting, fresh, next, loaded, failed] = [[], [], [], undefined, null, wanted, false];
         return;
@@ -95,7 +99,7 @@
       const values = new URLSearchParams(wanted);
       values.delete("text");
       const [page, found] = await Promise.all([
-        getEvents(wanted).catch(() => undefined),
+        pictures ?? getEvents(wanted).catch(() => undefined),
         once && !words
           ? getEvents(values.toString(), { words: text, limit: DESCRIBED }).catch(() => undefined)
           : words,
@@ -103,7 +107,17 @@
       words = found;
       if (!active) return;
       failed = !page;
+      if (once) {
+        pictures = page;
+        done = page !== undefined && words !== undefined;
+        wordless = !words;
+      }
       if (!page) return;
+      if (once && loaded === wanted) {
+        // Only the descriptions were missing.
+        described = words?.events ?? [];
+        return;
+      }
       if (!once && loaded === wanted && events.length) {
         const result = update(events, page);
         ({ shown: events, waiting } = result);
@@ -274,6 +288,9 @@
   {/if}
   {#if vague}
     <p class="card trouble">Nothing seems to fit well. These are the closest pictures.</p>
+  {/if}
+  {#if searching && wordless}
+    <p class="card trouble">The descriptions cannot be searched right now. Trying again.</p>
   {/if}
   {#if searching && unsearched > 20}
     <p class="card trouble">{unsearched} new pictures cannot be found yet. The computer is still looking at them.</p>

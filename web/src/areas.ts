@@ -16,6 +16,9 @@ export const fromConfig = ({ zones, masks }: Areas): Area[] => [
 /** On the picture and short. A thousandth is finer than anybody can point. */
 export const place = (n: number): number => Math.round(Math.min(1, Math.max(0, n)) * 1000) / 1000;
 
+/** Hardly anybody hits the edge of the picture exactly, but it matters: who comes close stands there. */
+export const snapped = (n: number): number => (n < 0.02 ? 0 : n > 0.98 ? 1 : place(n));
+
 export function problem(areas: Area[]): string | undefined {
   if (areas.some((a) => a.points.length < 3)) return "Every area needs at least three corners.";
   const names = areas.filter((a) => a.kind === "zone").map((a) => a.name.trim());

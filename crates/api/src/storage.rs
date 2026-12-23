@@ -41,6 +41,7 @@ pub async fn storage(State(app): State<Shared>) -> Result<Json<Value>, Failure> 
                 "title": camera.map(|c| &c.title),
                 "bytes": used.bytes,
                 "day_bytes": used.recent_bytes,
+                "day_ms": used.recent_ms,
                 "oldest_ms": used.oldest_ms,
                 "keep_days": camera.and_then(|c| c.keep_days).or(settings.keep_days),
             })
