@@ -25,8 +25,10 @@ COPY models/export.py models/export_search.py /
 ENV HF_HUB_OFFLINE=1 HOME=/tmp
 ENTRYPOINT ["python", "/export.py"]
 
+# Another model from the list in models/export.py: --build-arg DETECTOR=rfdetr-m
 FROM export AS model
-RUN mkdir /out && python /export.py dfine-s
+ARG DETECTOR=dfine-s
+RUN mkdir /out && python /export.py "$DETECTOR" && mv "/out/$DETECTOR-fp16.onnx" /out/detector.onnx
 
 FROM export AS search
 RUN --mount=type=cache,target=/cache \
@@ -72,7 +74,7 @@ USER root
 COPY --from=runtime /licences /usr/share/doc/nvr/licences
 COPY --from=runtime /runtime /usr/lib/onnxruntime
 RUN echo /usr/lib/onnxruntime > /etc/ld.so.conf.d/onnxruntime.conf && ldconfig
-COPY --from=model /out/dfine-s-fp16.onnx /usr/share/nvr/models/detector.onnx
+COPY --from=model /out/detector.onnx /usr/share/nvr/models/detector.onnx
 COPY --from=search /search /usr/share/nvr/models/search
 # The root directory is read-only, so there is no place for a cache.
 ENV CUDA_CACHE_DISABLE=1

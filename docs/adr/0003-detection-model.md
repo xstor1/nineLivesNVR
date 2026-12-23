@@ -20,8 +20,13 @@ Frigate running beside it:
 16 bits cost no accuracy: the average precision differs by at most 0.003 in every class, see
 [the measurement](../reports/2026-12-22-coco.md).
 
-**Not measured:** RF-DETR. The choice between the two rests on their published numbers, which are close. If
-accuracy on real recordings disappoints, RF-DETR Nano and Small are the first to try.
+**RF-DETR Medium can be chosen when the image is built** (`--build-arg DETECTOR=rfdetr-m`, with `min_score = 0.5`). On
+the owner's cameras D-FINE-S took cats, boxes and even the digits of a caption for people, and RF-DETR mostly did not;
+on COCO it is more precise, too ([the measurement](../reports/2026-12-23-models.md)). The server of the owner uses it.
+
+It is **not the default**, because of the same question about data as above. Its weights are published under Apache-2.0
+and their description names only COCO, but [the paper](https://arxiv.org/abs/2511.09554) says that it was pretrained on
+Objects365. The owner has to decide whether a public project should ship it.
 
 **Still open:** the owner sets the limit for precision and recall once there are annotations of their own cameras.
 COCO has photographs, not pictures from cameras high on a wall at night.

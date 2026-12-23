@@ -87,7 +87,11 @@ Frigate is switched off. The numbers below come from the first half hour, so the
   gap is made by the camera.
 - Recording takes 6 to 8 % and analysis 6 to 15 % of one processor core, the analysis 0.7 GB of graphics memory.
   Whether memory grows over days has to be watched.
-- The accuracy of detection on these cameras has **not been measured**.
+- **Cats were events of people**, for two reasons. The analysis threw away what a camera is not asked to look for
+  before it followed objects, so a cat that the model took for a person now and then was left with only those votes. Now
+  everything votes and the choice comes after. And the model itself was often wrong, so the server now uses RF-DETR
+  Medium ([measurement](reports/2026-12-23-models.md), [decision](adr/0003-detection-model.md)).
+- The accuracy of detection on these cameras has **not been measured**, because nobody has annotated their pictures.
 
 ## The web since then
 
@@ -213,6 +217,8 @@ tried, because the browser used for the test does not support it. How the design
 - Consent with two differences from the assignment: vectors are kept in SQLite instead of LanceDB
   ([why](adr/0010-search.md)), and the language model runs through Vulkan instead of CUDA, because the driver of the
   reference machine is too old for the current CUDA version of llama.cpp ([why](adr/0011-descriptions.md)).
+- Whether RF-DETR may be the default of a public project, although it was pretrained on Objects365
+  ([why this matters](adr/0003-detection-model.md)).
 - Human annotations. MEVA's annotations cover only objects in selected activities, so they
   cannot measure recall. The owner has to provide or approve a set.
 - The limit for precision and recall, after the first measurement on them.

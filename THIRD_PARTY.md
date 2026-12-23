@@ -69,6 +69,7 @@ others has to follow the terms of NVIDIA for redistribution.
 | Model | Licence | Data it was trained on |
 |---|---|---|
 | [D-FINE-S](https://huggingface.co/ustc-community/dfine-small-coco), COCO only ([D-FINE](https://github.com/Peterande/D-FINE)) | Apache-2.0 | COCO 2017 |
+| [RF-DETR Medium](https://huggingface.co/Roboflow/rf-detr-medium), only if chosen when the image is built ([RF-DETR](https://github.com/roboflow/rf-detr)) | Apache-2.0 | COCO 2017; pretrained on Objects365 according to [the paper](https://arxiv.org/abs/2511.09554) |
 | [SigLIP 2](https://huggingface.co/collections/google/siglip2-67b5dcef38c175486e240107) base, with its tokenizer | Apache-2.0 | WebLI, a collection of Google that is not public |
 | [Qwen3.5-2B](https://huggingface.co/Qwen/Qwen3.5-2B), [quantised](https://huggingface.co/unsloth/Qwen3.5-2B-GGUF) to 4 bits by Unsloth | Apache-2.0 | not published in detail |
 

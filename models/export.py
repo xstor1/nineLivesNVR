@@ -16,10 +16,13 @@ import onnx
 import onnxruntime
 import torch
 from onnxruntime.transformers.float16 import convert_float_to_float16
-from transformers import DFineForObjectDetection
+from transformers import AutoModelForObjectDetection
 
-# Weights trained on COCO only. Those pretrained on Objects365 are not cleared
-# for commercial use according to their authors.
+# Those of D-FINE were trained on COCO only; the ones pretrained on Objects365
+# are not cleared for commercial use according to their authors. RF-DETR is
+# published under Apache-2.0, but its paper says that it was pretrained on
+# Objects365. That is why it is not the default, see ADR 0003.
+SIZE = 640
 MODELS = {
     "dfine-s": {
         "repository": "ustc-community/dfine-small-coco",
@@ -31,8 +34,34 @@ MODELS = {
         "revision": "066438d3d8f0da137a37b38fdf3368fd4afceced",
         "sha256": "19e06bdc873da819920a8d373b879721a5b9759d822f8213220bb09abbdab58b",
     },
+    "dfine-m": {
+        "repository": "ustc-community/dfine-medium-coco",
+        "revision": "4ab9f5e466432f4fcf9a9a023da6aa5ecc9c9829",
+        "sha256": "5a53154fb87af91ad1ca3081599f21423a5681c46b613e15f2ff556837b02634",
+    },
+    "dfine-l": {
+        "repository": "ustc-community/dfine-large-coco",
+        "revision": "aa8f8211545e4cff5adf52ea512f9ac74a9824ec",
+        "sha256": "4e9d77ba937ab6eb8537b183c1c05372262daaa552e7682d721417042e24a8dc",
+    },
+    "rfdetr-s": {
+        "repository": "Roboflow/rf-detr-small",
+        "revision": "3bdc465063270f99769da5a1b4c00c68bd2d439d",
+        "sha256": "2bfab2fa5f5fcc4870e756c8dc8d2d5acca3a68ffcc0f7e84972661873eb5a1d",
+    },
+    "rfdetr-m": {
+        "repository": "Roboflow/rf-detr-medium",
+        "revision": "1b5b672408f86dd38e05dd3cf3f2e0834e545a59",
+        "sha256": "e52098adc46969794fbdd16e0548a62b81ba0c0f4b14392676edba50be9a69f6",
+    },
+    "rfdetr-l": {
+        "repository": "Roboflow/rf-detr-large",
+        "revision": "f62f7dd5252b61097cbace33886045816dadbde9",
+        "sha256": "1ec604598aea748627eb5755a9989f3c80839fc7fb977a91bfba107ee76fcd7d",
+    },
 }
-SIZE = 640
+# Side of the square picture that a model was trained with; all others take 640.
+SIZES = {"rfdetr-s": 512, "rfdetr-m": 576, "rfdetr-l": 704}
 CLASSES = ["person", "bicycle", "car", "motorcycle", "cat", "dog"]
 
 
@@ -76,10 +105,20 @@ def main():
     args = parser.parse_args()
 
     source = fetch(args.name, args.cache)
-    model = DFineForObjectDetection.from_pretrained(source, attn_implementation="eager")
+    model = AutoModelForObjectDetection.from_pretrained(source, attn_implementation="eager")
     model = Reduced(model.eval())
+    size = SIZES.get(args.name, SIZE)
+    # RF-DETR wants colours as in ImageNet, D-FINE from 0 to 1.
+    imagenet = args.name.startswith("rfdetr")
+    for part in model.modules():
+        if hasattr(part, "interpolate_pos_encoding"):
+            # The table fits the size. While exporting it would be resized
+            # nevertheless, with an operation that ONNX does not have.
+            if part.position_embeddings.shape[1] != (size // part.patch_size) ** 2 + 1:
+                raise SystemExit("the size does not fit the weights")
+            part.interpolate_pos_encoding = lambda *_, table=part.position_embeddings: table
     torch.manual_seed(1)
-    example = torch.rand(2, 3, SIZE, SIZE)
+    example = torch.rand(2, 3, size, size)
     full = args.out / f"{args.name}-fp32.onnx"
     with torch.no_grad():
         expected = [t.numpy() for t in model(example)]
@@ -101,10 +140,10 @@ def main():
         "model": args.name,
         "source": "{repository}@{revision}".format(**MODELS[args.name]),
         "licence": "Apache-2.0",
-        "size": SIZE,
+        "size": size,
         "classes": CLASSES,
-        "mean": [0.0, 0.0, 0.0],
-        "deviation": [1.0, 1.0, 1.0],
+        "mean": [0.485, 0.456, 0.406] if imagenet else [0.0, 0.0, 0.0],
+        "deviation": [0.229, 0.224, 0.225] if imagenet else [1.0, 1.0, 1.0],
     }
     onnx.helper.set_model_props(graph, {"nvr": json.dumps(facts)})
     onnx.checker.check_model(graph)
