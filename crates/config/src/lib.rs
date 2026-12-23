@@ -135,6 +135,10 @@ impl Storage {
     pub fn questions_socket(&self) -> PathBuf {
         self.data.join("questions.sock")
     }
+    /// How busy the computer was, written by the web server.
+    pub fn system_history(&self) -> PathBuf {
+        self.data.join("system.json")
+    }
     pub fn events_db(&self) -> PathBuf {
         self.data.join("events.db")
     }

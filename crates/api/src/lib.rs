@@ -532,18 +532,21 @@ pub async fn run(config: Config, web: PathBuf) -> Result<()> {
     }
     let address = config.api.listen;
     let (router, app) = router(config, &web)?;
-    tokio::spawn(system::watch(app));
+    let history = app.config.storage.system_history();
+    tokio::spawn(system::watch(app.clone()));
     let listener = tokio::net::TcpListener::bind(address)
         .await
         .with_context(|| format!("cannot listen on {address}"))?;
     info!("listening on http://{address}");
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     // Viewers hold connections open for hours, so do not wait for them.
-    tokio::select! {
-        result = axum::serve(listener, router) => Ok(result?),
+    let result = tokio::select! {
+        result = axum::serve(listener, router) => result.map_err(Into::into),
         _ = terminate.recv() => Ok(()),
         _ = tokio::signal::ctrl_c() => Ok(()),
-    }
+    };
+    app.system.save(&history);
+    result
 }
 
 #[cfg(test)]

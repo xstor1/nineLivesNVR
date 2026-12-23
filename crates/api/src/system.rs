@@ -1,10 +1,12 @@
 //! How busy the computer is, now and during the last day.
 //!
-//! Measured here every few seconds and kept in memory only. The recorder and the
-//! analysis report their own share in the status that they store.
+//! Measured here every few seconds, kept in memory and saved now and then, so that
+//! the charts go on after a restart. The recorder and the analysis report their own
+//! share in the status that they store.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -13,8 +15,9 @@ use axum::extract::{Query, State};
 use events::{AnalyzerStatus, DetectStatus, Events};
 use index::{CameraStatus, Index, RecorderStatus};
 use machine::{Cpu, Disk, Memory, Process, Volume};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tracing::warn;
 
 use crate::{Failure, HEARTBEAT_MS, Shared, now_ms};
 
@@ -23,6 +26,8 @@ const EVERY_MS: i64 = 5000;
 const DAY_MIN: i64 = 24 * 60;
 /// A day.
 const KEEP: usize = (DAY_MIN * 60_000 / EVERY_MS) as usize;
+/// Ten minutes between savings. Stopping saves, too.
+const SAVE_EVERY: u32 = 120;
 /// More would not be seen in a chart.
 const MOST_POINTS: i64 = 240;
 /// Rates of cameras and processes are those of the last minute.
@@ -64,8 +69,17 @@ struct Place {
     last: Option<(Instant, Disk)>,
 }
 
+/// The file with the history. `columns` says what the values are.
+#[derive(Serialize, Deserialize)]
+struct Saved {
+    columns: Vec<String>,
+    samples: VecDeque<(i64, Values)>,
+}
+
 #[derive(Default)]
 struct Known {
+    /// Empty until measuring begins.
+    columns: Vec<String>,
     samples: VecDeque<(i64, Values)>,
     statuses: VecDeque<Statuses>,
     memory_bytes: u64,
@@ -79,6 +93,57 @@ impl System {
     fn lock(&self) -> MutexGuard<'_, Known> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
+
+    /// Blocks. A lost history is a pity but no reason to stop.
+    pub fn save(&self, file: &Path) {
+        let saved = {
+            let known = self.lock();
+            if known.columns.is_empty() {
+                return;
+            }
+            Saved {
+                columns: known.columns.clone(),
+                samples: known.samples.clone(),
+            }
+        };
+        if let Err(e) = write(file, &saved) {
+            warn!("cannot save the history of the computer: {e}");
+        }
+    }
+}
+
+/// Either the whole new file or the old one is there afterwards.
+fn write(file: &Path, saved: &Saved) -> std::io::Result<()> {
+    let part = file.with_extension("part");
+    let mut out = std::io::BufWriter::new(std::fs::File::create(&part)?);
+    serde_json::to_writer(&mut out, saved)?;
+    out.flush()?;
+    std::fs::rename(part, file)
+}
+
+/// What was measured in the last day, if the same things are measured now.
+fn read(file: &Path, columns: &[String], now_ms: i64) -> VecDeque<(i64, Values)> {
+    let text = std::fs::read(file).unwrap_or_default();
+    let Ok(saved) = serde_json::from_slice::<Saved>(&text) else {
+        return VecDeque::new();
+    };
+    if saved.columns != columns {
+        return VecDeque::new();
+    }
+    let mut samples = saved.samples;
+    let mut last = now_ms - DAY_MIN * 60_000;
+    // Ordered, because reading stops at the first one that is too old.
+    samples.retain(|(at, _)| {
+        let good = *at > last && *at <= now_ms;
+        if good {
+            last = *at;
+        }
+        good
+    });
+    while samples.len() > KEEP {
+        samples.pop_front();
+    }
+    samples
 }
 
 /// Amount per second between two counts. `None` if the counter began again.
@@ -116,6 +181,15 @@ pub async fn watch(app: Shared) {
     ];
     directories.extend(storage.exports.clone().map(|path| ("exports", path)));
     let mut places = places(directories);
+    let disks = places.iter().map(|p| p.uses.join("+"));
+    let columns: Vec<_> = NAMES.map(String::from).into_iter().chain(disks).collect();
+    let file = storage.system_history();
+    let samples = read(&file, &columns, now_ms());
+    {
+        let mut known = app.system.lock();
+        (known.columns, known.samples) = (columns, samples);
+    }
+    let mut unsaved = 0;
     let mut cpu = Cpu::read();
     let mut ticks = tokio::time::interval(EVERY);
     ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -152,11 +226,19 @@ pub async fn watch(app: Shared) {
         for place in &mut places {
             values.extend(place.measure());
         }
-        let mut known = app.system.lock();
-        known.memory_bytes = memory.map_or(0, |m| m.total);
-        known.disks = places.iter().map(|p| (p.uses.clone(), p.volume)).collect();
-        let values = values.into_iter().map(|v| v.map(|v| v as f32)).collect();
-        known.add(statuses, values);
+        {
+            let mut known = app.system.lock();
+            known.memory_bytes = memory.map_or(0, |m| m.total);
+            known.disks = places.iter().map(|p| (p.uses.clone(), p.volume)).collect();
+            let values = values.into_iter().map(|v| v.map(|v| v as f32)).collect();
+            known.add(statuses, values);
+        }
+        unsaved += 1;
+        if unsaved >= SAVE_EVERY {
+            unsaved = 0;
+            let (app, file) = (app.clone(), file.clone());
+            tokio::task::spawn_blocking(move || app.system.save(&file));
+        }
     }
 }
 
@@ -189,7 +271,7 @@ impl Place {
 
 impl Known {
     fn add(&mut self, statuses: Statuses, values: Values) {
-        if self.samples.len() == KEEP {
+        if self.samples.len() >= KEEP {
             self.samples.pop_front();
         }
         if self.statuses.len() == STATUSES {
@@ -435,6 +517,33 @@ mod tests {
         assert_eq!(known.last(0), json!(4.0));
         assert_eq!(known.last(1), Value::Null);
         assert_eq!(known.last(9), Value::Null);
+    }
+
+    #[test]
+    fn history_survives_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("system.json");
+        let columns = |disk: &str| vec!["cpu".to_owned(), disk.to_owned()];
+        let system = System::default();
+        // Nothing was measured, so an older file must stay.
+        system.save(&file);
+        assert!(!file.exists());
+        let day = DAY_MIN * 60_000;
+        {
+            let mut known = system.lock();
+            known.columns = columns("recordings");
+            for at in [1000, 2000, day, day - 5, day + 9000] {
+                known.add(statuses(at, 1, 0, 0), vec![Some(0.5), None]);
+            }
+        }
+        system.save(&file);
+        // Too old, out of order and from the future are left out.
+        let samples = read(&file, &columns("recordings"), day + 1500);
+        let half = vec![Some(0.5), None];
+        assert_eq!(samples, [(2000, half.clone()), (day, half)]);
+        assert!(read(&file, &columns("data"), day + 1500).is_empty());
+        std::fs::write(&file, "{\"columns\":[").unwrap();
+        assert!(read(&file, &columns("recordings"), day).is_empty());
     }
 
     #[test]

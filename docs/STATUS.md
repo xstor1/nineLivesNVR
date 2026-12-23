@@ -119,7 +119,8 @@ other recorders can do and this one cannot. These were language models, not peop
 - All pages are in a menu on the left; on a phone it opens from the side. The pages call the product Ninelives now, the
   program is still `nvr`.
 - A page shows how busy the processor, memory, disks and graphics card are, what each process takes and what each camera
-  sends, over up to 24 hours. The history is only in memory and starts anew with the web server.
+  sends, over up to 24 hours. The history is saved every ten minutes and when the web
+  server stops.
 - A page tells what the recordings take, by camera, and for how many days the disk is enough.
 - Zones and ignored areas are drawn on the live picture. The page writes the lines for `nvr.toml`; it changes nothing
   by itself. Lines made by it were put into the demo, and new events carried the name of the zone.
