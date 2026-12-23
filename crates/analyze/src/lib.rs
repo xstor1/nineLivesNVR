@@ -20,6 +20,7 @@ mod detect;
 mod learn;
 mod motion;
 mod queue;
+mod sharp;
 mod state;
 mod store;
 mod thumbnail;
@@ -44,6 +45,7 @@ use crate::camera::{Eye, Input, Job, Look};
 use crate::describe::Describer;
 use crate::learn::Searching;
 use crate::queue::{Slate, lock};
+use crate::sharp::Recording;
 use crate::state::{CameraState, State};
 use crate::store::{Message, Store};
 use crate::thumbnail::Raw;
@@ -183,6 +185,11 @@ pub async fn run(config: Config, every_picture: bool) -> Result<()> {
                         state: state.clone(),
                         stop: ending.clone(),
                         settings: settings.clone(),
+                        recording: Some(Recording {
+                            cuda: cuda.clone(),
+                            database: config.storage.recorder_db(),
+                            directory: config.storage.recordings.clone(),
+                        }),
                     };
                     // Nobody waits for its end.
                     thread("describe".into(), move || describer.run())?;

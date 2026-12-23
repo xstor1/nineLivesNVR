@@ -11,6 +11,7 @@ use std::path::PathBuf;
 
 use index::{Segment, TICKS_PER_S};
 
+use crate::frames::{Run, Stored, parameters};
 use crate::mp4::{self, KEY_FLAGS, box_at, boxed, find, length, number, put, read};
 
 /// From 1904, where MP4 begins to count, to 1970.
@@ -76,47 +77,7 @@ impl Clip {
         from_ms: i64,
         to_ms: i64,
     ) -> io::Result<Option<Self>> {
-        let mut entries: Vec<Entry> = Vec::new();
-        let mut chunks = Vec::new();
-        let mut previous: Option<&Segment> = None;
-        for (file, (path, segment)) in segments.iter().enumerate() {
-            let opened = match File::open(path) {
-                Ok(opened) => opened,
-                // Deleted in the meantime because the disk was full.
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    previous = None;
-                    continue;
-                }
-                Err(e) => return Err(e),
-            };
-            let connected = previous.is_some_and(|p| p.continues_in(segment));
-            let Some(found) = frames(&opened, segment, file)? else {
-                previous = None;
-                continue;
-            };
-            let entry = match entries.iter().position(|e| *e == found.entry) {
-                Some(place) => place,
-                None => {
-                    entries.push(found.entry);
-                    entries.len() - 1
-                }
-            };
-            // Without its beginning nothing can be decoded up to a keyframe.
-            let mut waits = !connected;
-            for mut chunk in found.chunks {
-                chunk.entry = entry;
-                if waits {
-                    let Some(key) = chunk.frames.iter().position(|f| f.key) else {
-                        continue;
-                    };
-                    skip(&mut chunk, key);
-                    waits = false;
-                }
-                chunks.push(chunk);
-            }
-            previous = (!waits).then_some(segment);
-        }
-        limit(&mut chunks, from_ms, to_ms);
+        let (entries, mut chunks) = gather(segments, from_ms, to_ms)?;
         let (Some(first), Some(last)) = (
             chunks.first().and_then(|c| c.frames.first()),
             chunks.last().and_then(|c| c.frames.last()),
@@ -141,6 +102,94 @@ impl Clip {
             header: header(&entries, &chunks, start_ms),
             start_ms,
             end_ms,
+        }))
+    }
+}
+
+/// All frames that are needed for this time, and what is said about them.
+fn gather(
+    segments: &[(PathBuf, Segment)],
+    from_ms: i64,
+    to_ms: i64,
+) -> io::Result<(Vec<Entry>, Vec<Chunk>)> {
+    let mut entries: Vec<Entry> = Vec::new();
+    let mut chunks = Vec::new();
+    let mut previous: Option<&Segment> = None;
+    for (file, (path, segment)) in segments.iter().enumerate() {
+        let opened = match File::open(path) {
+            Ok(opened) => opened,
+            // Deleted in the meantime because the disk was full.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                previous = None;
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        let connected = previous.is_some_and(|p| p.continues_in(segment));
+        let Some(found) = frames(&opened, segment, file)? else {
+            previous = None;
+            continue;
+        };
+        let entry = match entries.iter().position(|e| *e == found.entry) {
+            Some(place) => place,
+            None => {
+                entries.push(found.entry);
+                entries.len() - 1
+            }
+        };
+        // Without its beginning nothing can be decoded up to a keyframe.
+        let mut waits = !connected;
+        for mut chunk in found.chunks {
+            chunk.entry = entry;
+            if waits {
+                let Some(key) = chunk.frames.iter().position(|f| f.key) else {
+                    continue;
+                };
+                skip(&mut chunk, key);
+                waits = false;
+            }
+            chunks.push(chunk);
+        }
+        previous = (!waits).then_some(segment);
+    }
+    limit(&mut chunks, from_ms, to_ms);
+    Ok((entries, chunks))
+}
+
+impl Run {
+    /// What leads to the picture of this moment. The segments are those of
+    /// `Index::playable`. `None` if nothing was recorded then.
+    pub fn to(segments: &[(PathBuf, Segment)], ms: i64) -> io::Result<Option<Self>> {
+        let (entries, chunks) = gather(segments, ms, ms + 1)?;
+        let entry = chunks.first().and_then(|c| entries.get(c.entry));
+        let Some((h265, parameters)) = entry.and_then(|e| parameters(&e.bytes)) else {
+            return Ok(None);
+        };
+        let mut frames = Vec::new();
+        for chunk in &chunks {
+            let Some((path, _)) = segments.get(chunk.file) else {
+                continue;
+            };
+            let mut at = chunk.at;
+            for frame in &chunk.frames {
+                frames.push(Stored {
+                    ms: frame.ms + i64::from(frame.offset) / TICKS_PER_MS,
+                    path: path.clone(),
+                    at,
+                    size: frame.size,
+                });
+                at += u64::from(frame.size);
+            }
+        }
+        // During a pause there is no picture.
+        let last = chunks.last().and_then(|c| c.frames.last());
+        let there = last.is_some_and(|f| {
+            f.ms + i64::from(f.duration) / TICKS_PER_MS + PAUSE_MS > ms && f.ms <= ms
+        });
+        Ok(there.then_some(Self {
+            h265,
+            parameters,
+            frames,
         }))
     }
 }
@@ -598,5 +647,32 @@ mod tests {
             std::fs::write(&list[1].0, &good[..n]).unwrap();
             let _ = Clip::cut(&list, 0, 100_000).unwrap();
         }
+    }
+
+    #[test]
+    fn a_run_leads_from_a_keyframe_to_the_moment() {
+        let dir = tempfile::tempdir().unwrap();
+        let avc = [1, 77, 0, 51, 0xFF, 0xE1, 0, 1, 0x67, 1, 0, 1, 0x68];
+        let codec = [&[0; 78][..], &21_u32.to_be_bytes(), b"avcC", &avc].concat();
+        let list = [
+            segment(dir.path(), 1000, 90_000, 2, &codec),
+            segment(dir.path(), 3000, 270_000, 2, &codec),
+        ];
+        let run = Run::to(&list, 4250).unwrap().unwrap();
+        assert!(!run.h265);
+        assert_eq!(run.parameters, [0, 0, 0, 1, 0x67, 0, 0, 0, 1, 0x68]);
+        let times: Vec<_> = run.frames.iter().map(|f| f.ms).collect();
+        assert_eq!(times, [4000, 4100, 4200]);
+        let last = &run.frames[2];
+        let mut data = vec![0; last.size as usize];
+        File::open(&last.path)
+            .unwrap()
+            .read_exact_at(&mut data, last.at)
+            .unwrap();
+        assert_eq!(data, [12; 22], "the third frame of the second");
+        assert!(last.read().is_err(), "its content is no video");
+        assert_eq!(Run::to(&list, 9000).unwrap(), None, "after the end");
+        assert_eq!(Run::to(&list, 500).unwrap(), None, "before the beginning");
+        assert_eq!(Run::to(&[], 500).unwrap(), None);
     }
 }

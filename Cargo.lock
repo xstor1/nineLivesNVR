@@ -23,6 +23,7 @@ dependencies = [
  "index",
  "jpeg-encoder",
  "machine",
+ "media",
  "nvml-wrapper",
  "receive",
  "rustix",

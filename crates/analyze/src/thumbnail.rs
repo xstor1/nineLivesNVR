@@ -11,7 +11,13 @@ const MARGIN: f32 = 0.15;
 const SHAPE: f32 = 4.0 / 3.0;
 /// Something small and far away needs its surroundings to be recognised.
 const LEAST_HEIGHT: f32 = 120.0;
+/// The same in a large picture, as a share of it.
+const LEAST_SHARE: f32 = 0.25;
 const LONGEST_SIDE: f32 = 320.0;
+/// Of a picture for the language model. What is on it decides, so it may be larger.
+const LONGEST_CLOSE: f32 = 640.0;
+/// Space around the object where only the object matters.
+const CLOSE_MARGIN: f32 = 0.12;
 const QUALITY: u8 = 80;
 
 /// A picture in the memory of the computer, NV12 like on the card.
@@ -57,8 +63,7 @@ impl Raw {
         [plane(0, 1, w, h, x, y), chroma(0), chroma(1)]
     }
 
-    fn rgb(&self, x: f32, y: f32) -> [u8; 3] {
-        let [luma, u, v] = self.sample(x, y);
+    fn rgb(&self, [luma, u, v]: [f32; 3]) -> [u8; 3] {
         let c = self.colour;
         let (l, scale) = if c.full_range {
             (luma, 1.0)
@@ -79,7 +84,10 @@ impl Raw {
 fn cut(raw: &Raw, area: &Area) -> [f32; 4] {
     let (w, h) = (raw.width as f32, raw.height as f32);
     let object = [area.w * w * raw.stretch, area.h * h].map(|size| size * (1.0 + 2.0 * MARGIN));
-    let height = object[1].max(object[0] / SHAPE).max(LEAST_HEIGHT).min(h);
+    let height = object[1]
+        .max(object[0] / SHAPE)
+        .max(LEAST_HEIGHT.max(h * LEAST_SHARE))
+        .min(h);
     let width = (height * SHAPE / raw.stretch).min(w);
     let place = |start: f32, size: f32, whole: f32, part: f32| {
         ((start + size / 2.0) * whole - part / 2.0).clamp(0.0, whole - part)
@@ -93,25 +101,57 @@ fn cut(raw: &Raw, area: &Area) -> [f32; 4] {
 }
 
 pub fn jpeg(raw: &Raw, area: &Area) -> Result<Vec<u8>> {
-    compress(raw, cut(raw, area))
+    compress(raw, cut(raw, area), LONGEST_SIDE)
+}
+
+/// Large pictures of the object alone and of what is around it.
+pub fn close(raw: &Raw, area: &Area) -> Result<[Vec<u8>; 2]> {
+    let (w, h) = (raw.width as f32, raw.height as f32);
+    let side = |start: f32, size: f32, whole: f32| {
+        let from = ((start - size * CLOSE_MARGIN) * whole).clamp(0.0, whole);
+        let to = ((start + size * (1.0 + CLOSE_MARGIN)) * whole).clamp(0.0, whole);
+        (from, (to - from).max(1.0))
+    };
+    let (left, width) = side(area.x, area.w, w);
+    let (top, height) = side(area.y, area.h, h);
+    Ok([
+        compress(raw, [left, top, width, height], LONGEST_CLOSE)?,
+        compress(raw, cut(raw, area), LONGEST_CLOSE)?,
+    ])
 }
 
 /// Everything the camera sees, in its own shape.
 pub fn scene(raw: &Raw) -> Result<Vec<u8>> {
-    compress(raw, [0.0, 0.0, raw.width as f32, raw.height as f32])
+    let whole = [0.0, 0.0, raw.width as f32, raw.height as f32];
+    compress(raw, whole, LONGEST_SIDE)
 }
 
-fn compress(raw: &Raw, [left, top, width, height]: [f32; 4]) -> Result<Vec<u8>> {
+fn compress(raw: &Raw, [left, top, width, height]: [f32; 4], longest: f32) -> Result<Vec<u8>> {
     let shown = width * raw.stretch;
-    let scale = (LONGEST_SIDE / shown.max(height)).min(1.0);
+    let scale = (longest / shown.max(height)).min(1.0);
     let columns = (shown * scale).round().max(8.0) as u16;
     let rows = (height * scale).round().max(8.0) as u16;
     let mut pixels = Vec::with_capacity(usize::from(columns) * usize::from(rows) * 3);
+    // Several places for each point, otherwise fine patterns begin to flicker.
+    let fine = (1.0 / scale).ceil().clamp(1.0, 8.0) as u16;
+    let count = f32::from(fine * fine);
+    let place = |start: f32, size: f32, points: u16, number: u16, part: u16| {
+        let part = (f32::from(part) + 0.5) / f32::from(fine);
+        start + (f32::from(number) + part) * size / f32::from(points) - 0.5
+    };
     for row in 0..rows {
-        let y = top + (f32::from(row) + 0.5) * height / f32::from(rows) - 0.5;
         for column in 0..columns {
-            let x = left + (f32::from(column) + 0.5) * width / f32::from(columns) - 0.5;
-            pixels.extend(raw.rgb(x, y));
+            let mut sum = [0.0; 3];
+            for i in 0..fine {
+                let y = place(top, height, rows, row, i);
+                for j in 0..fine {
+                    let x = place(left, width, columns, column, j);
+                    for (sum, value) in sum.iter_mut().zip(raw.sample(x, y)) {
+                        *sum += value;
+                    }
+                }
+            }
+            pixels.extend(raw.rgb(sum.map(|s| s / count)));
         }
     }
     let mut file = Vec::new();
@@ -152,18 +192,19 @@ mod tests {
     #[test]
     fn colours_are_right() {
         let r = raw(1.0);
-        assert_eq!(r.rgb(10.0, 10.0), [128, 128, 128]);
-        let [red, green, blue] = r.rgb(320.0, 240.0);
+        assert_eq!(r.rgb(r.sample(10.0, 10.0)), [128, 128, 128]);
+        let [red, green, blue] = r.rgb(r.sample(320.0, 240.0));
         assert!(red > 250 && green < 5 && blue < 5, "{red} {green} {blue}");
+    }
+
+    fn size(file: &[u8]) -> (u16, u16) {
+        let at = file.windows(2).position(|w| w == [0xff, 0xc0]).unwrap();
+        let number = |i: usize| u16::from_be_bytes([file[at + i], file[at + i + 1]]);
+        (number(7), number(5))
     }
 
     #[test]
     fn thumbnails_have_one_shape_and_show_the_object() {
-        let size = |file: &[u8]| {
-            let at = file.windows(2).position(|w| w == [0xff, 0xc0]).unwrap();
-            let number = |i: usize| u16::from_be_bytes([file[at + i], file[at + i + 1]]);
-            (number(7), number(5))
-        };
         let area = |x, y, w, h| Area { x, y, w, h };
         assert_eq!(size(&scene(&raw(1.0)).unwrap()), (320, 240));
         assert_eq!(size(&scene(&raw(4.0 / 3.0)).unwrap()), (320, 180));
@@ -183,5 +224,28 @@ mod tests {
             assert!(top <= area.y * h && top + height >= (area.y + area.h) * h - 0.01);
             assert!(left >= 0.0 && top >= 0.0 && left + width <= w && top + height <= h);
         }
+    }
+
+    #[test]
+    fn a_close_picture_shows_the_object_and_the_other_its_surroundings() {
+        let raw = raw(1.0);
+        let area = Area {
+            x: 0.4375,
+            y: 200.0 / 480.0,
+            w: 0.125,
+            h: 80.0 / 480.0,
+        };
+        let [object, around] = close(&raw, &area).unwrap();
+        assert_eq!(size(&object), (99, 99));
+        assert_eq!(size(&around), (160, 120));
+        // At the edge there is less to show, and nothing breaks.
+        let corner = Area {
+            x: 0.95,
+            y: 0.9,
+            w: 0.2,
+            h: 0.2,
+        };
+        assert_eq!(size(&close(&raw, &corner).unwrap()[0]), (47, 60));
+        assert!(close(&raw, &Area::default()).is_ok());
     }
 }

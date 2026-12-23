@@ -15,14 +15,16 @@ use anyhow::{Context, Result, anyhow, ensure};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use config::Object;
-use events::{Description, Events, Sights};
+use events::{Description, Event, Events, Sights};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tracing::{info, warn};
 
 use crate::learn::same_file;
 use crate::queue::lock;
+use crate::sharp::Recording;
 use crate::state::State;
+use crate::thumbnail::close;
 
 const INSTRUCTIONS: &str = include_str!("describe.txt");
 /// More pictures cost time and tell little new.
@@ -61,11 +63,28 @@ pub struct Describer {
     pub state: Arc<State>,
     pub stop: Arc<AtomicBool>,
     pub settings: config::Describe,
+    pub recording: Option<Recording>,
 }
 
-/// The best picture first, then some of the others from the whole time.
-fn chosen(sights: &Sights) -> Vec<(&'static str, &[u8])> {
-    let mut pictures = Vec::new();
+/// Whatever else it may be. Without these the model would have to call a coat
+/// one of the objects.
+const OTHER_ANIMAL: &str = "other animal";
+const OTHER_VEHICLE: &str = "other vehicle";
+const OTHERS: [&str; 4] = [OTHER_ANIMAL, OTHER_VEHICLE, "thing", "nothing recognisable"];
+
+/// Pictures from the recording if there are any. Otherwise the best one of the
+/// substream first, then some of the others from the whole time.
+fn chosen<'a>(
+    sights: &'a Sights,
+    sharp: Option<&'a [Vec<u8>; 2]>,
+) -> Vec<(&'static str, &'a [u8])> {
+    if let Some([object, around]) = sharp {
+        return vec![
+            ("The object:", object),
+            ("The same with what is around it:", around),
+        ];
+    }
+    let mut pictures: Vec<(_, &[u8])> = Vec::new();
     if let Some(best) = &sights.best {
         pictures.push(("The object:", best.as_slice()));
     }
@@ -87,22 +106,22 @@ fn chosen(sights: &Sights) -> Vec<(&'static str, &[u8])> {
     pictures
 }
 
-fn question(model: Option<&str>, object: Object, sights: &Sights) -> Value {
+/// What the detector says is not told: small models agree with everything.
+fn question(model: Option<&str>, pictures: &[(&str, &[u8])]) -> Value {
     let mut content = Vec::new();
-    for (name, jpeg) in chosen(sights) {
+    for (name, jpeg) in pictures {
         content.push(json!({ "type": "text", "text": name }));
         let url = format!("data:image/jpeg;base64,{}", STANDARD.encode(jpeg));
         content.push(json!({ "type": "image_url", "image_url": { "url": url } }));
     }
-    let report = format!("The detector reports: {}.", object.name());
-    content.push(json!({ "type": "text", "text": report }));
+    let kinds: Vec<_> = Object::ALL.iter().map(|o| o.name()).chain(OTHERS).collect();
     let schema = json!({
         "type": "object",
         "properties": {
             "description": { "type": "string", "maxLength": 300 },
-            "confirmed": { "type": "boolean" },
+            "kind": { "type": "string", "enum": kinds },
         },
-        "required": ["description", "confirmed"],
+        "required": ["description", "kind"],
         "additionalProperties": false,
     });
     let mut question = json!({
@@ -124,7 +143,7 @@ fn question(model: Option<&str>, object: Object, sights: &Sights) -> Value {
     question
 }
 
-/// Small models sometimes describe the object and deny it at the same time. The
+/// Small models sometimes describe the object and call it something else. The
 /// text is right then: it was made first, from what the model saw.
 fn names(text: &str, object: Object) -> bool {
     let words: &[&str] = match object {
@@ -163,11 +182,16 @@ fn names(text: &str, object: Object) -> bool {
             .any(|w| words.contains(w))
 }
 
+fn agrees(kind: &str, object: Object) -> bool {
+    let vehicle = matches!(object, Object::Car | Object::Bicycle | Object::Motorcycle);
+    kind == object.name() || vehicle && kind == OTHER_VEHICLE
+}
+
 fn understand(answer: &str, object: Object) -> Result<Description> {
     #[derive(Deserialize)]
     struct Said {
         description: String,
-        confirmed: bool,
+        kind: String,
     }
     let answer: Value = serde_json::from_str(answer).context("the answer is not JSON")?;
     let said = answer["choices"][0]["message"]["content"]
@@ -182,7 +206,7 @@ fn understand(answer: &str, object: Object) -> Result<Description> {
     let text: String = words.join(" ").chars().take(LONGEST_TEXT).collect();
     ensure!(!text.is_empty(), "the description is empty");
     Ok(Description {
-        confirmed: said.confirmed || names(&text, object),
+        confirmed: agrees(&said.kind, object) || names(&text, object),
         text,
     })
 }
@@ -224,6 +248,17 @@ impl Describer {
             }
         }
         Ok(())
+    }
+
+    /// Without the recording the pictures of the substream have to do.
+    fn sharp(&self, event: &Event) -> Option<[Vec<u8>; 2]> {
+        let recording = self.recording.as_ref()?;
+        let picture = recording.picture(&event.camera, event.best_ms);
+        let cut = picture.and_then(|raw| raw.map(|raw| close(&raw, &event.area)).transpose());
+        cut.unwrap_or_else(|e| {
+            warn!(camera = %event.camera, "no sharp picture of event {}: {e:#}", event.id);
+            None
+        })
     }
 
     fn ask(&self, agent: &ureq::Agent, question: &Value) -> Result<String, Trouble> {
@@ -287,7 +322,9 @@ impl Describer {
                 self.sleep(IDLE);
                 continue;
             };
-            let question = question(self.settings.model.as_deref(), event.object, &sights);
+            let sharp = self.sharp(&event);
+            let pictures = chosen(&sights, sharp.as_ref());
+            let question = question(self.settings.model.as_deref(), &pictures);
             let started = Instant::now();
             let answer = ask(&question)
                 .and_then(|answer| understand(&answer, event.object).map_err(Trouble::Useless));
@@ -357,12 +394,12 @@ impl Describer {
 mod tests {
     use std::cell::{Cell, RefCell};
 
-    use events::{Area, Change, Event};
+    use events::{Area, Change};
 
     use super::*;
 
-    fn said(description: &str, confirmed: bool) -> String {
-        let content = json!({ "description": description, "confirmed": confirmed });
+    fn said(description: &str, kind: &str) -> String {
+        let content = json!({ "description": description, "kind": kind });
         json!({ "choices": [{ "message": { "content": content.to_string() } }] }).to_string()
     }
 
@@ -391,24 +428,31 @@ mod tests {
             object: object(5),
             scene: vec![vec![77], vec![78]],
         };
-        let bytes = |s: &Sights| -> Vec<u8> { chosen(s).iter().map(|(_, j)| j[0]).collect() };
+        let bytes = |s: &Sights| -> Vec<u8> { chosen(s, None).iter().map(|(_, j)| j[0]).collect() };
         assert_eq!(bytes(&sights), [99, 1, 4, 77]);
         sights.best = None;
         assert_eq!(bytes(&sights), [0, 2, 4, 77]);
-        assert_eq!(chosen(&sights)[0].0, "The object:");
+        assert_eq!(chosen(&sights, None)[0].0, "The object:");
         sights.object = object(1);
         sights.scene.clear();
         assert_eq!(bytes(&sights), [0]);
         assert_eq!(bytes(&Sights::default()), [0; 0]);
-        let question = question(Some("small"), Object::Dog, &sights).to_string();
+        let sharp = [vec![5], vec![6]];
+        let pictures = chosen(&sights, Some(&sharp));
+        assert_eq!([pictures[0].1, pictures[1].1], [[5], [6]]);
+        let question = question(Some("small"), &chosen(&sights, None)).to_string();
         assert!(question.contains("data:image/jpeg;base64,AA=="));
-        assert!(question.contains("The detector reports: dog."));
+        assert!(question.contains(r#""enum":["person","car""#));
+        assert!(
+            !question.contains("detector"),
+            "it must not be told what to see"
+        );
         assert!(question.contains(r#""model":"small""#));
     }
 
     #[test]
     fn a_text_about_the_object_confirms_it() {
-        let confirmed = |text, object| understand(&said(text, false), object).unwrap().confirmed;
+        let confirmed = |text, object| understand(&said(text, "thing"), object).unwrap().confirmed;
         assert!(confirmed("A person is standing on stairs.", Object::Person));
         assert!(confirmed("A tall young man walks.", Object::Person));
         assert!(confirmed("A white SUV is parked.", Object::Car));
@@ -429,14 +473,28 @@ mod tests {
     }
 
     #[test]
+    fn the_kind_decides() {
+        let confirmed = |kind, object| {
+            let answer = said("Something dark.", kind);
+            understand(&answer, object).unwrap().confirmed
+        };
+        assert!(confirmed("person", Object::Person));
+        assert!(!confirmed("cat", Object::Person));
+        assert!(!confirmed("thing", Object::Person));
+        assert!(!confirmed("other animal", Object::Dog));
+        assert!(confirmed("other vehicle", Object::Car), "a van");
+        assert!(!confirmed("person", Object::Car));
+    }
+
+    #[test]
     fn answers_are_not_trusted() {
         let understand = |answer: &str| understand(answer, Object::Dog);
-        let good = understand(&said(" A black\n\tdog\u{7}  runs. ", true)).unwrap();
+        let good = understand(&said(" A black\n\tdog\u{7}  runs. ", "dog")).unwrap();
         assert_eq!(good.text, "A black dog runs.");
         assert!(good.confirmed);
-        let long = understand(&said(&"ž".repeat(5000), false)).unwrap();
+        let long = understand(&said(&"ž".repeat(5000), "thing")).unwrap();
         assert_eq!(long.text.chars().count(), LONGEST_TEXT);
-        for bad in ["", "{}", r#"{"choices":[]}"#, &said(" ", true)] {
+        for bad in ["", "{}", r#"{"choices":[]}"#, &said(" ", "dog")] {
             assert!(understand(bad).is_err(), "{bad}");
         }
         let chat = r#"{"choices":[{"message":{"content":"Sure! Here is"}}]}"#;
@@ -452,6 +510,7 @@ mod tests {
                 server: server.into(),
                 model: None,
             },
+            recording: None,
         }
     }
 
@@ -476,7 +535,7 @@ mod tests {
                     // The newest comes first and is refused.
                     1 => Err(Trouble::Useless(anyhow!("no"))),
                     2 => Err(Trouble::Broke(anyhow!("crash"))),
-                    3 => Ok(said("A bag.", false)),
+                    3 => Ok(said("A bag.", "thing")),
                     _ => {
                         stop();
                         Err(Trouble::Away(anyhow!("away")))
@@ -514,7 +573,7 @@ mod tests {
                         more.borrow_mut().apply(&newer).unwrap();
                         Err(Trouble::Broke(anyhow!("crash")))
                     }
-                    2 | 4 => Ok(said("A dog.", true)),
+                    2 | 4 => Ok(said("A dog.", "dog")),
                     5 => {
                         more.borrow_mut().apply(&event(20)).unwrap();
                         Err(Trouble::Broke(anyhow!("crash")))
