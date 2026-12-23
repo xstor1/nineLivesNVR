@@ -5,9 +5,14 @@
 recordings = "/recordings"  # must exist, so that an unmounted disk is noticed
 data = "/data"              # databases, preferably on an SSD
 exports = "/exports"        # parts of recordings that are kept for good
-min_free_gb = 50            # the oldest recordings are deleted to keep this free
-# max_gb = 2000             # and to stay below this size in total
-keep_days = 14              # and once they are older than this
+# Recordings stay as long as there is space, then the oldest are overwritten.
+min_free_gb = 50            # always leave this free
+# max_gb = 2000             # recordings may take no more than this
+# keep_days = 14            # delete them once they are older; 0 keeps only those below
+# keep_events_days = 60     # those with events may stay longer
+# keep_motion_days = 30     # those with motion, too
+# before_event_s = 5        # how much stays before and after them
+# after_event_s = 5
 
 [api]
 listen = "127.0.0.1:8080"
@@ -51,7 +56,7 @@ sub = "rtsp://192.168.1.20/stream2"    # live view and detection
 username = "viewer"
 password = "change me"      # or password_env = "GATE_PASSWORD"
 # transport = "udp"
-# keep_days = 30
+# keep_days = 30            # or "auto"; also keep_events_days and keep_motion_days
 
 # Detection on this camera only. Areas are lists of points [x, y], measured from
 # the left top corner of the picture, from 0 to 1.

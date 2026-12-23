@@ -285,7 +285,7 @@ pub async fn frigate(
         .map(|c| described(c, &known))
         .collect();
     Ok(Json(
-        json!({ "cameras": cameras, "missing": import.missing }),
+        json!({ "cameras": cameras, "missing": import.missing, "storage": import.storage }),
     ))
 }
 

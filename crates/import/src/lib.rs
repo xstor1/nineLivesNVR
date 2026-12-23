@@ -28,6 +28,8 @@ pub struct Found {
 #[derive(Debug, Default)]
 pub struct Import {
     pub cameras: Vec<Found>,
+    /// For how long recordings stay on all cameras, as in `[storage]`.
+    pub storage: Map<String, Value>,
     /// Names such as `FRIGATE_RTSP_PASSWORD` that stand for something unknown.
     pub missing: Vec<String>,
 }
@@ -56,6 +58,7 @@ pub fn frigate(text: &str, variables: &BTreeMap<String, String>) -> Result<Impor
     // Stable, so without an order they stay as they are written.
     found.sort_by_key(|(order, _)| *order);
     Ok(Import {
+        storage: days(&all, &Value::Null, true).into_iter().collect(),
         cameras: found.into_iter().map(|(_, c)| c).collect(),
         missing: missing.into_iter().collect(),
     })
@@ -256,28 +259,63 @@ fn camera(all: &Value, name: &str, c: &Value) -> Found {
     if !groups.is_empty() {
         set("group", groups.into());
     }
-    let days = ["continuous", "retain"]
-        .map(|k| either(all, c, &["record", k, "days"]).and_then(Value::as_f64));
-    let motion_only = either(all, c, &["record", "retain", "mode"])
-        .and_then(Value::as_str)
-        .is_some_and(|m| m != "all");
-    match days.into_iter().flatten().next().filter(|d| *d > 0.0) {
-        Some(days) if at(c, &["record"]).is_some() => {
-            set("keep_days", json!(days));
-        }
-        _ => {}
-    }
+    let looks = detect(all, c, has_sub, &mut notes);
+    let watched = looks.get("enabled") != Some(&Value::Bool(false));
     if either(all, c, &["record", "enabled"]) != Some(&Value::Bool(true)) {
         notes.push("Frigate did not record it, Ninelives records every camera.".into());
-    } else if motion_only {
-        notes.push("Everything is recorded, not only motion.".into());
+    } else {
+        let days = |c| days(all, c, watched);
+        if watched && !days(c).iter().any(|(k, _)| k == "keep_days") {
+            notes.push("Frigate deleted its recordings without motion or events. Here they stay as long as is set for all cameras.".into());
+        }
+        // The same as on all cameras is not a setting of this one.
+        let usual = days(&Value::Null);
+        for (key, days) in days(c).into_iter().filter(|d| !usual.contains(d)) {
+            set(&key, days);
+        }
     }
-    set("detect", detect(all, c, has_sub, &mut notes));
+    set("detect", looks);
     Found {
         name: name.to_owned(),
         settings: Some(result),
         notes,
     }
+}
+
+/// For how long recordings stay. All versions of Frigate since 0.13 are understood.
+/// `watched` means that events are looked for, so it is known what has any.
+fn days(all: &Value, c: &Value, watched: bool) -> Vec<(String, Value)> {
+    let record = |path: &[&str]| either(all, c, &[&["record"], path].concat());
+    if record(&["enabled"]) != Some(&Value::Bool(true)) {
+        return Vec::new();
+    }
+    let number = |path: &[&str]| record(path).and_then(Value::as_f64).filter(|d| *d > 0.0);
+    let mode = record(&["retain", "mode"]).and_then(Value::as_str);
+    let motion_only = mode.is_some_and(|m| m != "all");
+    let kept = number(&["retain", "days"]);
+    let ordinary = number(&["continuous", "days"]).or(kept.filter(|_| !motion_only));
+    let motion = number(&["motion", "days"]).or(kept.filter(|_| motion_only));
+    let events = [
+        &["alerts", "retain", "days"][..],
+        &["detections", "retain", "days"],
+        &["events", "retain", "default"],
+    ];
+    let events = events.into_iter().filter_map(number).reduce(f64::max);
+    if !watched {
+        let longest = [ordinary, motion].into_iter().flatten().reduce(f64::max);
+        let longest = longest.map(|d| ("keep_days".to_owned(), json!(d)));
+        return longest.into_iter().collect();
+    }
+    // What stays no longer than the rest needs no number of its own.
+    let longer = |days: Option<f64>| days.filter(|d| ordinary.is_none_or(|o| *d > o));
+    [
+        ("keep_days", ordinary),
+        ("keep_motion_days", longer(motion)),
+        ("keep_events_days", longer(events)),
+    ]
+    .into_iter()
+    .filter_map(|(key, days)| Some((key.to_owned(), json!(days?))))
+    .collect()
 }
 
 type Streams = (String, Option<String>, bool);
@@ -508,6 +546,47 @@ cameras:
         assert_eq!(yard["detect"], json!({ "enabled": false }));
         assert!(!yard.contains_key("sub"));
         assert!(import.cameras[2].notes.join(" ").contains("no second"));
+    }
+
+    #[test]
+    fn days_are_understood_in_every_version() {
+        let kept = |record: &str| {
+            let text = format!(
+                "record: {{ enabled: true, {record} }}\ncameras:\n  gate:\n    detect: {{ enabled: true }}\n    ffmpeg:\n      inputs:\n        - {{ path: 'rtsp://10.0.0.1/main', roles: [record] }}\n        - {{ path: 'rtsp://10.0.0.1/sub', roles: [detect] }}\n"
+            );
+            let import = frigate(&text, &BTreeMap::new()).unwrap();
+            // All of it is the same for every camera, so it belongs to none.
+            let camera = import.cameras[0].settings.as_ref().unwrap();
+            assert!(!camera.keys().any(|k| k.starts_with("keep")));
+            let days = ["keep_days", "keep_motion_days", "keep_events_days"];
+            (
+                days.map(|k| import.storage.get(k).and_then(Value::as_f64)),
+                import.cameras[0].notes.join(" "),
+            )
+        };
+        // 0.14 to 0.16
+        let (days, notes) = kept(
+            "retain: { days: 7, mode: all }, alerts: { retain: { days: 30 } }, detections: { retain: { days: 14 } }",
+        );
+        assert_eq!(days, [Some(7.0), None, Some(30.0)]);
+        assert!(!notes.contains("deleted"), "{notes}");
+        let (days, notes) =
+            kept("retain: { days: 3, mode: motion }, alerts: { retain: { days: 30 } }");
+        assert_eq!(days, [None, Some(3.0), Some(30.0)]);
+        assert!(notes.contains("deleted its recordings without"), "{notes}");
+        // 0.17
+        let (days, _) = kept("continuous: { days: 2 }, motion: { days: 5 }");
+        assert_eq!(days, [Some(2.0), Some(5.0), None]);
+        // 0.13
+        assert_eq!(
+            kept("retain: { days: 7 }, events: { retain: { default: 10 } }").0,
+            [Some(7.0), None, Some(10.0)]
+        );
+        // Fewer days than for everything mean nothing.
+        assert_eq!(
+            kept("retain: { days: 20 }, alerts: { retain: { days: 10 } }").0,
+            [Some(20.0), None, None]
+        );
     }
 
     #[test]
