@@ -47,7 +47,8 @@ repository, so anybody can repeat it.
 | [Faces](https://docs.frigate.video/configuration/face_recognition) and [plates](https://docs.frigate.video/configuration/license_plate_recognition) | in the stream for detection | in the recording in full size, some seconds later |
 | Messages | [in the browser](https://docs.frigate.video/configuration/notifications), needs HTTPS | ntfy and webhooks, no HTTPS needed |
 | Searching | [many languages](https://docs.frigate.video/configuration/semantic_search), also by a similar picture | English, also by a similar event |
-| [Motion in a part of the picture](https://docs.frigate.video/usage/review) | recordings are read again when somebody asks | written down while recording, so the answer comes at once, but only for the time since then |
+| [Motion in a part of the picture](https://docs.frigate.video/usage/review) | recordings are read again when somebody asks; a list of times | written down while recording, so the answer comes at once, but only for the time since then; every time with its picture |
+| When something came or was gone | the same search | a search of its own that halves the time again and again: some dozens of pictures for a day; a change of light is left out |
 | Licence | MIT | Apache-2.0 |
 
 ## What Frigate has and Ninelives does not

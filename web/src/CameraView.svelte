@@ -24,6 +24,7 @@
   import type { LiveState } from "./live.ts";
   import LiveVideo from "./LiveVideo.svelte";
   import Moment from "./Moment.svelte";
+  import PartResults from "./PartResults.svelte";
   import { motionText, nextMotion, type Part, REACH, reach } from "./motion.ts";
   import { time } from "./now.svelte.ts";
   import { numberKeys } from "./numbers.ts";
@@ -255,7 +256,7 @@
   const toggleSearch = () => (picking || part ? endSearch() : drawPart());
   $effect(() => {
     const [camera, wanted, a, b] = [name, part, from, to];
-    if (!wanted) return;
+    if (!wanted || !detected) return;
     let active = true;
     const load = async () => {
       const found = await getMotion(camera, wanted, [a, b]).catch(() => undefined);
@@ -285,7 +286,7 @@
 
   /** What is on the bar: events, or motion while it is searched. */
   const bars = $derived<Mark[]>(
-    part ? (moved?.ranges ?? []).map(([from_ms, to_ms]) => ({ from_ms, to_ms, count: 1, objects: [], sure: true })) : marks,
+    part && detected ? (moved?.ranges ?? []).map(([from_ms, to_ms]) => ({ from_ms, to_ms, count: 1, objects: [], sure: true })) : marks,
   );
   /** A mark on the bar is a few points wide, so what is close to it means it. */
   function pick(ms: number) {
@@ -541,9 +542,9 @@
     else if (press === "arrowright") void play(at + 10 * SECOND, { quiet: true });
     else if (press === "," && !live) player?.step(-1);
     else if (press === "." && !live) player?.step(1);
-    else if (press === "p") void (part ? stepMotion(-1) : step(-1));
-    else if (press === "n") void (part ? stepMotion(1) : step(1));
-    else if (press === "a" && detected) toggleSearch();
+    else if (press === "p") void (part && detected ? stepMotion(-1) : step(-1));
+    else if (press === "n") void (part && detected ? stepMotion(1) : step(1));
+    else if (press === "a" && camera.newest_ms !== null) toggleSearch();
     else if (press === "z") zoom = toggleAt(zoom, [0.5, 0.5]);
     else if (press === "+" || press === "=") zoom = zoomAt(zoom, 1.4, [0.5, 0.5]);
     else if (press === "-") zoom = zoomAt(zoom, 1 / 1.4, [0.5, 0.5]);
@@ -623,12 +624,12 @@
       disabled={camera.newest_ms === null}
       onclick={openSave}><Icon name="save" /></button
     >
-    {#if detected}
+    {#if camera.newest_ms !== null}
       <button
         class="button icon desk"
         type="button"
-        aria-label="Search motion"
-        title="Search motion in a part of the picture"
+        aria-label="Search a part of the picture"
+        title="Search a part of the picture"
         aria-pressed={picking || part !== undefined}
         disabled={live && offline}
         onclick={toggleSearch}><Icon name="area" /></button
@@ -732,18 +733,26 @@
         <p role="status">
           {#if picking}
             <b>Draw over a part of the picture</b>
-            <span class="mute small words">or tap one place, to see when something moved there</span>
+            <span class="mute small words">or tap one place, to see when something moved, came or went there</span>
           {:else}
-            <b>Motion in this part</b>
-            <span class="mute small words">{moved ? motionText(moved.ranges, range, moved.since_ms, now) : "Searching…"}</span>
+            <b>{detected ? "Motion in this part" : "This part"}</b>
+            <span class="mute small words"
+              >{!detected
+                ? "Motion is known only for cameras with detection"
+                : moved
+                  ? motionText(moved.ranges, range, moved.since_ms, now)
+                  : "Searching…"}</span
+            >
           {/if}
         </p>
         {#if !picking}
           <button class="button desk" type="button" onclick={drawPart}>Draw again</button>
-          <button class="button" type="button" aria-label="Previous motion" onclick={() => stepMotion(-1)}><Icon name="back" size={18} /></button>
-          <button class="button" type="button" aria-label="Next motion" disabled={live} onclick={() => stepMotion(1)}
-            ><Icon name="next" size={18} /></button
-          >
+          {#if detected}
+            <button class="button" type="button" aria-label="Previous motion" onclick={() => stepMotion(-1)}><Icon name="back" size={18} /></button>
+            <button class="button" type="button" aria-label="Next motion" disabled={live} onclick={() => stepMotion(1)}
+              ><Icon name="next" size={18} /></button
+            >
+          {/if}
         {/if}
         <button class="button" type="button" aria-label="End the search" title="End the search" onclick={endSearch}><Icon name="close" size={18} /></button>
       </div>
@@ -874,24 +883,44 @@
         {#if overview.cameras.length > 1 && camera.newest_ms !== null}<a class="button" href={others}>Side by side</a>{/if}
         {#if detected}
           <a class="button" href="#events?camera={name}">All events</a>
+        {/if}
+        {#if camera.newest_ms !== null}
           <button class="button" type="button" aria-pressed={picking || part !== undefined} disabled={live && offline} onclick={toggleSearch}
-            >Search motion</button
+            >Search a part</button
           >
         {/if}
       </div>
     </div>
   </section>
 
-  <nav class="card" aria-label="Cameras" bind:this={strip}>
-    <h2 class="small mute">{live ? "Live now" : `At ${moment(shown, now)}`}</h2>
-    {#each overview.cameras as c, i (c.name)}
-      <a href={addressOf(`${c.name}${followed}`)} aria-current={c.name === name} onclick={(e) => choose(e, c.name)}>
-        <span class="thumb">{#if live}<Picture camera={c} count={overview.cameras.length} tiny />{:else}<Moment camera={c.name} at={shown} />{/if}</span>
-        <span class="name">{c.title}{#if trouble(c, now)}<span class="small red">{isOffline(c) ? "Offline" : trouble(c, now)}</span>{/if}</span>
-        <span class="small mute number" aria-hidden="true">{i + 1}</span>
-      </a>
-    {/each}
-  </nav>
+  {#if part && !picking}
+    {#key part}
+      <PartResults
+        camera={name}
+        {part}
+        {range}
+        {at}
+        {now}
+        {detected}
+        motion={moved?.ranges}
+        onplay={(ms) => {
+          playing = true;
+          void play(Math.max(ms, 0), { quiet: true });
+        }}
+      />
+    {/key}
+  {:else}
+    <nav class="card" aria-label="Cameras" bind:this={strip}>
+      <h2 class="small mute">{live ? "Live now" : `At ${moment(shown, now)}`}</h2>
+      {#each overview.cameras as c, i (c.name)}
+        <a href={addressOf(`${c.name}${followed}`)} aria-current={c.name === name} onclick={(e) => choose(e, c.name)}>
+          <span class="thumb">{#if live}<Picture camera={c} count={overview.cameras.length} tiny />{:else}<Moment camera={c.name} at={shown} />{/if}</span>
+          <span class="name">{c.title}{#if trouble(c, now)}<span class="small red">{isOffline(c) ? "Offline" : trouble(c, now)}</span>{/if}</span>
+          <span class="small mute number" aria-hidden="true">{i + 1}</span>
+        </a>
+      {/each}
+    </nav>
+  {/if}
 </div>
 
 <style>

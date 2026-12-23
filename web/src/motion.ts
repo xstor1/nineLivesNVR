@@ -1,5 +1,6 @@
 /** Looking for motion in a part of the picture. */
 
+import type { Found } from "./api.ts";
 import { LEAD } from "./events.ts";
 import { DAY, moment, type Range, SECOND } from "./time.ts";
 
@@ -27,6 +28,33 @@ export function partBetween([ax, ay]: Place, [bx, by]: Place): Part {
     : [[Math.min(ax, bx), Math.min(ay, by)], [Math.max(ax, bx), Math.max(ay, by)]];
   const [x, y] = [hold(from[0] ?? 0), hold(from[1] ?? 0)];
   return { x, y, w: hold(to[0] ?? 0) - x, h: hold(to[1] ?? 0) - y };
+}
+
+/** The part and enough around it to recognise the place, in the shape of the whole picture. */
+export function surroundings({ x, y, w, h }: Part): Part {
+  const side = Math.min(Math.max(1.8 * w, 1.8 * h, 0.25), 1);
+  const from = (start: number, length: number) => Math.min(Math.max(start + (length - side) / 2, 0), 1 - side);
+  return { x: from(x, w), y: from(y, h), w: side, h: side };
+}
+
+/** One motion, with what was recognised in front of the camera at that time. */
+export interface Movement {
+  range: Range;
+  event?: Found;
+  /** It was seen in this part, as far as its best picture tells. */
+  here: boolean;
+}
+/** The analysis writes an event down only after it has looked twice. */
+const SLACK = 2 * SECOND;
+
+/** The newest first. An event in the part itself explains more than another one. */
+export function movements(ranges: Range[], events: Found[], part: Part): Movement[] {
+  const over = ({ x, y, w, h }: Part) => x < part.x + part.w && part.x < x + w && y < part.y + part.h && part.y < y + h;
+  return ranges.toReversed().map((range) => {
+    const during = events.filter((e) => e.start_ms - SLACK < range[1] && range[0] < e.last_ms + SLACK);
+    const inside = during.find((e) => e.area && over(e.area));
+    return { range, event: inside ?? during[0], here: inside !== undefined };
+  });
 }
 
 /** Playback begins a little before the motion, so what is being played is not the next one. */
