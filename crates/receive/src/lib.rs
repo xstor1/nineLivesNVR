@@ -85,10 +85,12 @@ impl Pause {
         self.0 = (now * 2).min(LONGEST_PAUSE);
         now
     }
-    /// How long to wait after a connection that lasted this long.
+    /// How long to wait after a connection that lasted this long. A good one is
+    /// made again at once: if the camera only stumbled, waiting loses video.
     fn after(&mut self, lasted: Duration) -> Duration {
         if lasted >= GOOD_CONNECTION {
             self.0 = Self::SHORTEST;
+            return Duration::ZERO;
         }
         self.next()
     }
