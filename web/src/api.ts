@@ -318,6 +318,13 @@ export interface System {
     dropped_fps: number | null;
   }[];
 }
+/** Packets lost by each camera, in steps of time. */
+export interface Losses {
+  from_ms: number;
+  step_ms: number;
+  cameras: { name: string; title: string; lost: number[] }[];
+}
+export const getLosses = async (): Promise<Losses> => (await request("/api/system/losses")).json();
 export const getSystem = async (minutes: number): Promise<System> => (await request(`/api/system?minutes=${minutes}`)).json();
 
 /** Points from 0 to 1, measured from the left top corner of the picture. */

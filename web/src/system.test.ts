@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ceiling, count, facts, highest, lines, megabits, percent, rate, skipped, speed } from "./system.ts";
+import { advice, byChance, ceiling, count, facts, highest, lines, megabits, percent, rate, sharing, skipped, speed } from "./system.ts";
 
 test("numbers are short and what is not known is a dash", () => {
   assert.deepEqual([0, 0.004, 0.126, 1, null, undefined].map(percent), ["0 %", "<1 %", "13 %", "100 %", "–", "–"]);
@@ -33,4 +33,37 @@ test("a line is broken where nothing was measured", () => {
   assert.deepEqual(lines([null, null], 1), { line: "", area: "" });
   // More than the most stays in the picture.
   assert.equal(lines([3], 1).line, "M0.00 0.00L100.00 0.00");
+});
+
+const losing = (title: string, steps: number[]) => ({
+  name: title.toLowerCase(),
+  title,
+  lost: Array.from({ length: 48 }, (_, i) => (steps.includes(i) ? 1270 : 0)),
+});
+
+test("chance is counted like drawing from a bag", () => {
+  assert.ok(Math.abs(byChance(4, 2, 2, 2) - 1 / 6) < 1e-9);
+  assert.ok(Math.abs(byChance(4, 2, 2, 0) - 1) < 1e-9);
+  assert.ok(Math.abs(byChance(48, 48, 5, 5) - 1) < 1e-9);
+});
+
+test("cameras that lose packets at the same times are named together", () => {
+  // Much like two real ones in one morning.
+  const bins = losing("Bins", [30, 32, 33, 34, 35, 36, 40]);
+  const drive = losing("Drive", [30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40]);
+  const room = losing("Room", [2, 5, 11, 29, 39]);
+  const quiet = ["A", "B", "C", "D"].map((t) => losing(t, []));
+  assert.deepEqual(sharing([bins, room, drive, ...quiet]), [["Bins", "Drive"]]);
+  assert.match(advice([bins, room, drive, ...quiet])[0] ?? "", /^Bins and Drive lose packets at the same times\. .* only they share/);
+  assert.deepEqual(advice([room, ...quiet]), []);
+  // Once or twice is no pattern, and who always loses shares nothing with anybody.
+  assert.deepEqual(sharing([losing("A", [5, 6]), losing("B", [5, 6])]), []);
+  const always = losing("Always", Array.from({ length: 48 }, (_, i) => i));
+  assert.deepEqual(sharing([always, bins]), []);
+});
+
+test("if most cameras lose together it is not about one of them", () => {
+  const all = ["A", "B", "C", "D"].map((t) => losing(t, [3, 4, 5, 6]));
+  assert.equal(advice([...all, losing("E", [])]).length, 1);
+  assert.match(advice(all)[0] ?? "", /^Most cameras .* this computer/);
 });

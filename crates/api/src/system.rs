@@ -88,6 +88,8 @@ struct Known {
 
 /// Most losses are short, so a rate of the last minute would frighten or say nothing.
 const LOST_MS: i64 = 3_600_000;
+const LOSS_STEP_MS: i64 = 30 * 60_000;
+const LOSS_STEPS: usize = 48;
 
 #[derive(Default)]
 pub struct System(Mutex<Known>);
@@ -469,6 +471,33 @@ fn processes(known: &Known, analysed: bool) -> Vec<Value> {
             }))
         })
         .collect()
+}
+
+/// Packets lost by every camera in each half hour of the last day.
+pub async fn losses(State(app): State<Shared>) -> Result<Json<Value>, Failure> {
+    let list = app.cameras();
+    let names: Vec<_> = list.iter().map(|c| c.name.clone()).collect();
+    let from_ms = (now_ms() / LOSS_STEP_MS + 1 - LOSS_STEPS as i64) * LOSS_STEP_MS;
+    let ask = move |index: &index::Index| {
+        let one = |name: &String| index.lost_by(name, from_ms, LOSS_STEP_MS);
+        names.iter().map(one).collect()
+    };
+    let found: Vec<Vec<(i64, i64)>> = app.index.query(ask).await?;
+    let cameras = list.iter().zip(found).map(|(camera, found)| {
+        let mut lost = [0; LOSS_STEPS];
+        for (step, packets) in found {
+            // The clock of a camera may be ahead.
+            let place = usize::try_from(step).ok().and_then(|s| lost.get_mut(s));
+            if let Some(place) = place {
+                *place = packets;
+            }
+        }
+        json!({ "name": camera.name, "title": camera.title, "lost": lost.as_slice() })
+    });
+    let cameras: Vec<_> = cameras.collect();
+    Ok(Json(
+        json!({ "from_ms": from_ms, "step_ms": LOSS_STEP_MS, "cameras": cameras }),
+    ))
 }
 
 fn cameras(known: &Known, app: &Shared, lost: &[i64]) -> Vec<Value> {

@@ -296,6 +296,12 @@ recordings made by an older version only the file is known. Tried with two simul
 seconds, one of which lost packets for one and a half seconds of every minute: four of four such times were marked, each 3 s long,
 and nothing for the other camera. Looked at light, dark and on the width of a phone.
 
+**When packets are lost** is now shown on the page *System*: one row for each camera with the half hours of the last day.
+If two cameras lose packets in the same half hours so often that chance explains it in less than one of a thousand cases,
+the page names them together, because they probably share the reason. On a copy of the index of the reference server it
+named the two cameras that had been found by hand before, and no other of the nine with a loss. That shows a common time,
+not the reason. The question to the index took 14 ms with 181,000 files. Looked at light, dark and on the width of a phone.
+
 ### A review of everything
 
 Three language models read the code for recording, detection and the web on 23 December 2026, each looking for what could
