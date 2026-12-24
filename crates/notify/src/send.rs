@@ -80,7 +80,10 @@ impl Default for Sender {
 impl Sender {
     fn waiting(timeout: Duration) -> Self {
         let agent = ureq::Agent::config_builder()
-            .timeout_global(Some(timeout))
+            // For everything else than the answer.
+            .timeout_global(Some(timeout * 2))
+            .timeout_connect(Some(timeout))
+            .timeout_recv_response(Some(timeout))
             .http_status_as_error(false)
             .proxy(None)
             // The token would go with it.
@@ -260,6 +263,14 @@ impl Sender {
             },
             // The error of the library may contain the address, which is a secret.
             Err(e) => Err(Refused {
+                again: match e {
+                    // It has got the message and may only be slow with it, such as a
+                    // home automation that speaks before it answers.
+                    ureq::Error::Timeout(ureq::Timeout::RecvResponse | ureq::Timeout::RecvBody) => {
+                        Again::Briefly
+                    }
+                    _ => Again::Later,
+                },
                 text: match e {
                     ureq::Error::HostNotFound => "there is no server with this name",
                     ureq::Error::Timeout(_) => "the server does not answer",
@@ -269,7 +280,6 @@ impl Sender {
                     _ => "the server cannot be reached",
                 }
                 .into(),
-                again: Again::Later,
             }),
         }
     }

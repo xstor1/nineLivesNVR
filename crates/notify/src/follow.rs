@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use config::Object;
-use events::{Event, Events, People};
+use events::{Description, Event, Events, People};
 use tracing::warn;
 
 /// More at once would only come from an outage, and nobody reads so many.
@@ -36,6 +36,25 @@ pub(crate) struct Followed {
     pub event: Event,
     /// Rules that are done with it.
     pub done: BTreeSet<String>,
+    /// What was said before the event went on, and since when it does. It is about
+    /// what was there then, and now it can be somebody else.
+    earlier: Option<(i64, Description)>,
+}
+
+impl Followed {
+    fn new(event: Event) -> Self {
+        Self {
+            event,
+            done: BTreeSet::new(),
+            earlier: None,
+        }
+    }
+
+    /// Since when it goes on, if nobody has looked at that yet.
+    fn unseen_since(&self) -> Option<i64> {
+        let (since, text) = self.earlier.as_ref()?;
+        (self.event.description.as_ref() == Some(text)).then_some(*since)
+    }
 }
 
 #[derive(Debug, Default)]
@@ -87,9 +106,18 @@ impl Follower {
             };
             let ended = known.event.end_ms.is_none() && event.end_ms.is_some();
             let resumed = known.event.end_ms.is_some() && event.end_ms.is_none();
-            let described = known.event.description.is_none() && event.description.is_some();
+            let described =
+                event.description.is_some() && known.event.description != event.description;
             let recognised = known.event.recognised != event.recognised;
             known.event = event.clone();
+            if resumed {
+                known.earlier = None;
+            }
+            // Only what has ended is described.
+            if let (None, Some(text)) = (event.end_ms, &event.description) {
+                let since = known.earlier.as_ref().map_or(now_ms, |e| e.0);
+                known.earlier = Some((since, text.clone()));
+            }
             for (is, what) in [
                 (resumed, What::Resumed),
                 (recognised, What::Recognised),
@@ -116,8 +144,7 @@ impl Follower {
                     event: event.clone(),
                 });
             }
-            let done = BTreeSet::new();
-            self.open.insert(event.id, Followed { event, done });
+            self.open.insert(event.id, Followed::new(event));
         }
         self.last = Some(last);
         if let Some(e) = nameless.as_ref().filter(|_| self.nameless != nameless) {
@@ -150,8 +177,20 @@ pub(crate) fn settled(event: &Event, now_ms: i64) -> bool {
 }
 
 /// Whether the second check is over, or takes too long.
-pub(crate) fn checked(event: &Event, now_ms: i64) -> bool {
-    event.description.is_some() || now_ms >= event.start_ms + PATIENCE_MS
+pub(crate) fn checked(followed: &Followed, now_ms: i64) -> bool {
+    let event = &followed.event;
+    match (&event.description, followed.unseen_since()) {
+        // It was right before, so there is nothing to wait for.
+        (Some(said), _) if said.confirmed => true,
+        (_, Some(since)) => now_ms >= since + PATIENCE_MS,
+        (said, None) => said.is_some() || now_ms >= event.start_ms + PATIENCE_MS,
+    }
+}
+
+/// Whether the language model sees nothing of what the detection has found.
+pub(crate) fn doubted(followed: &Followed) -> bool {
+    let said = followed.event.description.as_ref();
+    said.is_some_and(|d| !d.confirmed) && followed.unseen_since().is_none()
 }
 
 #[cfg(test)]

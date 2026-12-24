@@ -9,7 +9,7 @@ use events::Event;
 use index::{CameraStatus, RecorderStatus, State};
 use serde_json::{Value, json};
 
-use crate::follow::{Follower, checked, settled};
+use crate::follow::{Follower, checked, doubted, settled};
 use crate::mode::Mode;
 use crate::title;
 
@@ -154,17 +154,20 @@ impl Rules {
                     continue;
                 }
                 let waits = rule.checked && config.describe.is_some();
-                if waits && !checked(event, now_ms) {
+                if waits && !checked(followed, now_ms) {
+                    continue;
+                }
+                // Nobody was there, but somebody may still come before it is over.
+                if rule.checked && doubted(followed) {
                     continue;
                 }
                 followed.done.insert(rule.name.clone());
-                let doubted = event.description.as_ref().is_some_and(|d| !d.confirmed);
                 let place = (rule.name.clone(), event.camera.clone());
                 #[allow(clippy::cast_possible_truncation, reason = "checked in config")]
                 let pause = (rule.pause_s * 1000.0) as i64;
                 let soon = self.told.get(&place).is_some_and(|t| now_ms - t < pause);
                 let wanted = rule.awake(event.start_ms) && mode.lets(rule, event.start_ms, now_ms);
-                if (rule.checked && doubted) || soon || !wanted {
+                if soon || !wanted {
                     continue;
                 }
                 self.told.insert(place, now_ms);
@@ -223,12 +226,16 @@ impl Rules {
         // nothing is known about them, so what has been told still holds.
         let known = |key: &String| {
             let cameras = cameras.iter().map(|(name, _)| trouble_of(name));
-            broken.iter().any(|(b, _)| b.key == *key) || cameras.into_iter().any(|k| k == *key)
+            let own = key == PROBLEM || broken.iter().any(|(b, _)| b.key == *key);
+            own || cameras.into_iter().any(|k| k == *key)
         };
         self.troubles.retain(|key, _| known(key));
         messages
     }
 }
+
+/// What the recorder itself reports. No camera can be called like this.
+const PROBLEM: &str = "disk";
 
 fn trouble_of(camera: &str) -> String {
     format!("camera {camera}")
@@ -241,29 +248,27 @@ fn broken(
     cameras: &[(String, CameraStatus)],
 ) -> Vec<(Broken, bool)> {
     let silent = now_ms - recorder.heartbeat_ms > SILENT_MS;
-    let mut all = vec![
-        (
-            Broken {
-                key: "recorder".into(),
-                camera: None,
-                title: "Nothing is being recorded".into(),
-                again: "Recording works again".into(),
-                text: "The recorder does not run.".into(),
-            },
-            silent,
-        ),
-        (
-            Broken {
-                key: "disk".into(),
-                camera: None,
-                title: "The recorder has a problem".into(),
-                again: "The recorder has no problem any more".into(),
-                text: recorder.error.clone().unwrap_or_default(),
-            },
-            !silent && recorder.error.is_some(),
-        ),
-    ];
+    let mut all = vec![(
+        Broken {
+            key: "recorder".into(),
+            camera: None,
+            title: "Nothing is being recorded".into(),
+            again: "Recording works again".into(),
+            text: "The recorder does not run.".into(),
+        },
+        silent,
+    )];
     // What a recorder that does not run has said is old.
+    if !silent {
+        let broken = Broken {
+            key: PROBLEM.into(),
+            camera: None,
+            title: "The recorder has a problem".into(),
+            again: "The recorder has no problem any more".into(),
+            text: recorder.error.clone().unwrap_or_default(),
+        };
+        all.push((broken, recorder.error.is_some()));
+    }
     for (name, status) in cameras.iter().filter(|_| !silent) {
         let title = camera_title(config, name);
         let broken = Broken {
