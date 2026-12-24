@@ -11,6 +11,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tracing::warn;
 
+use crate::login::Sight;
 use crate::{Failure, Shared, now_ms};
 
 /// More are not counted, "99+" says enough.
@@ -45,7 +46,7 @@ impl Seen {
         })
     }
 
-    fn set(&self, user: &str, ms: i64) {
+    pub fn set(&self, user: &str, ms: i64) {
         let mut until = self.until.lock().unwrap_or_else(PoisonError::into_inner);
         until.insert(user.to_owned(), ms);
         let text = json!(*until).to_string();
@@ -61,12 +62,13 @@ fn who(app: &Shared, headers: &HeaderMap) -> String {
 }
 
 /// How many events there are that this person has not seen.
-pub async fn new(app: &Shared, headers: &HeaderMap) -> Value {
+pub async fn new(app: &Shared, headers: &HeaderMap, sight: &Sight) -> Value {
     if !app.config().storage.events_db().exists() {
         return Value::Null;
     }
     let until = app.seen.until(&who(app, headers));
-    let count = move |db: &events::Events| db.count_since(until, MOST);
+    let cameras = sight.cameras().map(<[_]>::to_vec);
+    let count = move |db: &events::Events| db.count_since(until, MOST, cameras.as_deref());
     let count = app.events.query(count).await.unwrap_or_default();
     json!({ "until_ms": until, "count": count })
 }

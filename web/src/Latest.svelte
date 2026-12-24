@@ -1,12 +1,12 @@
 <script lang="ts">
   /** What happened while nobody was at home, or while nobody looked, on the first page. */
   import { untrack } from "svelte";
-  import { getEvents, markSeen, type Overview } from "./api.ts";
+  import { getEvents, getSummary, type Highlight, markSeen, type Overview } from "./api.ts";
   import EventPicture from "./EventPicture.svelte";
   import { choiceAddress, eventLink, hasRecording, isDoubtful, namesOf, type Visit, visits } from "./events.ts";
   import { alone, countText } from "./home.ts";
   import { time } from "./now.svelte.ts";
-  import { clock, moment, type Range } from "./time.ts";
+  import { clock, DAY, moment, type Range } from "./time.ts";
 
   let { overview, onseen }: { overview: Overview; onseen: () => void } = $props();
 
@@ -26,10 +26,22 @@
       return 0;
     }
   }
+  /** Comes some seconds later. Without it the pictures have to do. */
+  let summary = $state.raw<Highlight[]>([]);
+  /** Keeps the place, or the cameras would move under a finger. */
+  let asking = $state(false);
+  async function sumUp(range: Range) {
+    if (!overview.analyzer?.describe) return;
+    asking = true;
+    const found = await getSummary(range).catch(() => []);
+    if (until !== range[1]) return;
+    [summary, asking] = [found.filter((h) => cameras.has(h.event.camera)), false];
+  }
   const cameras = $derived(new Map(overview.cameras.map((c) => [c.name, c])));
 
   async function load() {
     const [news, now] = [overview.new, time.now];
+    [summary, asking] = [[], false];
     const gone = alone(overview.mode, now, seenUntil());
     if (gone) {
       const page = await getEvents(`periods=${gone.range.map(Math.round).join("-")}`, { limit: 200 }).catch(() => undefined);
@@ -37,6 +49,7 @@
       if (events.length) {
         until = gone.range[1];
         [away, count] = [{ ...gone, text: `${countText(events)}${page?.next ? " and more" : ""}` }, events.length];
+        void sumUp(gone.range);
         return void (list = visits(events).slice(0, MOST));
       }
     }
@@ -47,6 +60,8 @@
     until = now;
     list = visits(page.events.filter((e) => e.start_ms > news.until_ms && cameras.has(e.camera))).slice(0, MOST);
     count = news.count;
+    // Longer ago than this it is too much for a few lines.
+    if (now - news.until_ms < DAY) void sumUp([news.until_ms, now]);
   }
   void untrack(load);
 
@@ -81,6 +96,22 @@
       <a class="small" href="#events{away ? choiceAddress({ objects: [], cameras: [], during: away.range }) : ''}">Show all</a>
       <button class="small" type="button" disabled={!list} onclick={seen}>Mark as seen</button>
     </header>
+    {#if summary.length}
+      <ul aria-label="Worth knowing, chosen by the language model">
+        {#each summary as { text, event } (event.id)}
+          {const recorded = $derived(hasRecording(event, cameras.get(event.camera)?.oldest_ms))}
+          <li>
+            <a href={recorded ? eventLink(event) : "#events"}>
+              <span class="mute digits">{moment(event.start_ms, time.now)}</span>
+              <b>{cameras.get(event.camera)?.title}</b>
+              <span>{text}</span>
+            </a>
+          </li>
+        {/each}
+      </ul>
+    {:else if asking}
+      <p class="small mute">Looking for what was worth knowing…</p>
+    {/if}
     <div class="row">
       {#each list ?? [] as visit (visit.best.id)}
         {const first = $derived(visit.events.at(-1) ?? visit.best)}
@@ -129,6 +160,36 @@
     text-decoration-color: var(--edge);
     text-underline-offset: 3px;
     cursor: pointer;
+  }
+  ul {
+    display: grid;
+    gap: 2px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  li a {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 10px;
+    padding: 6px 0;
+  }
+  li a:hover span:last-child {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+  li .digits {
+    min-width: 8em;
+  }
+  /* As high as four lines. */
+  p {
+    min-height: 146px;
+    padding-top: 6px;
+  }
+  @media (max-width: 700px) {
+    li .digits {
+      min-width: 0;
+    }
   }
   .row {
     display: flex;

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from "svelte";
-  import { getEvent, getEvents, getMarks, getMotion, getRanges, type Camera, type Found, type Mark, type Overview, type Page } from "./api.ts";
+  import { getEvent, getEvents, getMarks, getMotion, getRanges, getRecorded, type Camera, type Found, type Mark, type Overview, type Page } from "./api.ts";
   import AreaPicker from "./AreaPicker.svelte";
   import Cat from "./Cat.svelte";
   import {
@@ -45,6 +45,7 @@
     moment,
     nearestRecorded,
     type Range,
+    recordedAt,
     SECOND,
     view,
     when,
@@ -104,6 +105,7 @@
   /** The chosen part is played again and again. */
   let repeat = $state(false);
   let ranges = $state.raw<Range[]>([]);
+  let damaged = $state.raw<Range[]>([]);
   let known = $state.raw<{ camera: string; range: Range }>();
   /** The small picture is often squeezed. */
   const shape = $derived(camera.height ? camera.width / camera.height : undefined);
@@ -202,9 +204,9 @@
     const [camera, range]: [string, Range] = [name, [from, to]];
     let active = true;
     const load = async () => {
-      const result = await getRanges(camera, ...range).catch(() => undefined);
+      const result = await getRecorded(camera, ...range).catch(() => undefined);
       if (!active || !result) return;
-      ranges = result;
+      ({ ranges, damaged } = result);
       known = { camera, range };
     };
     // A finger on the bar passes many hours; only where it rests matters.
@@ -744,6 +746,8 @@
             <button type="button" onclick={() => play(note?.to ?? now, { quiet: true })}>{note.label}</button>
           {/if}
         </div>
+      {:else if !live && known?.camera === name && recordedAt(damaged, shown)}
+        <div class="note" role="status"><span>Part of the video did not arrive from the camera</span></div>
       {/if}
     </div>
     {#if fullscreen}{@render notice(true)}{/if}
@@ -870,6 +874,7 @@
           {live}
           bind:preview
           ranges={recorded}
+          damaged={known?.camera === name ? damaged : []}
           known={known?.camera === name && known.range[0] <= range[0] && known.range[1] >= range[1]}
           bind:chosen
           bind:centre

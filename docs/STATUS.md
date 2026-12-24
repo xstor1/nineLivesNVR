@@ -101,6 +101,11 @@ Frigate is switched off. The numbers below come from the first half hour, so the
   gap is made by the camera. Since 23 December such a change no longer divides the recording, see [below](#gaps-in-recordings).
 - Recording takes 6 to 8 % and analysis 6 to 15 % of one processor core, the analysis 0.7 GB of graphics memory,
   0.96 GB since it uses RF-DETR Medium, just below the limit of 1 GB.
+  **For moments it takes more than the limit.** Descriptions, plates and faces cut pictures from the recording, and the
+  decoder for a 4K picture takes 106 MiB. In a night on the reference server the most was 1175 MiB instead of 961, seen in
+  40 of 31,568 looks. That fits two decoders at once, one for descriptions and one for plates and faces. Now they take
+  turns: in a trial with recordings of these cameras two threads took 210 MiB at most instead of 316. So about 1070 MiB is
+  to be expected, still above the limit while a picture is cut. That was computed; the server does not run this version yet.
   Whether memory grows over days has to be watched.
 - **Cats were events of people**, for two reasons. The analysis threw away what a camera is not asked to look for
   before it followed objects, so a cat that the model took for a person now and then was left with only those votes. Now
@@ -208,8 +213,9 @@ phone, light and dark, and in Safari of an iPhone simulator:
 and make a trail from camera to camera. Tried with simulated cameras in Chromium, on the width of a phone as well: an answer
 came in 16 to 43 ms, for a drawn picture in 0.15 to 0.43 s, with 300 events. On real cameras the search itself was
 [measured](reports/2026-12-23-similar.md) and finds the same person on another camera badly; answers help, but not enough. A model
-made for people was [measured](reports/2026-12-24-people.md) and is not built in: with it somebody right is among the first
-twelve in 28 % of the questions instead of 15 %.
+made for people now [looks at them as well](reports/2026-12-24-people.md#built-in): somebody right is among the first twelve in
+26 % of the questions instead of 14 %. That is better and still not good. Measured with a copy of the events of the
+reference server, for 1596 events of people in 15.5 hours; it has **not run there beside the cameras**.
 
 **Home and away switch by themselves**, by phones or by a plan of the week, and the first page tells what happened while nobody was
 at home. Tried on the reference server with a container that had a network card of its own in place of a phone: it was away
@@ -225,6 +231,11 @@ happens, playing without quiet times, and saving from all cameras at once. Tried
 four played, the clock ran 22 s in 22.2 s and 26 s in 26.2 s while the players changed, and the large picture went to the
 camera on which something had begun. Four cameras were saved at once. More than eight cameras were not tried.
 
+**What was worth knowing.** The model that describes events also chooses up to four of them for the first page
+([decision](adr/0011-descriptions.md)). Tried with six lists of invented events and Qwen3-VL-4B on an RTX 2060 Super: 1.0 to
+2.2 s, no line that was not in the list, and the one person among 28 parked cars and cats was found. It repeats itself when
+there is nothing else to tell; the same words are shown once. How well it chooses among events of a real home was not measured.
+
 **When something came or went** was added after that. A simulated camera showed a car on a parking place for 90 s, and later a
 picture in black and white as at night. Both moments were found, to the ten seconds of one file, with 36 pictures in 1.3 s, and
 the night picture was not taken for a change. That was in four minutes of recording. For a whole day it was only computed:
@@ -232,6 +243,10 @@ a test finds a car that left with fewer than 50 of 8640 pictures. A week of a re
 tried.
 
 Not tried: a real phone, more than four minutes of motion, and all of it on real cameras.
+
+**Some cameras only.** Somebody who only watches can be limited to some cameras ([decision](adr/0009-web-access.md)). A test asks
+for everything of a hidden camera, one address after another, and looks for its name in all lists. Tried in a browser with
+invented cameras, light and dark, on the width of a phone. That an open live view ends after a change was not tried.
 
 ### Trucks, buses and more animals
 
@@ -261,6 +276,16 @@ cameras, and 215 and 142 for two others. There were two causes:
 In the first minutes on the real cameras a broken packet came and was left out, and none of the 16 recordings was divided.
 The cameras themselves pause for 0.32 s at such a change. That stays, and so does what the first camera loses on its own. After the change the scenario `nvr-smoke` with 16
 cameras passed.
+
+The night after that, all 16 cameras were recorded for 8.3 hours, 133 hours of video together. The index has one gap, of
+5.0 s. Three cameras lost packets, 57,000 together, in 26 of 57,663 files; the other 13 lost none. Whether the network or
+the computer is the reason is not known.
+
+Such a file is there from beginning to end, but the picture in it stands still or falls apart. The page did not say so.
+Now it hatches these files on the time bar of a camera and says over the picture that a part did not arrive. It knows the
+file, usually 8 seconds or more, not the moment. Tried with two simulated cameras, one of which lost packets for eight
+seconds of every minute: three of three such times were marked, and nothing for the other camera. Looked at light, dark
+and on the width of a phone. The view of several cameras side by side and exports do not tell it yet.
 
 ### A review of everything
 

@@ -21,6 +21,7 @@ mod seen;
 mod settings;
 mod still;
 mod storage;
+mod summary;
 mod system;
 mod turning;
 
@@ -36,7 +37,7 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header}
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use config::{Camera, Config, Object, Watch};
 use database::Database;
 use events::DetectState;
@@ -53,7 +54,7 @@ pub use live::go2rtc_config;
 pub use login::hash_password;
 pub use settings::Place;
 
-use login::Logins;
+use login::{Logins, Sight};
 use order::Order;
 
 /// Without a sign of life for this long, the recorder counts as stopped.
@@ -89,6 +90,7 @@ struct App {
     pace: clip::Pace,
     exports: exports::Exports,
     notices: notices::Notices,
+    summaries: summary::Summaries,
     seen: seen::Seen,
     mode: mode::Kept,
     home: home::Home,
@@ -130,9 +132,15 @@ fn now_ms() -> i64 {
     i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
 }
 
-async fn guard(State(app): State<Shared>, request: Request, next: Next) -> Response {
+async fn guard(State(app): State<Shared>, mut request: Request, next: Next) -> Response {
     let path = request.uri().path();
     let open = !path.starts_with("/api/") || matches!(path, "/api/session" | "/api/login");
+    let sight = app.logins.sight(request.headers());
+    // Asked last, because it may need a database.
+    let hidden = async |path: String| match open {
+        true => None,
+        false => within(&app, &sight, &path).await.err(),
+    };
     let mut response = if !login::acceptable(request.headers(), app.logins.required()) {
         Failure(StatusCode::FORBIDDEN, "wrong address").into_response()
     } else if !open && app.logins.required() && app.logins.user(request.headers()).is_none() {
@@ -143,7 +151,10 @@ async fn guard(State(app): State<Shared>, request: Request, next: Next) -> Respo
             "only for people who may change things",
         )
         .into_response()
+    } else if let Some(failure) = hidden(request.uri().path().to_owned()).await {
+        failure.into_response()
     } else {
+        request.extensions_mut().insert(sight.clone());
         next.run(request).await
     };
     let headers = response.headers_mut();
@@ -178,12 +189,49 @@ fn allowed(request: &Request) -> bool {
     }
 }
 
+/// What people may ask for who see only some cameras. As above, everything new is
+/// hidden from them until it is listed here. Answers about several cameras contain
+/// only theirs, see [`Sight`].
+///
+/// Paths are compared as they were sent. Whoever writes them in another way than the
+/// page is refused.
+async fn within(app: &Shared, sight: &Sight, path: &str) -> Result<(), Failure> {
+    if sight.all() {
+        return Ok(());
+    }
+    let parts: Vec<_> = path.split('/').skip(2).collect();
+    let camera = match parts.as_slice() {
+        [
+            "login" | "logout" | "session" | "cameras" | "seen" | "people" | "exports" | "activity",
+        ]
+        | ["events"]
+        | ["events", "marks" | "alike"] => return Ok(()),
+        ["cameras", camera, _, ..] => Some((*camera).to_owned()),
+        ["events", id, ..] => {
+            let id: i64 = id.parse().map_err(|_| NOT_FOUND)?;
+            let event = app.events.query(move |db| db.get(id)).await?;
+            event.map(|e| e.camera)
+        }
+        ["exports", id, ..] => exports::camera(app, id).await,
+        _ => {
+            return Err(Failure(
+                StatusCode::FORBIDDEN,
+                "only for people who may see all cameras",
+            ));
+        }
+    };
+    // As if there were no such camera.
+    let seen = camera.is_some_and(|c| sight.sees(&c));
+    seen.then_some(()).ok_or(NOT_FOUND)
+}
+
 async fn session(State(app): State<Shared>, headers: HeaderMap) -> impl IntoResponse {
     Json(json!({
         "app": config::TITLE,
         "login_required": app.logins.required(),
         "user": app.logins.user(&headers),
         "watches": app.logins.only_watches(&headers),
+        "limited": app.logins.required() && !app.logins.sight(&headers).all(),
     }))
 }
 
@@ -304,9 +352,11 @@ fn seen(index: &Index, camera: &str) -> index::Result<Seen> {
 
 async fn cameras(
     State(app): State<Shared>,
+    Extension(sight): Extension<Sight>,
     headers: HeaderMap,
 ) -> Result<impl IntoResponse, Failure> {
     let known = app.cameras();
+    let known: Vec<_> = known.iter().filter(|c| sight.sees(&c.name)).collect();
     let names: Vec<_> = known.iter().map(|c| c.name.clone()).collect();
     let result = app.index.query(move |index| {
         let cameras: Vec<_> = names
@@ -383,8 +433,9 @@ async fn cameras(
             "error": recorder.error,
         },
         "analyzer": analyzer,
-        "new": seen::new(&app, &headers).await,
-        "mode": mode::state(&app.config(), &app.mode.now(), app.home.by()),
+        "new": seen::new(&app, &headers, &sight).await,
+        // Who sees only the garden need not know that nobody is at home.
+        "mode": sight.all().then(|| mode::state(&app.config(), &app.mode.now(), app.home.by())),
         "exports": app.exports.enabled(),
         "load": system::load(&app),
         "cameras": cameras,
@@ -424,7 +475,10 @@ async fn recordings(
     period.check(MAX_RANGES_MS)?;
     let run = move |index: &Index| index.between(&camera, period.from, period.to);
     let segments = app.index.query(run).await?;
-    Ok(Json(json!({ "ranges": playlist::ranges(&segments) })))
+    Ok(Json(json!({
+        "ranges": playlist::ranges(&segments),
+        "damaged": playlist::damaged(&segments),
+    })))
 }
 
 async fn hls(
@@ -519,7 +573,8 @@ async fn live_view(
         return Err(Failure(StatusCode::SERVICE_UNAVAILABLE, "too many viewers"));
     };
     let go2rtc = app.config().api.go2rtc.clone();
-    let welcome = move || !app.logins.required() || app.logins.user(&headers).is_some();
+    let name = camera.name.clone();
+    let welcome = move || app.logins.sight(&headers).sees(&name);
     Ok(upgrade
         .max_message_size(16 << 10)
         .on_upgrade(async move |socket| {
@@ -547,6 +602,7 @@ fn router(config: Config, place: Place, web: &FilePath) -> Result<(Router, Share
         pace: clip::Pace::default(),
         exports: exports::Exports::new(config.storage.exports.clone()),
         notices: notices::Notices::default(),
+        summaries: summary::Summaries::default(),
         seen: seen::Seen::new(config.storage.seen_file()),
         mode: mode::Kept::new(config.storage.mode_file()),
         home: home::Home::new(config.storage.home_file()),
@@ -622,6 +678,7 @@ fn router(config: Config, place: Place, web: &FilePath) -> Result<(Router, Share
             post(found::compare_picture).layer(DefaultBodyLimit::max(question::LARGEST_PICTURE)),
         )
         .route("/api/activity", get(found::activity))
+        .route("/api/summary", get(summary::summary))
         .route("/api/events/{id}", get(found::one))
         .route("/api/events/{id}/thumbnail.jpg", get(found::thumbnail))
         .route("/api/events/{id}/face.jpg", get(people::face))
@@ -841,7 +898,7 @@ mod tests {
             .await;
         assert_eq!(
             found.body,
-            format!("{{\"ranges\":[[{T0},{}]]}}", T0 + 10_000)
+            format!("{{\"ranges\":[[{T0},{}]],\"damaged\":[]}}", T0 + 10_000)
         );
         let list = f
             .get(&format!("{base}/playlist.m3u8?from={from}&to={to}"))
@@ -1366,6 +1423,102 @@ mod tests {
             let status = f.get(uri).await.status;
             assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}");
         }
+    }
+
+    /// Answers like a language model and tells what it was asked.
+    fn language_model(
+        answers: Vec<(u16, serde_json::Value)>,
+    ) -> (u16, std::sync::mpsc::Receiver<String>) {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (sender, asked) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for (status, content) in answers {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let (mut line, mut length) = (String::new(), 0);
+                while line != "\r\n" {
+                    line.clear();
+                    reader.read_line(&mut line).unwrap();
+                    let line = line.to_lowercase();
+                    if let Some(n) = line.strip_prefix("content-length:") {
+                        length = n.trim().parse().unwrap();
+                    }
+                }
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                sender.send(String::from_utf8(body).unwrap()).unwrap();
+                let content = content.to_string();
+                let body = json!({ "choices": [{ "message": { "content": content } }] });
+                let body = body.to_string();
+                let n = body.len();
+                let head = format!("HTTP/1.1 {status} X\r\nContent-Length: {n}\r\n");
+                write!(stream, "{head}Connection: close\r\n\r\n{body}").unwrap();
+            }
+        });
+        (port, asked)
+    }
+
+    #[tokio::test]
+    async fn what_happened_is_summed_up_once() {
+        let one = |line, text: &str| json!({ "highlights": [{ "line": line, "text": text }] });
+        let answers = vec![
+            (500, one(1, "")),
+            (200, one(2, "A dog.")),
+            (200, one(1, "A man.")),
+        ];
+        let (port, asked) = language_model(answers);
+        let f = Fixture::new(&format!("[describe]\nserver='http://127.0.0.1:{port}'"));
+        add_events(&f);
+        let file = f.dir.path().join("events.db");
+        let describe = |id, text: &str| {
+            let (text, confirmed) = (text.to_owned(), true);
+            let description = events::Description { text, confirmed };
+            let mut db = Events::open(&file).unwrap();
+            db.described(id, Some(&description), None).unwrap();
+        };
+        let uri = format!("/api/summary?from={}&to={}", T0 - 1000, T0 + 4_000_000);
+        let get = async || {
+            let a = f.get(&uri).await;
+            let value: serde_json::Value = serde_json::from_str(&a.body).unwrap();
+            let list = value["highlights"].as_array().cloned().unwrap_or_default();
+            let list = list
+                .iter()
+                .map(|h| (h["event"]["id"].clone(), h["text"].clone()));
+            (a.status, list.collect::<Vec<_>>())
+        };
+        describe(1, "A man with a box.");
+        describe(2, "A brown dog.");
+        // So few need no summary.
+        assert_eq!(get().await, (StatusCode::OK, vec![]));
+        assert!(asked.try_recv().is_err());
+        let mut db = Events::open(&file).unwrap();
+        let mut later = db.get(1).unwrap().unwrap();
+        (later.id, later.start_ms, later.last_ms) = (77, T0 + 3_000_000, T0 + 3_001_000);
+        (later.end_ms, later.description) = (Some(later.last_ms), None);
+        db.apply(&[events::Change::Event(later)]).unwrap();
+        drop(db);
+        describe(77, "A woman.");
+        // A model that fails is asked again the next time.
+        assert_eq!(get().await.0, StatusCode::SERVICE_UNAVAILABLE);
+        let dog = (StatusCode::OK, vec![(json!(2), json!("A dog"))]);
+        assert_eq!(get().await, dog);
+        assert_eq!(get().await, dog);
+        assert_eq!(asked.try_iter().count(), 2, "remembered");
+        describe(77, "A woman with a bag.");
+        assert_eq!(get().await.1, [(json!(1), json!("A man"))]);
+        let question = asked.try_recv().unwrap();
+        assert!(
+            question.contains("person: A woman with a bag."),
+            "{question}"
+        );
+        for bad in ["from=2&to=1", "from=0&to=9000000000", "from=0"] {
+            let status = f.get(&format!("/api/summary?{bad}")).await.status;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
+        }
+        let without = Fixture::new("");
+        assert_eq!(without.get(&uri).await.status, StatusCode::CONFLICT);
     }
 
     #[tokio::test]
@@ -1942,7 +2095,7 @@ mod tests {
             json!({ "password": "long enough" }),
         )
         .await;
-        let eva = json!([{ "name": "eva", "role": "admin" }]);
+        let eva = json!([{ "name": "eva", "role": "admin", "cameras": null }]);
         assert_eq!((made.0, &made.1["users"]), (200, &eva));
         assert!(!made.1.to_string().contains("argon"));
         assert_eq!(ask(&f, "GET", uri, json!(null)).await.0, 401);
@@ -2004,6 +2157,205 @@ mod tests {
             as_user(&ben, "GET", "/api/settings", json!(null)).await,
             200
         );
+    }
+
+    #[tokio::test]
+    async fn who_sees_some_cameras_learns_nothing_of_the_others() {
+        let hash = hash_password("pw").unwrap();
+        let users = format!(
+            "[detect]\n[recognise]\nfaces=true\n\
+             [[api.user]]\nname='eva'\npassword_hash='{hash}'\n\
+             [[api.user]]\nname='ben'\npassword_hash='{hash}'\nrole='viewer'\ncameras=['yard']\n\
+             [[api.user]]\nname='nobody'\npassword_hash='{hash}'\nrole='viewer'\ncameras=['gone']\n\
+             [[notify]]\nname='phone'\nurl='http://127.0.0.1:9/x'\n\
+             [[camera]]\nname='yard'\ntitle='Yard'\nmain='rtsp://10.9.8.7/y'"
+        );
+        let f = Fixture::build("exports='{root}/exports'", &users);
+        let mut db = Events::open(&f.app.config().storage.events_db()).unwrap();
+        // The odd ones belong to the hidden camera.
+        let changes = (1..=4).flat_map(|id| {
+            let camera = if id % 2 == 1 { "cam" } else { "yard" };
+            let event = events::Event {
+                id,
+                camera: camera.into(),
+                object: Object::Person,
+                start_ms: T0 + id * 1000,
+                last_ms: T0 + id * 1000,
+                end_ms: Some(T0 + id * 1000),
+                score: 0.9,
+                best_ms: T0,
+                area: events::Area::default(),
+                zones: vec![],
+                description: None,
+                recognised: events::Recognised::default(),
+            };
+            [
+                events::Change::Event(event),
+                events::Change::Thumbnail(id, b"jpeg".to_vec()),
+                events::Change::Picture(id, false, vec![1]),
+            ]
+        });
+        db.apply(&changes.collect::<Vec<_>>()).unwrap();
+        let pictures = db.pictures(9).unwrap().into_iter();
+        let understood: Vec<_> = pictures.map(|p| (p, Some(vec![0.6, 0.8]))).collect();
+        db.understood(&understood).unwrap();
+        for (id, camera) in [("a", "cam"), ("b", "yard")] {
+            let kept =
+                json!({ "camera": camera, "title": camera, "start_ms": T0, "end_ms": T0 + 5 });
+            let path = f.dir.path().join("exports");
+            std::fs::write(path.join(format!("{id}.json")), kept.to_string()).unwrap();
+            std::fs::write(path.join(format!("{id}.mp4")), "video").unwrap();
+        }
+        let mut people = events::People::open(&f.app.config().storage.known_db()).unwrap();
+        let anna = people.add("Anna").unwrap();
+        people.add_picture(anna, b"\xff\xd8\xffface").unwrap();
+        people.name_plate("1AB2345", "Van").unwrap();
+
+        let get = async |name: &str, uri: &str| {
+            let cookie = f.app.logins.open(name).unwrap();
+            let cookie = cookie.split(';').next().unwrap();
+            let a = f.send("GET", uri, &[("cookie", cookie)], "").await;
+            (a.status.as_u16(), a.body)
+        };
+        let time = format!("from={T0}&to={}", T0 + 60_000);
+        let hidden = [
+            format!("/api/cameras/cam/recordings?{time}"),
+            format!("/api/cameras/cam/playlist.m3u8?{time}"),
+            format!("/api/cameras/cam/motion?{time}&x=0&y=0&w=1&h=1"),
+            format!("/api/cameras/cam/clip.mp4?{time}"),
+            format!("/api/cameras/cam/glimpse.mp4?at={T0}"),
+            format!("/api/cameras/cam/segments/{T0}.mp4"),
+            "/api/cameras/cam/areas".into(),
+            "/api/cameras/cam/turn".into(),
+            "/api/cameras/cam/live".into(),
+            "/api/cameras/c%61m/areas".into(),
+            "/api/events/1".into(),
+            "/api/events/%31".into(),
+            "/api/events/+1".into(),
+            "/api/events/1/thumbnail.jpg".into(),
+            "/api/events/1/face.jpg".into(),
+            "/api/events/1/plate.jpg".into(),
+            "/api/events?like=1".into(),
+            "/api/events?like=2&unlike=1".into(),
+            "/api/events?like=2,99".into(),
+            "/api/exports/a/video.mp4".into(),
+            "/api/exports/a/picture".into(),
+        ];
+        for uri in &hidden {
+            assert_eq!(get("ben", uri).await.0, 404, "{uri}");
+            assert_eq!(get("nobody", uri).await.0, 404, "{uri}");
+        }
+        for uri in [
+            "/api/storage",
+            "/api/system?minutes=60",
+            "/api/faces/1",
+            "/metrics",
+            "/api/new",
+        ] {
+            assert_eq!(get("ben", uri).await.0, 403, "{uri}");
+        }
+        for uri in [
+            "/api/events/2",
+            "/api/events/2/thumbnail.jpg",
+            "/api/exports/b/video.mp4",
+        ] {
+            assert_eq!(get("ben", uri).await.0, 200, "{uri}");
+            assert_eq!(get("nobody", uri).await.0, 404, "{uri}");
+        }
+        // Lists contain only what may be seen, whatever is asked for.
+        for (uri, list, some, all) in [
+            ("/api/events", "events", 2, 4),
+            ("/api/events?camera=cam", "events", 0, 2),
+            ("/api/events?camera=cam,yard", "events", 2, 4),
+            ("/api/events?like=2", "events", 1, 3),
+            (&format!("/api/events/marks?{time}"), "marks", 0, 0),
+            (&format!("/api/activity?{time}&step=60000"), "parts", 1, 2),
+            ("/api/exports", "exports", 1, 2),
+            ("/api/cameras", "cameras", 1, 2),
+        ] {
+            for (name, count) in [("ben", some), ("eva", all), ("nobody", 0)] {
+                let (status, body) = get(name, uri).await;
+                if (name, uri) == ("nobody", "/api/events?like=2") {
+                    assert_eq!(status, 404);
+                    continue;
+                }
+                assert_eq!(status, 200, "{name} {uri} {body}");
+                let found: serde_json::Value = serde_json::from_str(&body).unwrap();
+                let found = found[list].as_array().unwrap();
+                if list == "marks" {
+                    assert_eq!(found.is_empty(), name == "nobody", "{name} {found:?}");
+                } else {
+                    assert_eq!(found.len(), count, "{name} {uri} {body}");
+                }
+                assert!(
+                    name == "eva" || !body.contains("\"cam\""),
+                    "{name} {uri} {body}"
+                );
+            }
+        }
+        let people = get("ben", "/api/people").await.1;
+        assert!(
+            people.contains("Anna") && !people.contains("Van"),
+            "{people}"
+        );
+        assert!(people.contains("\"pictures\":[]"), "{people}");
+        // Unseen events are counted without those of other cameras.
+        f.app.seen.set("ben", T0);
+        f.app.seen.set("eva", T0);
+        let count = async |name: &str| {
+            let body = get(name, "/api/cameras").await.1;
+            let found: serde_json::Value = serde_json::from_str(&body).unwrap();
+            found["new"]["count"].as_i64().unwrap()
+        };
+        assert_eq!((count("ben").await, count("eva").await), (2, 4));
+        let mode = async |name: &str| {
+            let body = get(name, "/api/cameras").await.1;
+            let found: serde_json::Value = serde_json::from_str(&body).unwrap();
+            found["mode"].clone()
+        };
+        assert!(mode("ben").await.is_null() && !mode("eva").await.is_null());
+        let limited = async |name: &str| {
+            get(name, "/api/session")
+                .await
+                .1
+                .contains("\"limited\":true")
+        };
+        assert!(limited("ben").await && !limited("eva").await);
+        // Programs that send the password with the request see no more.
+        let basic = [("authorization", "Basic YmVuOnB3")];
+        assert_eq!(
+            f.send("GET", "/metrics", &basic, "").await.status,
+            StatusCode::FORBIDDEN
+        );
+
+        // A change counts at once, for sessions that are open as well.
+        let cookie = f.app.logins.open("eva").unwrap();
+        let headers = [
+            ("content-type", "application/json"),
+            ("cookie", cookie.split(';').next().unwrap()),
+        ];
+        let set = async |change: serde_json::Value| {
+            let uri = "/api/settings/users/ben";
+            let a = f.send("PUT", uri, &headers, &change.to_string()).await;
+            (a.status.as_u16(), a.body)
+        };
+        let ben = f.app.logins.open("ben").unwrap();
+        let ben = [("cookie", ben.split(';').next().unwrap())];
+        let areas = "/api/events/1";
+        assert_eq!(
+            f.send("GET", areas, &ben, "").await.status,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(set(json!({ "cameras": ["cam"] })).await.0, 200);
+        assert_eq!(f.send("GET", areas, &ben, "").await.status, StatusCode::OK);
+        let (status, body) = set(json!({ "password": "long enough" })).await;
+        assert!(
+            status == 200 && body.contains(r#""cameras":["cam"]"#),
+            "{body}"
+        );
+        assert_eq!(set(json!({ "cameras": ["../x"] })).await.0, 400);
+        assert_eq!(set(json!({ "cameras": null })).await.0, 200);
+        assert_eq!(get("ben", "/api/events/3").await.0, 200);
     }
 
     #[tokio::test]

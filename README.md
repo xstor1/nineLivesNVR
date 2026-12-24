@@ -58,7 +58,7 @@ them. Cameras are added on the page: enter the address and the login, and *Find 
   other cameras saw at that moment. Or play them together: quiet times are left out, and the camera that sees something
   becomes large by itself. Any part can be saved as MP4, from all of them at once, faster as well.
 - **Shows many cameras at once** without wearing out the browser: a picture moves where something happens.
-- **Is set up in the browser**: cameras, groups, detection, storage, messages and people who may only watch.
+- **Is set up in the browser**: cameras, groups, detection, storage, messages and people who may only watch, all cameras or some.
 - **Turns cameras** that can turn, over ONVIF, with their saved positions.
 
 ![Playback with the time bar](docs/images/playback.jpg)

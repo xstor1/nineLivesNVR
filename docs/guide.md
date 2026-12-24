@@ -98,8 +98,11 @@ of that, which is where somebody is found most easily. *Side by side* plays the 
 of the page holds the answers, so it can be kept as a bookmark; a picture you have drawn around is only known to the browser
 in which you did it.
 
-It compares looks, not faces, and no more than roughly: it knows a man in dark clothes, but not which one. Expect to need
-your answers, and do not take the order for a proof. [How good it is](reports/2026-12-23-similar.md) was measured.
+It compares looks, not faces. People are compared from head to foot as well, by a model made for that, some seconds after
+they have left; after an update those of the last seven days follow little by little. Even so it is rough: in the
+[measured home](reports/2026-12-24-people.md#built-in) somebody right was among the first twelve in one of four searches on
+other cameras. Expect to need your answers, and do not take the order for a proof. A camera on which
+nothing is to be recognised is left out of the comparison from head to foot.
 
 ## Descriptions
 
@@ -175,7 +178,9 @@ for this network, which is what iPhones and Android do unless you choose *rotati
 address each time. If yours does not, the phone counts as gone until this page is opened on it: reserve its address in the
 router. A phone that is left at home keeps everything at home, and so does one whose owner is asleep.
 
-After you come home, the first page begins with **what happened while nobody was there**.
+After you come home, the first page begins with **what happened while nobody was there**. If events are described, the model
+also chooses up to four things worth knowing, such as *20:45 Front gate: person carries a cardboard box*. Press one to see it.
+It can overlook something, so all events stay below.
 
 **How many messages would that be?** While you set up a rule, the page tries it on the last seven days: how many it would have
 sent, from which camera most, and the pictures of the latest. Change the zone or the hours and see the number change, before
@@ -189,6 +194,16 @@ A rule can also send JSON to any address instead:
 ```json
 { "title": "…", "text": "…", "link": "…", "picture": "JPEG in Base64 or null", "event": { }, "trouble": null }
 ```
+
+## Who may see what
+
+*Settings → Accounts* has everybody who can log in. Somebody *may change everything* or *may only watch*. Who only watches can
+be limited to some cameras: press *All cameras* beside the name and choose. The neighbour then sees the garden and not the
+bedroom, neither live nor in recordings, events, searches or exports. Such a person also does not see whether you are at home,
+and nothing about the computer. Cameras you add later stay hidden until you choose them.
+
+In `nvr.toml` it is `cameras = ["garden"]` below `role = "viewer"`. Messages and MQTT know nothing of this: whoever gets them
+sees what the rule sends.
 
 ## Home Assistant and MQTT
 
@@ -220,6 +235,7 @@ The page *System* shows processor, memory, disks, graphics card and every camera
 | | |
 |---|---|
 | The page says a camera is not recorded | *Camera setup*, the camera, *Try*. The message says whether the address, the login or the video is wrong |
+| Parts of the time bar are hatched, the picture stands still | Something the camera sent did not arrive. *System* counts lost packets for each camera. Look at its cable, wireless link or switch, or try a lower bitrate in the camera |
 | Recordings have gaps | *System* counts lost packets for each camera. If there are many, the network is at fault, or the camera sends more than it can. Try a lower bit rate, another cable or another port. `left out a broken packet` in the log means that the camera itself sent nonsense |
 | Nothing is detected | Does the camera have a small stream? Is detection on? *System* tells whether the analysis runs |
 | No picture in the live view | Some browsers cannot show H.265. Let the small stream be H.264 |

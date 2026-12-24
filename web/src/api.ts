@@ -8,8 +8,10 @@ export interface Session {
   app: string;
   login_required: boolean;
   user: string | null;
-  /** May look at everything, but change nothing. */
+  /** May look, but change nothing. */
   watches: boolean;
+  /** Sees only some of the cameras. */
+  limited: boolean;
 }
 
 export interface Camera {
@@ -172,10 +174,17 @@ export async function logOut(): Promise<void> {
 /** Players report fractions of a millisecond, the server takes whole ones. */
 const period = (from: number, to: number) => `from=${Math.floor(from)}&to=${Math.ceil(to)}`;
 
-export async function getRanges(camera: string, from: number, to: number): Promise<Range[]> {
-  const response = await request(rangesUrl(camera, from, to));
-  return (await response.json()).ranges;
+export interface Recorded {
+  ranges: Range[];
+  /** Where packets were lost, so that the picture stands still or falls apart. */
+  damaged: Range[];
 }
+
+export async function getRecorded(camera: string, from: number, to: number): Promise<Recorded> {
+  return (await request(rangesUrl(camera, from, to))).json();
+}
+export const getRanges = async (camera: string, from: number, to: number): Promise<Range[]> =>
+  (await getRecorded(camera, from, to)).ranges;
 
 export const rangesUrl = (camera: string, from: number, to: number): string =>
   `/api/cameras/${camera}/recordings?${period(from, to)}`;
@@ -210,6 +219,16 @@ export interface Page {
 }
 
 /** Newest first. With `after` (an event as `START-ID`) those that follow it, oldest first. */
+/** What was worth knowing, chosen and shortened by the language model. */
+export interface Highlight {
+  text: string;
+  event: Found;
+}
+export async function getSummary([from, to]: [number, number]): Promise<Highlight[]> {
+  const query = new URLSearchParams({ from: `${Math.round(from)}`, to: `${Math.round(to)}` });
+  return (await (await request(`/api/summary?${query}`)).json()).highlights;
+}
+
 export async function getEvents(
   query: string,
   more: { before?: string; after?: string; words?: string; limit?: number } = {},

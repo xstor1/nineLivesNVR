@@ -13,7 +13,7 @@ use toml::{Table, Value};
 
 use crate::cameras::{merge, write_private, wrong};
 use crate::notify::{default_topic, web_address};
-use crate::{Config, Detect, Problems, RawConfig, Role, Storage, read_toml};
+use crate::{Config, Detect, Problems, RawConfig, Role, Storage, User, read_toml};
 
 const HEADER: &str = "\
 # Written by the web pages. While this file exists, the same settings in
@@ -264,9 +264,8 @@ impl General {
         Ok(())
     }
 
-    pub fn users(&self) -> Result<Vec<(String, Role)>, Problems> {
-        let users = self.files.parse()?.api.user;
-        Ok(users.into_iter().map(|u| (u.name, u.role)).collect())
+    pub fn users(&self) -> Result<Vec<User>, Problems> {
+        Ok(self.files.parse()?.api.user)
     }
 
     /// People who may log in. The first change copies those of `nvr.toml`.
@@ -280,13 +279,17 @@ impl General {
         Ok(())
     }
 
-    /// Adds a user, or changes only what is given of a known one.
+    /// Adds a user, or changes only what is given of a known one. Of the cameras,
+    /// `Some(None)` stands for all.
     pub fn set_user(
         &mut self,
         name: &str,
         password_hash: Option<&str>,
         role: Option<Role>,
+        cameras: Option<Option<&[String]>>,
     ) -> Result<(), Problems> {
+        // Who may change everything sees everything.
+        let all = role == Some(Role::Admin) || cameras == Some(None);
         let role = role.map(|r| match r {
             Role::Admin => "admin",
             Role::Viewer => "viewer",
@@ -303,6 +306,11 @@ impl General {
             });
             if let Some(Value::Table(user)) = users.get_mut(place) {
                 user.extend(given);
+                if all {
+                    user.remove("cameras");
+                } else if let Some(Some(cameras)) = cameras {
+                    user.insert("cameras".to_owned(), cameras.to_vec().into());
+                }
             }
         })
     }
@@ -483,13 +491,45 @@ mod tests {
         // Users still come from the main file.
         assert_eq!(general.save().unwrap().api.user.len(), 1);
 
-        general.set_user("her", Some(&hash(2)), None).unwrap();
-        general.set_user("me", Some(&hash(3)), None).unwrap();
+        general.set_user("her", Some(&hash(2)), None, None).unwrap();
+        general.set_user("me", Some(&hash(3)), None, None).unwrap();
         let config = general.save().unwrap();
         let hashes = config.api.user.iter().map(|u| u.password_hash.reveal());
         assert_eq!(hashes.collect::<Vec<_>>(), [&hash(3), &hash(2)]);
         assert_eq!(config.api.listen.port(), 80);
         assert!(!config.search.enabled);
+
+        // Somebody who sees a part, then all of it, and then changes things.
+        let some = ["gate".to_owned()];
+        let viewer = Some(Role::Viewer);
+        let seen = |g: &mut General| g.save().unwrap().api.user[1].cameras.clone();
+        general
+            .set_user("her", None, viewer, Some(Some(&some)))
+            .unwrap();
+        assert_eq!(seen(&mut general), Some(some.to_vec()));
+        general.set_user("her", Some(&hash(4)), None, None).unwrap();
+        assert_eq!(
+            seen(&mut general),
+            Some(some.to_vec()),
+            "only a new password"
+        );
+        general.set_user("her", None, None, Some(None)).unwrap();
+        assert_eq!(seen(&mut general), None);
+        general
+            .set_user("her", None, None, Some(Some(&some)))
+            .unwrap();
+        general
+            .set_user("her", None, Some(Role::Admin), None)
+            .unwrap();
+        assert_eq!(seen(&mut general), None);
+        general
+            .set_user("her", None, None, Some(Some(&some)))
+            .unwrap();
+        let problems = general.save().map(|_| ()).unwrap_err().to_string();
+        assert!(problems.contains("sees all cameras"), "{problems}");
+        general.set_user("her", None, viewer, None).unwrap();
+        let kept = seen(&mut general);
+        assert_eq!(kept, Some(some.to_vec()), "the list itself stays");
 
         general.remove_user("her").unwrap();
         assert_eq!(general.save().unwrap().api.user.len(), 1);
@@ -497,10 +537,9 @@ mod tests {
         general.remove_user("me").unwrap();
         let problems = general.save().map(|_| ()).unwrap_err().to_string();
         assert!(problems.contains("needs a login"), "{problems}");
-        assert_eq!(
-            General::open(&path).unwrap().users().unwrap(),
-            [("me".to_owned(), Role::Admin)]
-        );
+        let left = General::open(&path).unwrap().users().unwrap();
+        assert_eq!((left.len(), left[0].name.as_str()), (1, "me"));
+        assert_eq!(left[0].role, Role::Admin);
     }
 
     #[test]

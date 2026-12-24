@@ -1,4 +1,4 @@
-//! Number plates of vehicles and faces of people.
+//! Number plates of vehicles, faces and figures of people.
 //!
 //! Events are looked at afterwards, in the recording, which has many times more
 //! pixels than the substream. So nothing is decoded in full size all the time, and
@@ -15,7 +15,7 @@ use anyhow::{Context, Result};
 use config::Object;
 use events::{Area, Event, Events, FaceSeen, Look, People, PlateSeen, Point, plain_plate};
 use gpu::Runtime;
-use recognise::{ALIKE, Face, Faces, LEAST_FACE, Photo, Plate, Plates, Scene, likeness};
+use recognise::{ALIKE, Face, Faces, Figures, LEAST_FACE, Photo, Plate, Plates, Scene, likeness};
 use tracing::{info, warn};
 
 use crate::learn::same_file;
@@ -32,6 +32,11 @@ const SHORT: Duration = Duration::from_millis(50);
 const AFTER_MS: i64 = 5_000;
 /// Older events are left alone when somebody switches this on or it was off.
 const BACK_MS: i64 = 3_600_000;
+/// People are looked at from head to foot so long after they were there, when there is
+/// nothing else to do. A week is what somebody looks through.
+const PAST_MS: i64 = 7 * 86_400_000;
+/// Moments of a person that are looked at for that. The most that was measured.
+const FIGURE_MOMENTS: usize = 4;
 /// Pictures in one look at an event.
 const MOST_MOMENTS: usize = 6;
 /// Closer to each other nothing changes.
@@ -67,16 +72,21 @@ pub struct Observer {
     pub settings: config::Recognise,
     /// Cameras on which something may be recognised.
     pub cameras: HashSet<String>,
-    pub recording: Recording,
+    pub recording: Arc<Recording>,
     /// Number of the event that is being looked at, or 0. If that ends in a crash, it
     /// is not tried again.
     pub doing: AtomicI64,
+    /// People can be found again by their figure. Not on cameras that are left out above.
+    pub figures: bool,
+    /// The same as `doing` for figures.
+    pub figuring: AtomicI64,
 }
 
 /// The models. One that is not wanted takes no memory.
 struct Experts {
     plates: Option<Plates>,
     faces: Option<Faces>,
+    figures: Option<Figures>,
 }
 
 /// Numbers of a face and whose it is.
@@ -395,14 +405,22 @@ impl Observer {
         let folder = &self.settings.model;
         let plates = self.settings.plates.then(|| Plates::open(runtime, folder));
         let faces = self.settings.faces.then(|| Faces::open(runtime, folder));
+        // Without it similar events are found as well, only not as well.
+        let figures = self.figures.then(|| Figures::open(runtime, folder));
+        let figures = figures.transpose().unwrap_or_else(|e| {
+            warn!("people cannot be found by their figure: {e:#}");
+            None
+        });
         Ok(Experts {
             plates: plates.transpose()?,
             faces: faces.transpose()?,
+            figures,
         })
     }
 
     pub fn run(&self, runtime: &Runtime) -> Result<()> {
-        lock(&self.state.analyzer).recognise.wanted = true;
+        // Figures belong to searching.
+        lock(&self.state.analyzer).recognise.wanted = self.settings.plates || self.settings.faces;
         let mut experts = match self.open(runtime).context("nothing can be recognised") {
             Ok(experts) => experts,
             Err(e) => {
@@ -442,6 +460,14 @@ impl Observer {
                 ..Look::default()
             };
             events.looked(crashed, &look)?;
+        }
+        if let Some(figures) = &experts.figures {
+            let crashed = self.figuring.swap(0, Ordering::Relaxed);
+            if events.use_figures(figures.source())? {
+                info!("people are looked at from head to foot");
+            } else if crashed != 0 {
+                events.figured(crashed, &[])?;
+            }
         }
         let mut objects = Vec::new();
         if experts.faces.is_some() {
@@ -494,6 +520,13 @@ impl Observer {
             }
             let next = events.unlooked(&objects, now - BACK_MS, now - AFTER_MS)?;
             let Some((event, ended)) = next else {
+                if unmeasured.is_empty()
+                    && let Some(figures) = &mut experts.figures
+                    && let Some(took) = self.figure(&mut events, figures, now)?
+                {
+                    self.sleep(took);
+                    continue;
+                }
                 self.sleep(if unmeasured.is_empty() { IDLE } else { SHORT });
                 continue;
             };
@@ -527,6 +560,48 @@ impl Observer {
             self.sleep(took);
         }
         Ok(())
+    }
+
+    /// Looks at one person from head to foot. Returns how long it took, or `None` if
+    /// there is nobody left.
+    fn figure(
+        &self,
+        events: &mut Events,
+        figures: &mut Figures,
+        now: i64,
+    ) -> Result<Option<Duration>> {
+        let Some(event) = events.unfigured(now - PAST_MS, now - AFTER_MS)? else {
+            return Ok(None);
+        };
+        let started = Instant::now();
+        let mut looks = Vec::new();
+        if self.cameras.contains(&event.camera) {
+            self.figuring.store(event.id, Ordering::Relaxed);
+            let points = events.points(event.id)?;
+            for (ms, area) in moments(&event, &points, &[]).iter().take(FIGURE_MOMENTS) {
+                if self.stopping() {
+                    // It is seen after the start.
+                    return Ok(None);
+                }
+                let mut look = || -> Result<_> {
+                    let Some(raw) = self.recording.picture(&event.camera, *ms)? else {
+                        return Ok(None);
+                    };
+                    figures.look(&part(&raw, area, &[], 0.0, LONGEST)?)
+                };
+                match look() {
+                    Ok(found) => looks.extend(found.map(|l| (*ms, l))),
+                    Err(e) => {
+                        warn!(camera = %event.camera, "cannot look at a person of event {}: {e:#}", event.id);
+                    }
+                }
+            }
+            self.figuring.store(0, Ordering::Relaxed);
+        }
+        events.figured(event.id, &looks)?;
+        let took = started.elapsed();
+        lock(&self.state.analyzer).search.seconds += took.as_secs_f64();
+        Ok(Some(took))
     }
 
     fn look(

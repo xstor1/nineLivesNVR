@@ -27,6 +27,7 @@ dependencies = [
  "nvml-wrapper",
  "receive",
  "recognise",
+ "rusqlite",
  "rustix",
  "search",
  "serde",
@@ -133,6 +134,7 @@ dependencies = [
  "tower",
  "tower-http",
  "tracing",
+ "ureq",
  "url",
 ]
 

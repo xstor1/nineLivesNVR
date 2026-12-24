@@ -289,7 +289,7 @@ export function advice(trial: Trial, sound: boolean): string[] {
 
 export const getGeneral = () => send<General>("GET", "");
 export const saveGeneral = (patch: Patch) => send<General>("PATCH", "", patch);
-export const setPerson = (name: string, change: { password?: string; role?: "admin" | "viewer" }) =>
+export const setPerson = (name: string, change: { password?: string; role?: "admin" | "viewer"; cameras?: string[] | null }) =>
   send<General>("PUT", `users/${encodeURIComponent(name)}`, change);
 export const removePerson = (name: string) => send<General>("DELETE", `users/${encodeURIComponent(name)}`);
 

@@ -1,4 +1,4 @@
-"""Prepares the models that read number plates and recognise faces.
+"""Prepares the models that read number plates and recognise faces and figures.
 
 All of them are published ready to use. This checks that they are the expected
 files, gives them one form (one input with numbers from 0 to 255, always as
@@ -16,7 +16,7 @@ import urllib.request
 import numpy
 import onnx
 import onnxruntime
-from onnx import TensorProto, helper
+from onnx import TensorProto, helper, numpy_helper
 
 HUB = "https://huggingface.co"
 ZOO = "https://github.com/opencv/opencv_zoo/raw/48b10fa505aeb51fbd127fc60a5c660040e823b7/models"
@@ -45,6 +45,13 @@ MODELS = {
         "sha256": "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79",
         "licence": "Apache-2.0",
     },
+    "figure": {
+        "url": f"{ZOO}/person_reid_youtureid/person_reid_youtu_2021nov.onnx",
+        "sha256": "0579683334d4b9440221606dcb461656dd0dc64143b18f48faedaced9b4f580d",
+        "licence": "Apache-2.0",
+        "subtract": [0.485 * 255, 0.456 * 255, 0.406 * 255],
+        "divide": [0.229 * 255, 0.224 * 255, 0.225 * 255],
+    },
 }
 
 
@@ -60,6 +67,12 @@ def fetch(name, folder):
     if digest != spec["sha256"]:
         raise SystemExit(f"{name}: unexpected checksum {digest}")
     return target
+
+
+def by_colour(numbers):
+    """One number for everything, or one for each of the three colours."""
+    numbers = numpy.array(numbers, numpy.float32)
+    return numbers.reshape(3, 1, 1) if numbers.ndim else numbers
 
 
 def prepared(name, file):
@@ -79,9 +92,13 @@ def prepared(name, file):
         if "bytes" in spec:
             step = helper.make_node("Cast", ["picture"], ["inner"], to=TensorProto.UINT8)
         else:
-            graph.initializer.append(helper.make_tensor("divide", TensorProto.FLOAT, [], [spec["divide"]]))
+            graph.initializer.append(numpy_helper.from_array(by_colour(spec["divide"]), "divide"))
             step = helper.make_node("Div", ["picture", "divide"], ["inner"])
         graph.node.insert(0, step)
+        if "subtract" in spec:
+            graph.initializer.append(numpy_helper.from_array(by_colour(spec["subtract"]), "subtract"))
+            step.input[0] = graph.node[0].input[0] = "shifted"
+            graph.node.insert(0, helper.make_node("Sub", ["picture", "subtract"], ["shifted"]))
         entry.name = "picture"
         entry.type.tensor_type.elem_type = TensorProto.FLOAT
     facts = {
@@ -113,7 +130,9 @@ def main():
         before = onnxruntime.InferenceSession(source, providers=["CPUExecutionProvider"])
         after = onnxruntime.InferenceSession(target, providers=["CPUExecutionProvider"])
         spec = MODELS[name]
-        plain = picture.astype(numpy.uint8) if "bytes" in spec else picture / spec.get("divide", 1.0)
+        plain = picture.astype(numpy.uint8) if "bytes" in spec else (picture - by_colour(spec.get("subtract", 0.0))) / by_colour(
+            spec.get("divide", 1.0)
+        )
         want = before.run(None, {old: plain.astype(numpy.uint8 if "bytes" in spec else numpy.float32)})
         got = after.run(None, {after.get_inputs()[0].name: picture})
         worst = max(float(numpy.abs(a - b).max()) for a, b in zip(got, want))
