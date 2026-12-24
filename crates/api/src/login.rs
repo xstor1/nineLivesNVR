@@ -1,8 +1,9 @@
 //! Users, sessions and the rules for who may talk to the server.
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::{Result, anyhow};
 use argon2::Argon2;
@@ -11,6 +12,12 @@ use argon2::password_hash::{PasswordHasher, PasswordVerifier};
 use axum::http::{HeaderMap, header};
 use base64::prelude::{BASE64_STANDARD, Engine};
 use config::{Role, Secret, User};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use tracing::warn;
+
+use crate::now_ms;
 
 const LIFETIME: Duration = Duration::from_secs(30 * 86_400);
 const MAX_SESSIONS: usize = 1000;
@@ -31,9 +38,40 @@ fn matches(password: &str, hash: &str) -> bool {
     })
 }
 
+/// The way back is not possible. Enough for what cannot be guessed anyway, such as
+/// tokens and hashes of passwords. Passwords themselves need [`hash_password`].
+fn digest(text: &str) -> String {
+    let bytes = Sha256::digest(text.as_bytes());
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[derive(Serialize, Deserialize)]
 struct Session {
     user: String,
-    expires: Instant,
+    /// Digest of the hash of the password with which it began.
+    password: String,
+    expires_ms: i64,
+}
+
+/// By the digest of the token, so that the file lets nobody in who reads it.
+type Sessions = HashMap<String, Session>;
+
+fn password_of(users: &[User], name: &str) -> Option<String> {
+    let user = users.iter().find(|u| u.name == name)?;
+    Some(digest(user.password_hash.reveal()))
+}
+
+/// Those that still hold. The people or their passwords may have been changed
+/// while nothing was running.
+fn read(path: &Path, users: &[User]) -> Sessions {
+    let text = std::fs::read(path).ok();
+    let sessions = text.and_then(|text| serde_json::from_slice(&text).ok());
+    let mut sessions: Sessions = sessions.unwrap_or_default();
+    let now = now_ms();
+    sessions.retain(|_, s| {
+        s.expires_ms > now && password_of(users, &s.user).as_ref() == Some(&s.password)
+    });
+    sessions
 }
 
 /// Which cameras somebody may see.
@@ -73,17 +111,38 @@ pub struct Logins {
     /// Checked for unknown users, so that the time does not reveal them.
     decoy: String,
     secure: bool,
-    sessions: Mutex<HashMap<String, Session>>,
+    sessions: Mutex<Sessions>,
+    /// Where they outlive a restart.
+    path: PathBuf,
+    /// Held while the disk is busy.
+    writing: Mutex<()>,
 }
 
 impl Logins {
-    pub fn new(users: Vec<User>, https: bool, _path: std::path::PathBuf) -> Result<Self> {
+    pub fn new(users: Vec<User>, https: bool, path: PathBuf) -> Result<Self> {
         Ok(Self {
             decoy: hash_password("nobody")?,
-            users: Mutex::new(users),
             secure: https,
-            sessions: Mutex::default(),
+            sessions: Mutex::new(read(&path, &users)),
+            users: Mutex::new(users),
+            path,
+            writing: Mutex::default(),
         })
+    }
+
+    fn sessions(&self) -> MutexGuard<'_, Sessions> {
+        self.sessions.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// If it fails, everybody has to log in again after a restart.
+    fn save(&self) {
+        let _turn = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
+        let text = json!(*self.sessions()).to_string();
+        if let Err(e) = config::write_private(&self.path, &text) {
+            warn!("cannot remember who is logged in: {e}");
+            // An old file would bring back somebody who has logged out.
+            let _ = std::fs::remove_file(&self.path);
+        }
     }
 
     fn users(&self) -> MutexGuard<'_, Vec<User>> {
@@ -93,17 +152,24 @@ impl Logins {
     /// Replaces the people who may log in. Who was removed or got another
     /// password is logged out everywhere, except where the change was made.
     pub fn set_users(&self, users: Vec<User>, here: Option<&HeaderMap>) {
-        let old = std::mem::replace(&mut *self.users(), users.clone());
-        let here = here.and_then(token);
-        let hash = |users: &[User], name: &str| {
-            let user = users.iter().find(|u| u.name == name);
-            user.map(|u| u.password_hash.clone())
-        };
-        let mut sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
-        sessions.retain(|token, s| {
-            let now = hash(&users, &s.user);
-            now.is_some() && (Some(token.as_str()) == here || now == hash(&old, &s.user))
+        self.users().clone_from(&users);
+        let here = here.and_then(token).map(digest);
+        let mut changed = false;
+        self.sessions().retain(|token, s| {
+            let now = password_of(&users, &s.user);
+            if now.as_ref() == Some(&s.password) {
+                return true;
+            }
+            changed = true;
+            let Some(now) = now.filter(|_| Some(token) == here.as_ref()) else {
+                return false;
+            };
+            s.password = now;
+            true
         });
+        if changed {
+            self.save();
+        }
     }
 
     pub fn required(&self) -> bool {
@@ -127,20 +193,25 @@ impl Logins {
         let mut bytes = [0u8; 32];
         getrandom::fill(&mut bytes).map_err(|e| anyhow!("no random numbers: {e}"))?;
         let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-        let now = Instant::now();
-        let mut sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
-        sessions.retain(|_, s| s.expires > now);
-        if sessions.len() >= MAX_SESSIONS {
-            let oldest = sessions.iter().min_by_key(|(_, s)| s.expires);
-            if let Some(token) = oldest.map(|(t, _)| t.clone()) {
-                sessions.remove(&token);
-            }
-        }
+        let password = password_of(&self.users(), user);
+        let now = now_ms();
         let session = Session {
             user: user.into(),
-            expires: now + LIFETIME,
+            password: password.ok_or_else(|| anyhow!("the person was removed"))?,
+            expires_ms: now.saturating_add(i64::try_from(LIFETIME.as_millis())?),
         };
-        sessions.insert(token.clone(), session);
+        {
+            let mut sessions = self.sessions();
+            sessions.retain(|_, s| s.expires_ms > now);
+            if sessions.len() >= MAX_SESSIONS {
+                let oldest = sessions.iter().min_by_key(|(_, s)| s.expires_ms);
+                if let Some(token) = oldest.map(|(t, _)| t.clone()) {
+                    sessions.remove(&token);
+                }
+            }
+            sessions.insert(digest(&token), session);
+        }
+        self.save();
         Ok(self.cookie(&token, LIFETIME.as_secs()))
     }
 
@@ -150,9 +221,10 @@ impl Logins {
     }
 
     pub fn user(&self, headers: &HeaderMap) -> Option<String> {
-        let sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
-        let session = sessions.get(token(headers)?)?;
-        (session.expires > Instant::now()).then(|| session.user.clone())
+        let token = digest(token(headers)?);
+        let sessions = self.sessions();
+        let session = sessions.get(&token)?;
+        (session.expires_ms > now_ms()).then(|| session.user.clone())
     }
 
     /// What the sender of a request may see.
@@ -183,9 +255,9 @@ impl Logins {
 
     /// Ends the session and returns a cookie that clears it in the browser.
     pub fn close(&self, headers: &HeaderMap) -> String {
-        if let Some(token) = token(headers) {
-            let mut sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
-            sessions.remove(token);
+        let known = token(headers).and_then(|t| self.sessions().remove(&digest(t)));
+        if known.is_some() {
+            self.save();
         }
         self.cookie("", 0)
     }

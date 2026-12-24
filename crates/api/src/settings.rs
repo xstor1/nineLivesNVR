@@ -580,7 +580,11 @@ pub async fn remove_user(
 /// Uses new settings in this process and in go2rtc. The recorder and the
 /// analysis notice the new file themselves.
 async fn take_over(app: &Shared, config: Config, headers: Option<&HeaderMap>) {
-    app.logins.set_users(config.api.user.clone(), headers);
+    let (mine, users, here) = (app.clone(), config.api.user.clone(), headers.cloned());
+    let set = move || mine.logins.set_users(users, here.as_ref());
+    if tokio::task::spawn_blocking(set).await.is_err() {
+        error!("cannot take over who may log in");
+    }
     app.set_config(config);
     if let Some(file) = app.place.go2rtc.clone() {
         let text = live::go2rtc_config(&app.config().api, &app.cameras());

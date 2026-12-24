@@ -18,6 +18,10 @@ lock out the person who made it.
 settings and logins, `analyze` starts again if something other than days changed. A new password ends the sessions of
 that person in all other browsers.
 
+**Whoever logged in stays logged in for 30 days**, also when the program starts again, or a tablet on the wall would show
+the login after every update. `sessions.json` in the data directory has only digests, with which nobody can log in. It does
+not count for anybody whose password was changed in the meantime.
+
 **Recordings stay as long as there is space** unless somebody sets days (`keep_days = "auto"`). A disk that is mostly
 empty helps nobody, and how many days fit is on the page Storage.
 
