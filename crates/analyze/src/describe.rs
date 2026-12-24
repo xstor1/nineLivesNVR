@@ -732,6 +732,8 @@ impl Describer {
         let mut patience = PATIENCE;
         let mut tries: HashMap<i64, u32> = HashMap::new();
         let mut refused = 0;
+        // Cutting it out needs the decoder of the card, and nobody may answer for hours.
+        let mut picture = None;
         while !self.stopping() && same()? {
             let next = events.undescribed()?;
             lock(&self.state.analyzer).describe.waiting = events.undescribed_count()?;
@@ -740,8 +742,11 @@ impl Describer {
                 continue;
             };
             self.doing.store(event.id, Ordering::Relaxed);
-            let picture = sharp(&event);
-            let pictures = chosen(&sights, picture.as_ref());
+            let (_, cut) = match picture.take() {
+                Some((id, cut)) if id == event.id => picture.insert((id, cut)),
+                _ => picture.insert((event.id, sharp(&event))),
+            };
+            let pictures = chosen(&sights, cut.as_ref());
             let question = question(self.settings.model.as_deref(), &pictures);
             let started = Instant::now();
             let answer = ask(&question)

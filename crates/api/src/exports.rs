@@ -458,7 +458,7 @@ async fn try_once(
 ) -> Result<Tried, Broken> {
     let (from, to, speed) = (job.kept.start_ms, job.kept.end_ms, job.kept.speed);
     let cut = move || match speed {
-        Some(speed) => Clip::lapse(&parts, from, to, speed),
+        Some(speed) => Clip::lapse(&parts, from, to, speed, || true),
         None => Clip::cut(&parts, from, to),
     };
     let clip = blocking(cut).await.map_err(|e| (UNREADABLE, e))?;

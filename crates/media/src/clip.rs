@@ -83,7 +83,17 @@ impl Clip {
         from_ms: i64,
         to_ms: i64,
     ) -> io::Result<Option<Self>> {
-        let (entries, mut chunks, missing_ms) = gather(segments, from_ms, to_ms)?;
+        Self::cut_while(segments, from_ms, to_ms, || true)
+    }
+
+    /// Asks before each file whether to go on, and fails with `Interrupted` if not.
+    pub fn cut_while(
+        segments: &[(PathBuf, Segment)],
+        from_ms: i64,
+        to_ms: i64,
+        go_on: impl FnMut() -> bool,
+    ) -> io::Result<Option<Self>> {
+        let (entries, mut chunks, missing_ms) = gather(segments, from_ms, to_ms, go_on)?;
         fill_pauses(chunks.iter_mut());
         fit_sound(&mut chunks);
         let clip = Self::of(segments, &entries, &chunks).filter(|c| c.end_ms > from_ms);
@@ -91,14 +101,15 @@ impl Clip {
     }
 
     /// The same time in fast motion, made of whole pictures only. Nothing is
-    /// encoded again, so a day takes no longer than reading it.
+    /// encoded again, so a day takes no longer than reading it. `go_on` as above.
     pub fn lapse(
         segments: &[(PathBuf, Segment)],
         from_ms: i64,
         to_ms: i64,
         speed: u32,
+        go_on: impl FnMut() -> bool,
     ) -> io::Result<Option<Self>> {
-        let (entries, chunks, missing_ms) = gather(segments, from_ms, to_ms)?;
+        let (entries, chunks, missing_ms) = gather(segments, from_ms, to_ms, go_on)?;
         let end = chunks.last().and_then(|c| c.frames.last()).map(end_of);
         let clip = Self::of(segments, &entries, &hurry(&chunks, speed));
         Ok(clip.zip(end).map(|(clip, end_ms)| Self {
@@ -207,12 +218,14 @@ fn gather(
     segments: &[(PathBuf, Segment)],
     from_ms: i64,
     to_ms: i64,
+    mut go_on: impl FnMut() -> bool,
 ) -> io::Result<(Vec<Entry>, Vec<Chunk>, i64)> {
     let mut entries: Vec<Entry> = Vec::new();
     let mut chunks = Vec::new();
     let mut previous: Option<&Segment> = None;
     let mut missing_ms = 0;
     for (file, (path, segment)) in segments.iter().enumerate() {
+        let _ = go_on();
         let wanted_ms = segment.end_ms().min(to_ms) - segment.start_ms.max(from_ms);
         let opened = match File::open(path) {
             Ok(opened) => opened,
@@ -266,7 +279,7 @@ impl Run {
     /// What leads to the picture of this moment. The segments are those of
     /// `Index::playable`. `None` if nothing was recorded then.
     pub fn to(segments: &[(PathBuf, Segment)], ms: i64) -> io::Result<Option<Self>> {
-        let (entries, chunks, _) = gather(segments, ms, ms + 1)?;
+        let (entries, chunks, _) = gather(segments, ms, ms + 1, || true)?;
         let entry = chunks.first().and_then(|c| entries.get(c.entry));
         let Some((h265, parameters)) = entry.and_then(|e| parameters(&e.bytes)) else {
             return Ok(None);
@@ -807,6 +820,20 @@ mod tests {
     }
 
     #[test]
+    fn nothing_more_is_read_when_nobody_wants_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let list = [0, 1, 2, 3].map(|i| segment(dir.path(), i * 1000, i * 90_000, 1, b"a"));
+        let mut asked = 0;
+        let mut go_on = || {
+            asked += 1;
+            asked < 3
+        };
+        let stopped = Clip::cut_while(&list, 0, 4000, &mut go_on).unwrap_err();
+        assert_eq!(stopped.kind(), io::ErrorKind::Interrupted);
+        assert_eq!(asked, 3);
+    }
+
+    #[test]
     fn a_lapse_shows_only_whole_pictures_and_no_pauses() {
         let dir = tempfile::tempdir().unwrap();
         let list = [
@@ -815,7 +842,9 @@ mod tests {
             segment(dir.path(), 3_600_000, 0, 60, b"a"),
         ];
         // 90 times faster, a picture for every 3 seconds.
-        let clip = Clip::lapse(&list, 0, 4_000_000, 90).unwrap().unwrap();
+        let clip = Clip::lapse(&list, 0, 4_000_000, 90, || true)
+            .unwrap()
+            .unwrap();
         assert_eq!((clip.start_ms, clip.end_ms), (0, 3_660_000));
         let file = whole(&clip);
         assert_eq!(file.len() as u64, clip.bytes());

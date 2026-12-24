@@ -42,6 +42,10 @@ const FIELDS: [&str; 15] = [
     "ptz_port",
     "sound",
 ];
+/// Parts of an address that are a login, however short.
+const LOGIN: [&str; 11] = [
+    "user", "username", "usr", "password", "passwd", "pass", "pwd", "psw", "token", "key", "auth",
+];
 /// Parts of an address that are safe to show, whatever their value.
 const PLAIN: [&str; 10] = [
     "channel",
@@ -513,8 +517,10 @@ fn shown(address: &str) -> String {
     let mut done = 0;
     for (name, value, end) in pairs(&bare) {
         let text = &bare[value..end];
-        let short = text.len() <= 3 && text.bytes().all(|b| b.is_ascii_digit());
-        let plain = PLAIN.contains(&bare[name..value - 1].to_ascii_lowercase().as_str());
+        let name = bare[name..value - 1].to_ascii_lowercase();
+        let digits = text.len() <= 3 && text.bytes().all(|b| b.is_ascii_digit());
+        let short = digits && !LOGIN.contains(&name.as_str());
+        let plain = PLAIN.contains(&name.as_str());
         if !short && !plain {
             result += &bare[done..value];
             result += HIDDEN;

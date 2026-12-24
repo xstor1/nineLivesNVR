@@ -386,13 +386,19 @@ async fn cameras(
     let running = now_ms() - analyzer.heartbeat_ms < HEARTBEAT_MS;
     // If the analysis died, nobody ended its events.
     let present = if running { present } else { Vec::new() };
+    // The computer works for all cameras, so its state tells of the hidden ones, too.
+    let all = sight.all();
+    let error = |e: Option<String>| match e {
+        Some(_) if !all => Some("Something does not work as it should".to_owned()),
+        e => e,
+    };
     let analyzer = analysed.then(|| {
         json!({
             "running": running,
             "seen_ms": analyzer.heartbeat_ms,
-            "error": analyzer.error,
+            "error": error(analyzer.error),
             "search": analyzer.search.ready && analyzer.search.error.is_none(),
-            "search_waiting": analyzer.search.waiting,
+            "search_waiting": all.then_some(analyzer.search.waiting),
             "faces": app.config().recognise.faces,
             "plates": app.config().recognise.plates,
             "describe": app.config().describe.as_ref().map(|_| analyzer.describe.error.is_none()),
@@ -434,15 +440,15 @@ async fn cameras(
             "running": now_ms() - recorder.heartbeat_ms < HEARTBEAT_MS,
             "started_ms": recorder.started_ms,
             "seen_ms": recorder.heartbeat_ms,
-            "free_bytes": recorder.free_bytes,
-            "error": recorder.error,
+            "free_bytes": all.then_some(recorder.free_bytes),
+            "error": error(recorder.error),
         },
         "analyzer": analyzer,
         "new": seen::new(&app, &headers, &sight).await,
         // Who sees only the garden need not know that nobody is at home.
-        "mode": sight.all().then(|| mode::state(&app.config(), &app.mode.now(), app.home.by())),
+        "mode": all.then(|| mode::state(&app.config(), &app.mode.now(), app.home.by())),
         "exports": app.exports.enabled(),
-        "load": system::load(&app),
+        "load": all.then(|| system::load(&app)),
         "cameras": cameras,
     })))
 }
@@ -1196,6 +1202,27 @@ mod tests {
             number(first_attempt.metadata().unwrap()),
             number(std::fs::metadata(file("mp4")).unwrap())
         );
+    }
+
+    #[tokio::test]
+    async fn an_export_takes_turns_with_clips() {
+        let f = with_exports();
+        // Somebody else reads from the disk.
+        let turn = f.app.clips.clone().acquire_owned().await.unwrap();
+        let json = [("content-type", "application/json")];
+        let body = json!({ "camera": "cam", "from": T0, "to": T0 + 10_000 }).to_string();
+        let made = f.send("POST", "/api/exports", &json, &body).await;
+        assert_eq!(made.status, StatusCode::ACCEPTED, "{}", made.body);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(exports(&f).await[0]["bytes"], 0, "it has to wait");
+        drop(turn);
+        for _ in 0..500 {
+            if exports(&f).await[0]["done"] == 1.0 {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("it never went on");
     }
 
     #[tokio::test]

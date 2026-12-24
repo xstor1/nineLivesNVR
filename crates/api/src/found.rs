@@ -207,7 +207,9 @@ pub async fn list(
         return search(&app, filter, text).await;
     }
     if wanted.like.is_some() {
-        return compare(&app, &sight, filter, wanted.examples()?).await;
+        let by = wanted.examples()?;
+        let turn = turn(&app).await?;
+        return compare(&app, &sight, filter, by, turn).await;
     }
     // Only little words, which are in every description.
     if wanted.words.is_some() && filter.words.is_empty() {
@@ -242,6 +244,7 @@ async fn compare(
     sight: &Sight,
     filter: Filter,
     by: Examples,
+    turn: OwnedSemaphorePermit,
 ) -> Result<Json<Value>, Failure> {
     if filter.before.is_some() || filter.after.is_some() {
         return Err(BAD);
@@ -256,7 +259,6 @@ async fn compare(
             return Err(NOT_FOUND);
         }
     }
-    let turn = turn(app).await?;
     let run = move |db: &Events| {
         let _turn = &turn;
         db.alike(&filter, &by)
@@ -278,8 +280,9 @@ pub async fn compare_picture(
     }
     let (filter, mut by) = (wanted.filter(&sight)?, wanted.examples()?);
     let socket = app.config().storage.questions_socket();
+    let turn = turn(&app).await?;
     by.look = Some(ask(&socket, &picture).await?);
-    compare(&app, &sight, filter, by).await
+    compare(&app, &sight, filter, by, turn).await
 }
 
 impl Wanted {

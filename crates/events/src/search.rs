@@ -271,7 +271,7 @@ impl Events {
         };
         let sql = format!(
             "SELECT vector.event, vector.scene, vector.data FROM {} \
-             WHERE {terms} ORDER BY vector.event",
+             WHERE {terms} ORDER BY event.id",
             with_events("vector", filter)
         );
         let mut statement = self.conn.prepare_cached(&sql)?;
@@ -312,8 +312,14 @@ impl Events {
 }
 
 /// This table together with the events it belongs to.
-fn with_events(table: &str, _filter: &Filter) -> String {
-    format!("{table} JOIN event ON event.id = {table}.event")
+fn with_events(table: &str, filter: &Filter) -> String {
+    if filter.from_ms.is_some() || !filter.periods.is_empty() {
+        // The numbers are large, so those of other times should not even be read. SQLite
+        // cannot know how few are left. In the order of the events nothing has to be sorted.
+        format!("event NOT INDEXED CROSS JOIN {table} ON {table}.event = event.id")
+    } else {
+        format!("{table} JOIN event ON event.id = {table}.event")
+    }
 }
 
 #[cfg(test)]
@@ -665,7 +671,7 @@ mod tests {
             let from = with_events(table, filter);
             let sql = format!(
                 "EXPLAIN QUERY PLAN SELECT {table}.data FROM {from} WHERE {terms} \
-                 ORDER BY {table}.event"
+                 ORDER BY event.id"
             );
             let mut statement = events.conn.prepare(&sql).unwrap();
             let rows = statement.query_map(params_from_iter(values), |r| r.get::<_, String>(3));

@@ -551,6 +551,7 @@ impl Observer {
             objects.extend(same_kind(Object::Car));
         }
         let mut unmeasured = events.unmeasured()?;
+        let mut figured = Pause::default();
         while !self.stopping() && same()? {
             if let Some(faces) = &mut experts.faces
                 && let Some(event) = unmeasured.pop()
@@ -599,10 +600,13 @@ impl Observer {
             let Some((event, ended)) = next else {
                 if unmeasured.is_empty()
                     && let Some(figures) = &mut experts.figures
-                    && let Some(took) = self.figure(&mut events, figures, now)?
+                    && figured.is_over(Instant::now())
                 {
-                    self.sleep(took);
-                    continue;
+                    if let Some(took) = self.figure(&mut events, figures, now)? {
+                        self.sleep(took);
+                        continue;
+                    }
+                    figured.begin(Instant::now());
                 }
                 self.sleep(if unmeasured.is_empty() { IDLE } else { SHORT });
                 continue;
@@ -741,9 +745,35 @@ impl Observer {
     }
 }
 
+/// Looking for people without a figure reads all events of some days.
+const NO_FIGURES: Duration = Duration::ZERO;
+
+/// After nothing was found.
+#[derive(Default)]
+struct Pause(Option<Instant>);
+
+impl Pause {
+    fn begin(&mut self, now: Instant) {
+        self.0 = Some(now);
+    }
+    fn is_over(&self, now: Instant) -> bool {
+        self.0.is_none_or(|began| now >= began + NO_FIGURES)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn after_nothing_was_found_nobody_asks_for_a_while() {
+        let start = Instant::now();
+        let mut pause = Pause::default();
+        assert!(pause.is_over(start));
+        pause.begin(start);
+        assert!(!pause.is_over(start + Duration::from_secs(10)));
+        assert!(pause.is_over(start + Duration::from_secs(30)));
+    }
 
     fn point(time_ms: i64, x: f32, size: f32) -> Point {
         Point {
