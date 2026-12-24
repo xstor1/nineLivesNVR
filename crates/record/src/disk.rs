@@ -340,6 +340,9 @@ pub struct Retention {
     doubt: Option<Instant>,
     /// When the last recording ended before the start.
     newest_ms: Option<i64>,
+    /// From when until when the clock was behind that. What was recorded then only
+    /// looks old.
+    behind: Option<(i64, i64)>,
 }
 
 impl Retention {
@@ -358,11 +361,30 @@ impl Retention {
             clock: newest_ms.map(|ms| (ms, Instant::now())),
             doubt: None,
             newest_ms,
+            behind: None,
         }
     }
 
+    /// A computer whose battery is empty begins years ago, until the network tells
+    /// the time. What it records until then must not go first as the oldest.
     fn look_at_clock(&mut self, now: i64) {
-        let _ = (self.newest_ms, now);
+        /// The first file may have begun before the first look.
+        const BEFORE_MS: i64 = 60_000;
+        let known = self.newest_ms;
+        if known.is_none_or(|newest| now >= newest.saturating_sub(CLOCK_JUMP_MS)) {
+            return;
+        }
+        let (from, to) = self.behind.unwrap_or_else(|| {
+            warn!("the clock is behind the last recording, what is recorded now is kept");
+            (now - BEFORE_MS, now)
+        });
+        self.behind = Some((from.min(now - BEFORE_MS), to.max(now)));
+    }
+
+    /// Whether this only looks old.
+    fn looks_old(&self, segment: &Segment) -> bool {
+        self.behind
+            .is_some_and(|(from, to)| (from..=to).contains(&segment.start_ms))
     }
 
     pub fn run(mut self) {
@@ -461,7 +483,7 @@ impl Retention {
         left.retain(|s| {
             let known = known.as_ref();
             let known = known.map(|k| k.get(&s.camera).unwrap_or(&nothing));
-            !self.rules.of(&s.camera).protects(s, known, now)
+            !self.looks_old(s) && !self.rules.of(&s.camera).protects(s, known, now)
         });
         left
     }
@@ -508,6 +530,7 @@ impl Retention {
                     // nothing is passed over. Everything before was protected.
                     if found.is_empty() {
                         found = page;
+                        found.retain(|s| !self.looks_old(s));
                         self.leave_stuck(&mut found);
                     }
                     if found.is_empty() {
@@ -528,11 +551,20 @@ impl Retention {
             }
         }
         let mut from = i64::MIN;
+        let mut spare = self.behind.is_some();
         loop {
             let mut found = index.oldest_since(None, from, complete, PAGE)?;
             let Some(last) = found.last().map(|s| s.start_ms) else {
+                if spare {
+                    // Nothing else is left.
+                    (spare, from) = (false, i64::MIN);
+                    continue;
+                }
                 return Ok(found);
             };
+            if spare {
+                found.retain(|s| !self.looks_old(s));
+            }
             self.leave_stuck(&mut found);
             if !found.is_empty() {
                 found.truncate(20);
