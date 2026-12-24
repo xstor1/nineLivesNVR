@@ -63,7 +63,7 @@ repository, so anybody can repeat it.
 | [Recognising sounds](https://docs.frigate.video/configuration/audio_detectors) and transcription | sound is only recorded |
 | [Following with a camera that turns](https://docs.frigate.video/configuration/autotracking) | turning by hand and saved positions exist |
 | Parcels, [species of birds](https://docs.frigate.video/configuration/bird_classification), [classes of your own](https://docs.frigate.video/configuration/custom_classification/object_classification), and [more kinds of objects](https://docs.frigate.video/configuration/objects) | 13 kinds here. Trucks are a kind of their own; Frigate calls them cars by default |
-| [Reports for any time](https://docs.frigate.video/configuration/genai/genai_review) about what happened, and a judgement of how suspicious it is | up to four things worth knowing after you were away or have not looked |
+| [Reports for any time](https://docs.frigate.video/configuration/genai/genai_review) about what happened, and a judgement of how suspicious it is | up to four things worth knowing, after you were away or for any time up to eight days, also for single cameras. No text about it, and no judgement |
 | [Profiles](https://docs.frigate.video/configuration/profiles) that change detection and recording | home and away exist for messages. They switch by themselves, by phones in the network or by a plan; Frigate [leaves that](https://docs.frigate.video/configuration/profiles) to other programs |
 | [One picture of all cameras](https://docs.frigate.video/configuration/birdseye) as a stream for others | a page with all cameras exists |
 | Page in other languages | English |

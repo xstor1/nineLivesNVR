@@ -234,6 +234,8 @@ camera on which something had begun. Four cameras were saved at once. More than 
 ([decision](adr/0011-descriptions.md)). Tried with six lists of invented events and Qwen3-VL-4B on an RTX 2060 Super: 1.0 to
 2.2 s, no line that was not in the list, and the one person among 28 parked cars and cats was found. It repeats itself when
 there is nothing else to tell; the same words are shown once. How well it chooses among events of a real home was not measured.
+The list of events can ask the same for any time up to eight days. That was tested with an imitated model and looked at in a
+browser with invented events, light, dark and on the width of a phone, **not with a real model or a real home**.
 
 **When something came or went** was added after that. A simulated camera showed a car on a parking place for 90 s, and later a
 picture in black and white as at night. Both moments were found, to the ten seconds of one file, with 36 pictures in 1.3 s, and

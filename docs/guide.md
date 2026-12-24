@@ -188,6 +188,9 @@ After you come home, the first page begins with **what happened while nobody was
 also chooses up to four things worth knowing, such as *20:45 Front gate: person carries a cardboard box*. Press one to see it.
 It can overlook something, so all events stay below.
 
+The same works for **any time**: choose a day, some evenings or one camera under *Events* and press *What was worth knowing?*
+The time may be up to eight days long. If there is more than the model can read at once, it says so.
+
 **How many messages would that be?** While you set up a rule, the page tries it on the last seven days: how many it would have
 sent, from which camera most, and the pictures of the latest. Change the zone or the hours and see the number change, before
 your phone rings all night.

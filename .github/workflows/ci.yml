@@ -52,6 +52,8 @@ jobs:
       NINELIVES_PASSWORD: only-for-this-test
     steps:
       - uses: actions/checkout@v4
+      # On main an update would fetch what was merged in the meantime.
+      - run: git switch --detach
       - run: shellcheck install.sh
       - name: Keep images in ${{ matrix.store }}
         run: |

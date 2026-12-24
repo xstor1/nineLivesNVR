@@ -1,9 +1,10 @@
 <script lang="ts">
   import { untrack } from "svelte";
-  import { type Found, getEvent, getEvents, HttpError, markSeen, type Overview, type Page } from "./api.ts";
+  import { type Found, getEvent, getEvents, getSummary, HttpError, markSeen, type Overview, type Page, type Summary } from "./api.ts";
   import Cat from "./Cat.svelte";
   import {
     byDay,
+    canSumUp,
     type Choice,
     choiceAddress,
     choiceQuery,
@@ -38,6 +39,7 @@
   import { spotFrom, spotPicture } from "./spot.ts";
   import { clock, moment } from "./time.ts";
   import Trail from "./Trail.svelte";
+  import Worth from "./Worth.svelte";
 
   interface Props {
     overview: Overview;
@@ -274,6 +276,17 @@
     return () => observer.disconnect();
   }
 
+  /** Only on request, because the model takes a second or two of the graphics card. `undefined` while it thinks. */
+  let worth = $state.raw<{ query: string; summary?: Summary | "failed" }>();
+  const summed = $derived(worth?.query === query ? worth : undefined);
+  const summable = $derived(!!overview.analyzer?.describe && canSumUp(choice, now) && events.length > 2);
+  async function sumUp() {
+    const asked = query;
+    worth = { query: asked };
+    const summary = await getSummary(asked).catch(() => "failed" as const);
+    if (worth?.query === asked) worth = { query: asked, summary };
+  }
+
   function search(e: SubmitEvent) {
     e.preventDefault();
     const field = new FormData(e.currentTarget as HTMLFormElement).get("text");
@@ -403,6 +416,27 @@
   {/if}
   {#if choice.sure}
     <p class="small mute">Events the language model has not looked at yet are still shown.</p>
+  {/if}
+  {#if summable && !summed}
+    <button class="button worth" type="button" onclick={sumUp}>What was worth knowing?</button>
+  {:else if summed}
+    <section class="card worthy" aria-live="polite">
+      <h2>Worth knowing</h2>
+      {#if !summed.summary}
+        <p class="mute">Reading the descriptions…</p>
+      {:else if summed.summary === "failed"}
+        <p class="mute">The language model does not answer right now. <button class="link" type="button" onclick={sumUp}>Try again</button></p>
+      {:else if !summed.summary.highlights.length}
+        <p class="mute">Too few events have a description to choose from.</p>
+      {:else}
+        <Worth summary={summed.summary.highlights} {cameras} {choice} />
+        <p class="small mute">
+          Chosen by the language model, which can overlook something.{summed.summary.left_out
+            ? " There was more than it can read, so people and long visits came first."
+            : ""}
+        </p>
+      {/if}
+    </section>
   {/if}
   {#each groups as group (group.title)}
     <section>
@@ -566,6 +600,13 @@
   }
   .end {
     text-align: center;
+  }
+  .worth {
+    justify-self: start;
+  }
+  .worthy {
+    padding: 14px 16px;
+    gap: 6px;
   }
   .text {
     display: grid;

@@ -7,6 +7,7 @@
   import { alone, countText } from "./home.ts";
   import { time } from "./now.svelte.ts";
   import { clock, DAY, moment, type Range } from "./time.ts";
+  import Worth from "./Worth.svelte";
 
   let { overview, onseen }: { overview: Overview; onseen: () => void } = $props();
 
@@ -33,7 +34,7 @@
   async function sumUp(range: Range) {
     if (!overview.analyzer?.describe) return;
     asking = true;
-    const found = await getSummary(range).catch(() => []);
+    const found = await getSummary(`periods=${range.map(Math.round).join("-")}`).then((s) => s.highlights, () => []);
     if (until !== range[1]) return;
     [summary, asking] = [found.filter((h) => cameras.has(h.event.camera)), false];
   }
@@ -99,18 +100,7 @@
       <button class="small" type="button" disabled={!list} onclick={seen}>Mark as seen</button>
     </header>
     {#if summary.length}
-      <ul aria-label="Worth knowing, chosen by the language model">
-        {#each summary as { text, event } (event.id)}
-          {const recorded = $derived(hasRecording(event, cameras.get(event.camera)?.oldest_ms))}
-          <li>
-            <a href={recorded ? eventLink(event) : "#events"}>
-              <span class="mute digits">{moment(event.start_ms, time.now)}</span>
-              <b>{cameras.get(event.camera)?.title}</b>
-              <span>{text}</span>
-            </a>
-          </li>
-        {/each}
-      </ul>
+      <Worth {summary} {cameras} />
     {:else if asking}
       <p class="small mute">Looking for what was worth knowing…</p>
     {/if}
@@ -164,35 +154,10 @@
     text-underline-offset: 3px;
     cursor: pointer;
   }
-  ul {
-    display: grid;
-    gap: 2px;
-    margin: 0;
-    padding: 0;
-    list-style: none;
-  }
-  li a {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0 10px;
-    padding: 6px 0;
-  }
-  li a:hover span:last-child {
-    text-decoration: underline;
-    text-underline-offset: 3px;
-  }
-  li .digits {
-    min-width: 8em;
-  }
   /* As high as four lines. */
   p {
     min-height: 146px;
     padding-top: 6px;
-  }
-  @media (max-width: 700px) {
-    li .digits {
-      min-width: 0;
-    }
   }
   .row {
     display: flex;
