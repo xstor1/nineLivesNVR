@@ -154,7 +154,8 @@ computer, and only people you add on the page *People* get a name.
 
 *Settings → Notifications* sends a message with a picture through [ntfy](https://ntfy.sh). Install its app, press *Add*,
 and the page makes up a topic to subscribe to. Whoever knows the topic can read the messages, so keep it to yourself; ntfy
-can also run on a server of your own.
+can also run on a server of your own. If a message cannot be sent, for example while the router starts again, it is tried
+again for an hour.
 
 Each rule has its own objects, cameras, zones and hours, and can tell you when a camera or the recording has not worked for
 two minutes.
