@@ -41,10 +41,14 @@ const PAST_MS: i64 = 7 * 86_400_000;
 const FIGURE_MOMENTS: usize = 4;
 /// Pictures in one look at an event.
 const MOST_MOMENTS: usize = 6;
-/// Further ones once an event has ended and its face still has no name. With them 33
+/// Further ones once an event has ended and its face still has no name. With them 28
 /// instead of 22 of 52 people were recognised, see
 /// `docs/reports/2026-12-24-names-for-faces.md`.
 const MORE_MOMENTS: usize = 11;
+/// How similar a face has to be then, which is more than [`ALIKE`]: each further look is
+/// one more chance for a wrong name. With the same limit, 18 instead of 10 of 52 people
+/// nobody had named got the name of somebody else, with this one 11.
+const ALIKE_LATER: f32 = 0.3;
 /// Closer to each other nothing changes.
 const MOMENT_MS: i64 = 500;
 /// How often it is counted how many events wait.
@@ -277,9 +281,22 @@ struct Ask<P, L, F> {
     face: F,
 }
 
+/// Not yet at a time and without a name.
+fn face_seen(face: Face) -> Result<FaceSeen> {
+    Ok(FaceSeen {
+        time_ms: 0,
+        jpeg: crate::thumbnail::photo_jpeg(&face.picture)?,
+        quality: face.quality(),
+        vector: face.vector,
+        person: None,
+        likeness: 0.0,
+    })
+}
+
 /// What is known about an event after looking at some more moments. One that cannot
 /// be looked at does not spoil the others. `more` are only for a face without a name,
-/// and only until it has one.
+/// and only until it has one. If they give none, the face stays as it was: all faces are
+/// compared again later, and then nobody knows how often this one was looked at.
 fn examine(
     moments: &[(i64, Area)],
     more: &[(i64, Area)],
@@ -288,7 +305,7 @@ fn examine(
     mut ask: Ask<
         impl FnMut(i64, &Area) -> Result<Option<Scene>>,
         impl FnMut(&Scene) -> Result<Option<Plate>>,
-        impl FnMut(&Scene) -> Result<Option<Face>>,
+        impl FnMut(&Scene) -> Result<Option<FaceSeen>>,
     >,
 ) -> (Look, Option<anyhow::Error>) {
     let mut look = before;
@@ -297,6 +314,7 @@ fn examine(
     let mut faces = Mix::default();
     look.face.take().into_iter().for_each(|f| faces.add(f));
     let mut problem = None;
+    let mut without_name = None;
     // Moments with a reading, which count only if the readings are kept.
     let mut read = Vec::new();
     let first = moments.iter().map(|m| (m, false));
@@ -304,6 +322,9 @@ fn examine(
         let nameless = |f: &FaceSeen| f.person.is_none() && f.quality >= MIXED;
         if further && !faces.best.as_ref().is_some_and(nameless) {
             break;
+        }
+        if further && without_name.is_none() {
+            without_name.clone_from(&faces.best);
         }
         if votes.settled()
             || faces
@@ -330,16 +351,12 @@ fn examine(
                 read.push(*ms);
             }
             if let Some(f) = (ask.face)(&scene)? {
-                faces.add(FaceSeen {
-                    time_ms: *ms,
-                    jpeg: crate::thumbnail::photo_jpeg(&f.picture)?,
-                    quality: f.quality(),
-                    vector: f.vector,
-                    person: None,
-                    likeness: 0.0,
-                });
+                faces.add(FaceSeen { time_ms: *ms, ..f });
                 if let Some(f) = &mut faces.best {
                     (f.person, f.likeness) = named.who(&f.vector, f.quality);
+                    if further && f.likeness < ALIKE_LATER {
+                        f.person = None;
+                    }
                 }
             }
             look.moments.push(*ms);
@@ -349,7 +366,10 @@ fn examine(
             problem = Some(e);
         }
     }
-    look.face = faces.best;
+    look.face = match faces.best {
+        Some(f) if f.person.is_none() && without_name.is_some() => without_name,
+        best => best,
+    };
     look.plate = votes.result();
     if look.plate.is_none() {
         look.moments.retain(|ms| !read.contains(ms));
@@ -703,7 +723,10 @@ impl Observer {
                 _ => Ok(None),
             },
             face: |scene: &Scene| match faces {
-                Some(faces) if person && !refused => faces.look_at(scene, LEAST_FACE),
+                Some(faces) if person && !refused => {
+                    let found = faces.look_at(scene, LEAST_FACE)?;
+                    found.map(face_seen).transpose()
+                }
                 _ => Ok(None),
             },
         };
@@ -1046,6 +1069,49 @@ mod tests {
         // Nobody showed a face, or hardly one.
         assert_eq!(looks(None), [1000]);
         assert_eq!(looks(Some(face([1.0, 0.0, 0.0], 0.1))), [1000]);
+    }
+
+    #[test]
+    fn further_looks_need_a_more_similar_face() {
+        let named = Named::new(vec![(1, vec![1.0, 0.0, 0.0])]);
+        // At first from one side, which is not similar enough. Then something else.
+        let first = face([0.2, 0.98, 0.0], 0.8);
+        let run = |then: [f32; 3]| {
+            let looks = std::cell::Cell::new(0);
+            let ask = Ask {
+                picture: |_, _: &Area| Ok(Some(scene())),
+                plate: |_: &Scene| Ok(None),
+                face: |_: &Scene| {
+                    looks.set(looks.get() + 1);
+                    Ok(Some(match looks.get() {
+                        1 => first.clone(),
+                        _ => face(then, 0.8),
+                    }))
+                },
+            };
+            let at = |ms: i64| (ms, Area::default());
+            let more = [at(2000), at(3000)];
+            let (look, _) = examine(&[at(1000)], &more, &named, Look::default(), ask);
+            (look.face.unwrap(), look.moments.len())
+        };
+        // From the other side: together they are Anna, and one look is enough.
+        let (anna, looks) = run([0.2, -0.98, 0.0]);
+        assert_eq!((anna.person, looks), (Some(1), 2));
+        // Together similar enough for a first look, not for a further one.
+        let (stranger, looks) = run([0.29, 0.957, 0.0]);
+        assert_eq!((stranger.person, looks), (None, 3));
+        let together = {
+            let mut mix = Mix::default();
+            mix.add(first.clone());
+            (0..2).for_each(|_| mix.add(face([0.29, 0.957, 0.0], 0.8)));
+            mix.best.unwrap()
+        };
+        let (_, alike) = named.who(&together.vector, 0.8);
+        assert!((ALIKE..ALIKE_LATER).contains(&alike), "{alike}");
+        // Comparing it again gives no name either.
+        assert_eq!(named.who(&stranger.vector, stranger.quality).0, None);
+        assert_eq!(stranger.vector, first.vector);
+        assert_eq!(stranger.time_ms, 1000);
     }
 
     #[test]

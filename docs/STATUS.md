@@ -332,9 +332,9 @@ strangers get one ([measurement](reports/2026-12-24-names-for-faces.md)). Events
 known. On the server of the home 204 of 530 faces lost their name on 24 December. With a limit of 0.25 instead of 0.35 it
 is 49, 45 others got one, and 2.9 % of the strangers. The server runs that since the same afternoon: 547 of 819 faces have a
 name.
-A face that has no name when its event ends is now looked at up to 11 more times: 33 instead of 22 of the 52 are recognised, 4
-instead of 3 wrongly. On the last hour of the home 31 instead of 22 of 41 faces got a name. Whether strangers get one more
-often is not known. The server does not run that yet.
+A face that has no name when its event ends is now looked at up to 11 more times: 28 instead of 22 of the 52 are recognised, 4
+instead of 3 wrongly. Of 111 faces from two days 84 instead of 69 got a name. If only one of the two people is known, the other
+one gets their name in 11 instead of 10 of 52 events. The server does not run that yet.
 A face that is blurred or on a television can be deleted and is not looked for again.
 
 **Memory of recording:** in the first half an hour with 16 real cameras it grew from 113 to 126 MB and then stood still for
