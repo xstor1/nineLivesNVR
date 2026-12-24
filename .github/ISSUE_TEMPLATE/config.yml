@@ -1,5 +1,8 @@
 blank_issues_enabled: true
 contact_links:
+  - name: Questions and ideas
+    url: https://github.com/xstor1/nineLivesNVR/discussions
+    about: Ask, or tell how it runs for you
   - name: Guide
     url: https://github.com/xstor1/nineLivesNVR/blob/main/docs/guide.md
     about: How to use and set everything
