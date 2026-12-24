@@ -57,3 +57,13 @@ jobs:
           sha256sum nvr.toml .env > before
           ./install.sh --yes
           sha256sum --check before
+      - name: An update removes the images it has replaced
+        run: |
+          docker system df
+          before=$(docker image inspect -f '{{.Id}}' nvr:local)
+          echo >> THIRD_PARTY.md
+          ./install.sh --yes
+          docker system df
+          test "$(docker image inspect -f '{{.Id}}' nvr:local)" != "$before"
+          if docker image inspect "$before" >/dev/null 2>&1; then echo "the old image is still there"; exit 1; fi
+          test -z "$(docker images -q -f dangling=true)"
