@@ -59,8 +59,13 @@ counts do not tell which version drops fewer. All runs stayed below the limit of
 - **Giving memory back after each run.** It looks small between two runs, but every run takes it again, so the most stays
   the same.
 
+## Afterwards
+
+- The analysis of the home, looked at every two seconds for four minutes: 713 most of the time and 819 at most, before 961
+  and 1083.
+- The whole program with D-FINE-S in the test with 17 faults, 16 simulated cameras and 11 minutes: 691 at most. How much it
+  would have been without the change was not measured; older versions, which did less, needed 677 to 683.
+
 ## Not tested
 
-- The whole program with D-FINE-S. Only the two models were measured.
-- The production analysis with this change. From the numbers above about 710 is to be expected, and 830 at most.
 - Days without a restart.

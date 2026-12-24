@@ -44,19 +44,25 @@ them. Cameras are added on the page: enter the address and the login, and *Find 
 - **Finds people, cars, trucks, buses, bicycles, motorcycles, dogs and cats**, in zones and with ignored areas you draw
   on the picture. Birds, horses, cows, sheep and bears can be switched on.
 - **Searches by a description**, such as "person with a red backpack", in English, or for what looks like an event or
-  like anything you draw around. Say what is the same, and see where it was and when.
+  like anything you draw around. Say what is the same, and see where it was and when. People are found again by their
+  figure as well, when no face can be seen.
 - **Searches a part of the picture:** draw over a door or a car and see every time something moved there, or when the car
   came and when it was gone, with pictures from before and after.
 - **Describes events in a sentence** with a language model that runs on your card, and has it doubt wrong detections.
   [Which model, with examples](docs/language-model.md).
-- **Reads number plates and recognises people** you have added. Both are off until you switch them on. Recognising people
-  is still weak: in one home more than half of the faces got no name, and some the wrong one.
+- **Reads number plates and recognises people** you have added. Both are off until you switch them on. A blurred face, or
+  one on a television, can be deleted. Recognising people is still weak: in one home a third of the faces has no name, and
+  some get the wrong one.
+- **Tells what happened while nobody was there:** up to four things worth knowing on the first page when you come home.
 - **Tells you** on your phone through [ntfy](https://ntfy.sh), by a webhook, or through MQTT, where Home Assistant finds the
   cameras by itself. Other things at home than away, if you like: it notices when
   the last phone has left the Wi-Fi. A new rule is tried on the last week first, so you know how often it would ring. It also tells you when a camera has stopped working.
 - **Plays back with a time bar** that shows pictures while you move over it, up to eight times faster, and shows what the
   other cameras saw at that moment. Or play them together: quiet times are left out, and the camera that sees something
   becomes large by itself. Any part can be saved as MP4, from all of them at once, faster as well.
+- **Looks closer** with the wheel or two fingers, live and in recordings, with one camera or several beside each other.
+- **Shows where a recording is damaged**, because packets from the camera got lost, and when that happens to several cameras
+  at the same time. That points to a cable or switch they share.
 - **Shows many cameras at once** without wearing out the browser: a picture moves where something happens.
 - **Is set up in the browser**: cameras, groups, detection, storage, messages and people who may only watch, all cameras or some.
 - **Turns cameras** that can turn, over ONVIF, with their saved positions.
