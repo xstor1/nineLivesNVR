@@ -38,11 +38,23 @@ jobs:
   # A computer that has never seen the program, without a graphics card.
   install:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # Where Docker keeps its images: the way of new installations, and the one before.
+        store: [containerd, overlay2]
     env:
       NINELIVES_PASSWORD: only-for-this-test
     steps:
       - uses: actions/checkout@v4
       - run: shellcheck install.sh
+      - name: Keep images in ${{ matrix.store }}
+        run: |
+          echo '{"features":{"containerd-snapshotter":${{ matrix.store == 'containerd' }}}}' | sudo tee /etc/docker/daemon.json
+          sudo systemctl restart docker
+          docker info -f '{{.ServerVersion}} {{.Driver}}' | tee store
+          grep -q "${{ matrix.store == 'containerd' && 'overlayfs' || 'overlay2' }}" store
+          rm store
       - run: ./install.sh --yes --user me --recordings /tmp/videos
       - name: It asks for the login and lets the user in
         run: |
@@ -57,3 +69,13 @@ jobs:
           sha256sum nvr.toml .env > before
           ./install.sh --yes
           sha256sum --check before
+      - name: An update removes the images it has replaced
+        run: |
+          docker system df
+          before=$(docker image inspect -f '{{.Id}}' nvr:local)
+          echo >> THIRD_PARTY.md
+          ./install.sh --yes
+          docker system df
+          test "$(docker image inspect -f '{{.Id}}' nvr:local)" != "$before"
+          if docker image inspect "$before" >/dev/null 2>&1; then echo "the old image is still there"; exit 1; fi
+          test -z "$(docker images -q -f dangling=true)"
