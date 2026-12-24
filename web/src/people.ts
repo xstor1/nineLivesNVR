@@ -39,6 +39,8 @@ export const addPerson = async (name: string): Promise<number> => (await (await 
 export const renamePerson = (id: number, name: string) => send("PATCH", `people/${id}`, { name });
 export const removePerson = (id: number) => send("DELETE", `people/${id}`);
 export const addFace = (id: number, event: number) => send("POST", `people/${id}/face`, { event });
+/** The face is of no use. It is not looked for again in this event. */
+export const refuseFace = (event: number) => send("DELETE", `events/${event}/face.jpg`);
 export const addPicture = (id: number, picture: Blob) => send("POST", `people/${id}/picture`, picture);
 export const removePicture = (id: number) => send("DELETE", `faces/${id}`);
 export const namePlate = (text: string, name: string) => send("PUT", `plates/${encodeURIComponent(text)}`, { name });
@@ -52,8 +54,9 @@ export const plateUrl = (event: number): string => `/api/events/${event}/plate.j
 export const strangers = async (limit: number): Promise<Found[]> => (await getEvents("person=clear", { limit })).events;
 export const withPlates = async (limit: number): Promise<Found[]> => (await getEvents("plate=*", { limit })).events;
 
-/** Without those that have just got a name: it takes the server a moment to compare all faces again. */
-export const nameless = (faces: Found[], named: ReadonlySet<number>): Found[] => faces.filter((e) => !named.has(e.id));
+/** Without those that have just got a name or were deleted: it takes the server a moment to go through all faces. */
+export const nameless = (faces: Found[], done: ReadonlySet<number>): Found[] =>
+  faces.filter((e) => e.recognised.face && !done.has(e.id));
 
 /** What went wrong, in words. */
 export const reason = (e: unknown): string =>

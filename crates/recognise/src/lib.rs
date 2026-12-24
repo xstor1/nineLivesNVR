@@ -6,6 +6,7 @@
 //! The models are prepared by `models/export_details.py`. What was measured and
 //! why these: `docs/adr/0016-plates-and-faces.md`.
 
+mod common;
 mod faces;
 mod figures;
 mod photo;
@@ -17,6 +18,7 @@ use anyhow::{Context, Result, ensure};
 use gpu::{PlainModel, Runtime};
 use serde::Deserialize;
 
+pub use common::own_traits;
 pub use faces::{ALIKE, Face, Faces, LEAST_FACE, likeness};
 pub use figures::Figures;
 pub use photo::{Photo, Scene};

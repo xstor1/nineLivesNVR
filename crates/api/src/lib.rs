@@ -683,7 +683,10 @@ fn router(config: Config, place: Place, web: &FilePath) -> Result<(Router, Share
         .route("/api/summary", get(summary::summary))
         .route("/api/events/{id}", get(found::one))
         .route("/api/events/{id}/thumbnail.jpg", get(found::thumbnail))
-        .route("/api/events/{id}/face.jpg", get(people::face))
+        .route(
+            "/api/events/{id}/face.jpg",
+            get(people::face).delete(people::refuse_face),
+        )
         .route("/api/events/{id}/plate.jpg", get(people::plate))
         .route("/api/people", get(people::list).post(people::add))
         .route(
@@ -1893,6 +1896,13 @@ mod tests {
             known["plates"],
             json!([{ "text": "1AB 0234", "name": "Our car" }])
         );
+
+        // A face that is worth nothing is gone at once, also before the analysis deletes it.
+        let face = || async { get("/api/events/1").await["event"]["recognised"]["face"].clone() };
+        assert_eq!(face().await, true);
+        assert_eq!(send("DELETE", "/api/events/1/face.jpg", "").await.0, 204);
+        assert_eq!(face().await, false);
+        assert_eq!(send("DELETE", "/api/events/99/face.jpg", "").await.0, 404);
 
         assert_eq!(send("DELETE", "/api/faces/1", "").await.0, 204);
         assert_eq!(send("DELETE", "/api/people/1", "").await.0, 204);

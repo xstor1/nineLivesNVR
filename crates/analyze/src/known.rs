@@ -15,7 +15,9 @@ use anyhow::{Context, Result};
 use config::Object;
 use events::{Area, Event, Events, FaceSeen, Look, People, PlateSeen, Point, plain_plate};
 use gpu::Runtime;
-use recognise::{ALIKE, Face, Faces, Figures, LEAST_FACE, Photo, Plate, Plates, Scene, likeness};
+use recognise::{
+    ALIKE, Face, Faces, Figures, LEAST_FACE, Photo, Plate, Plates, Scene, likeness, own_traits,
+};
 use tracing::{info, warn};
 
 use crate::learn::same_file;
@@ -53,8 +55,8 @@ const LONGEST: f32 = 1600.0;
 const SETTLED: f32 = 1.7;
 /// A single one has to be this certain.
 const SINGLE: f32 = 0.9;
-/// No better picture of this person is needed.
-const CERTAIN: f32 = 0.55;
+/// No more pictures of this person are needed. No stranger was so similar.
+const CERTAIN: f32 = 0.45;
 /// Pictures given by people may show smaller faces. They know who it is.
 const LEAST_GIVEN: f32 = 18.0;
 /// The second most similar person has to be clearly less similar.
@@ -62,6 +64,8 @@ const APART: f32 = 0.1;
 /// Quality from which on a face is compared. Poor faces of strangers resemble
 /// each other, and so they resemble everybody.
 const COMPARED: f32 = 0.5;
+/// Quality from which on a face is put together with the others of its event.
+const MIXED: f32 = 0.3;
 
 pub struct Observer {
     pub path: PathBuf,
@@ -112,13 +116,11 @@ impl Named {
             let sum = sums
                 .entry((*person, face.len()))
                 .or_insert_with(|| vec![0.0; face.len()]);
-            sum.iter_mut().zip(face).for_each(|(s, f)| *s += f);
+            add(sum, &own_traits(face), 1.0);
         }
-        let average = sums.into_iter().filter_map(|((person, _), mut sum)| {
-            let length = likeness(&sum, &sum).sqrt();
-            sum.iter_mut().for_each(|s| *s /= length);
-            (length > 1e-3).then_some((person, sum))
-        });
+        let average = sums
+            .into_iter()
+            .filter_map(|((person, _), mut sum)| to_length_1(&mut sum).then_some((person, sum)));
         Self {
             average: average.collect(),
             given,
@@ -131,6 +133,7 @@ impl Named {
         if let Some((person, _)) = self.given.iter().rev().find(|(_, s)| s == face) {
             return (Some(*person), 1.0);
         }
+        let face = &own_traits(face);
         let mut best = (None, -1.0);
         let mut second = -1.0;
         for (person, average) in &self.average {
@@ -146,6 +149,50 @@ impl Named {
             best.0 = None;
         }
         best
+    }
+}
+
+fn add(sum: &mut [f32], numbers: &[f32], weight: f32) {
+    sum.iter_mut()
+        .zip(numbers)
+        .for_each(|(s, n)| *s += weight * n);
+}
+
+/// `false` if nothing is left of it.
+fn to_length_1(sum: &mut [f32]) -> bool {
+    let length = likeness(sum, sum).sqrt();
+    sum.iter_mut().for_each(|s| *s /= length.max(1e-3));
+    length > 1e-3
+}
+
+/// The faces of one event. It is one person, and a single picture is often seen from the
+/// side or blurred, so their numbers are put together. People see the best picture.
+#[derive(Default)]
+struct Mix {
+    best: Option<FaceSeen>,
+    sum: Vec<f32>,
+}
+
+impl Mix {
+    fn add(&mut self, new: FaceSeen) {
+        let weight = new.quality.max(0.01);
+        if let Some(best) = &mut self.best {
+            let same_model = self.sum.len() == new.vector.len();
+            if same_model && best.quality >= MIXED && new.quality >= MIXED {
+                add(&mut self.sum, &new.vector, weight);
+                if new.quality > best.quality {
+                    *best = new;
+                }
+                best.vector.clone_from(&self.sum);
+                to_length_1(&mut best.vector);
+                return;
+            }
+            if best.quality >= new.quality {
+                return;
+            }
+        }
+        self.sum = new.vector.iter().map(|v| v * weight).collect();
+        self.best = Some(new);
     }
 }
 
@@ -219,15 +266,6 @@ impl Votes {
     }
 }
 
-/// Known faces first, by likeness, then the best picture.
-fn better(new: &FaceSeen, old: Option<&FaceSeen>) -> bool {
-    let rank = |f: &FaceSeen| match f.person {
-        Some(_) => 10.0 + f.likeness,
-        None => f.quality,
-    };
-    old.is_none_or(|old| rank(new) > rank(old))
-}
-
 /// Asks the models about pictures of an object.
 struct Ask<P, L, F> {
     picture: P,
@@ -250,13 +288,15 @@ fn examine(
     let mut look = before;
     let mut votes = Votes::default();
     look.plate.take().into_iter().for_each(|p| votes.add(p));
+    let mut faces = Mix::default();
+    look.face.take().into_iter().for_each(|f| faces.add(f));
     let mut problem = None;
     // Moments with a reading, which count only if the readings are kept.
     let mut read = Vec::new();
     for (ms, area) in moments {
         if votes.settled()
-            || look
-                .face
+            || faces
+                .best
                 .as_ref()
                 .is_some_and(|f| f.person.is_some() && f.likeness >= CERTAIN)
         {
@@ -279,17 +319,16 @@ fn examine(
                 read.push(*ms);
             }
             if let Some(f) = (ask.face)(&scene)? {
-                let (person, likeness) = named.who(&f.vector, f.quality());
-                let new = FaceSeen {
+                faces.add(FaceSeen {
                     time_ms: *ms,
                     jpeg: crate::thumbnail::photo_jpeg(&f.picture)?,
                     quality: f.quality(),
                     vector: f.vector,
-                    person,
-                    likeness,
-                };
-                if better(&new, look.face.as_ref()) {
-                    look.face = Some(new);
+                    person: None,
+                    likeness: 0.0,
+                });
+                if let Some(f) = &mut faces.best {
+                    (f.person, f.likeness) = named.who(&f.vector, f.quality);
                 }
             }
             look.moments.push(*ms);
@@ -299,6 +338,7 @@ fn examine(
             problem = Some(e);
         }
     }
+    look.face = faces.best;
     look.plate = votes.result();
     if look.plate.is_none() {
         look.moments.retain(|ms| !read.contains(ms));
@@ -314,6 +354,8 @@ struct Album {
     /// By the picture and its number. Nothing for a picture without a face.
     vectors: HashMap<(i64, u64), Option<Vec<f32>>>,
     named: Named,
+    /// Events whose face somebody has deleted.
+    refused: HashSet<(i64, i64)>,
 }
 
 impl Album {
@@ -348,6 +390,7 @@ impl Album {
             }
         }
         self.named = Named::new(given);
+        self.refused = people.refused()?;
         self.version = Some(version);
         Ok(true)
     }
@@ -504,6 +547,9 @@ impl Observer {
                     Ok(face.map(|f| f.vector))
                 };
                 if album.update(people, look)? {
+                    for (event, start_ms) in &album.refused {
+                        events.forget_face(*event, *start_ms)?;
+                    }
                     let changed = events.who_is_who(|v, quality| album.named.who(v, quality))?;
                     lock(&self.state.analyzer).recognise.faceless = album.faceless();
                     if changed > 0 {
@@ -534,7 +580,7 @@ impl Observer {
             let mut look = Look::default();
             if self.cameras.contains(&event.camera) {
                 self.doing.store(event.id, Ordering::Relaxed);
-                let (found, problem) = self.look(&events, &event, experts, &album.named);
+                let (found, problem) = self.look(&events, &event, experts, album);
                 self.doing.store(0, Ordering::Relaxed);
                 look = found;
                 if let Some(e) = problem {
@@ -609,9 +655,10 @@ impl Observer {
         events: &Events,
         event: &Event,
         experts: &mut Experts,
-        named: &Named,
+        album: &Album,
     ) -> (Look, Option<anyhow::Error>) {
         let person = event.object == Object::Person;
+        let refused = album.refused.contains(&(event.id, event.start_ms));
         let known = || -> Result<_> {
             let before = Look {
                 ended: false,
@@ -642,12 +689,12 @@ impl Observer {
                 _ => Ok(None),
             },
             face: |scene: &Scene| match faces {
-                Some(faces) if person => faces.look_at(scene, LEAST_FACE),
+                Some(faces) if person && !refused => faces.look_at(scene, LEAST_FACE),
                 _ => Ok(None),
             },
         };
         let moments = moments(event, &points, &before.moments);
-        examine(&moments, named, before, ask)
+        examine(&moments, &album.named, before, ask)
     }
 }
 
@@ -743,7 +790,7 @@ mod tests {
         ];
         let named = Named::new(anna.to_vec());
         // Hardly similar to any single face, but to what they have in common.
-        let face = [0.72, 0.0, 0.0, 0.694];
+        let face = [0.69, 0.0, 0.0, 0.724];
         assert!(anna.iter().all(|(_, f)| likeness(f, &face) < ALIKE));
         assert_eq!(named.who(&face, 1.0).0, Some(1));
         // A stranger who has nothing but the light of one picture.
@@ -888,21 +935,81 @@ mod tests {
         assert!(shared(&area(0.2, 0.3), &area(0.6, 0.3)).abs() < 1e-6);
     }
 
-    #[test]
-    fn known_faces_count_more_than_good_pictures() {
-        let face = |person, likeness, quality| FaceSeen {
+    fn face(vector: [f32; 3], quality: f32) -> FaceSeen {
+        FaceSeen {
             time_ms: 0,
             jpeg: vec![],
-            vector: vec![],
+            vector: vector.to_vec(),
             quality,
-            person,
-            likeness,
+            person: None,
+            likeness: 0.0,
+        }
+    }
+
+    #[test]
+    fn the_faces_of_an_event_are_put_together() {
+        let mix = |list: &[FaceSeen]| {
+            let mut mix = Mix::default();
+            list.iter().for_each(|f| mix.add(f.clone()));
+            mix.best.unwrap()
         };
-        let known = face(Some(1), 0.45, 0.2);
-        assert!(better(&known, Some(&face(None, 0.1, 0.9))));
-        assert!(!better(&face(None, 0.1, 0.9), Some(&known)));
-        assert!(better(&face(Some(1), 0.5, 0.1), Some(&known)));
-        assert!(better(&known, None));
+        let named = Named::new(vec![(1, vec![1.0, 0.0, 0.0])]);
+        let who = |f: &FaceSeen| named.who(&f.vector, f.quality).0;
+        // From the left and from the right. Alone neither is similar enough.
+        let sides = [face([0.3, 0.954, 0.0], 0.8), face([0.3, -0.954, 0.0], 0.8)];
+        assert!(sides.iter().all(|f| who(f).is_none()));
+        assert_eq!(who(&mix(&sides)), Some(1));
+
+        // People see the clearest one.
+        let both = mix(&[sides[0].clone(), face([1.0, 0.0, 0.0], 0.9)]);
+        assert!((both.quality - 0.9).abs() < 1e-6);
+        assert!((likeness(&both.vector, &both.vector) - 1.0).abs() < 1e-5);
+        // What is hardly a face changes nothing, whichever comes first.
+        let poor = face([0.0, 0.0, 1.0], 0.1);
+        assert_eq!(mix(&[sides[0].clone(), poor.clone()]), sides[0]);
+        assert_eq!(mix(&[poor.clone(), sides[0].clone()]), sides[0]);
+        assert_eq!(mix(&[face([0.0, 1.0, 0.0], 0.05), poor.clone()]), poor);
+    }
+
+    #[test]
+    fn what_all_faces_share_gives_nobody_a_name() {
+        // Three strangers for the model: the same but for one number each.
+        let shared: Vec<f32> = own_traits(&[0.0; 128]).iter().map(|v| -0.31 * v).collect();
+        let stranger = |place: usize| {
+            let mut face = shared.clone();
+            face[place] += 0.35;
+            assert!(to_length_1(&mut face));
+            face
+        };
+        assert!(likeness(&stranger(1), &stranger(2)) > ALIKE);
+        let named = Named::new(vec![(1, stranger(1))]);
+        assert_eq!(named.who(&stranger(2), 1.0).0, None);
+        let mut anna = stranger(1);
+        anna[7] += 0.3;
+        assert!(to_length_1(&mut anna));
+        assert_eq!(named.who(&anna, 1.0).0, Some(1));
+    }
+
+    #[test]
+    fn a_name_given_by_people_is_final() {
+        let known = FaceSeen {
+            person: Some(1),
+            likeness: 1.0,
+            ..face([0.0, 1.0, 0.0], 0.4)
+        };
+        let before = Look {
+            face: Some(known.clone()),
+            ..Look::default()
+        };
+        let ask = Ask {
+            picture: |_, _: &Area| -> Result<_> { panic!("nothing more to see") },
+            plate: |_: &Scene| Ok(None),
+            face: |_: &Scene| Ok(None),
+        };
+        let moments = [(1000, Area::default())];
+        let (look, problem) = examine(&moments, &Named::default(), before, ask);
+        assert!(problem.is_none());
+        assert_eq!(look.face, Some(known));
     }
 
     #[test]
@@ -926,6 +1033,9 @@ mod tests {
         writer.add_picture(anna, &[3]).unwrap();
         assert!(album.update(&reader, look).unwrap());
         assert_eq!((album.named.given.len(), looks.get()), (2, 3));
+        writer.refuse(7, 100).unwrap();
+        assert!(album.update(&reader, look).unwrap());
+        assert!(album.refused.contains(&(7, 100)));
         writer.remove(anna).unwrap();
         assert!(album.update(&reader, look).unwrap());
         assert!(album.named.given.is_empty() && album.faceless().is_empty());

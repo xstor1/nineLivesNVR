@@ -190,6 +190,13 @@ impl Events {
         self.conn.query_row(sql, [event], read).optional()
     }
 
+    /// Forgets the face of an event. `false` if there is none.
+    pub fn forget_face(&self, event: i64, start_ms: i64) -> Result<bool> {
+        let sql = "DELETE FROM face WHERE event = \
+                   (SELECT id FROM event WHERE id = ? AND start_ms = ?)";
+        Ok(self.conn.execute(sql, [event, start_ms])? > 0)
+    }
+
     /// The numbers of exactly this picture, if it is the face of an event.
     pub fn numbers_of(&self, jpeg: &[u8]) -> Result<Option<Vec<f32>>> {
         // The length is known without reading all pictures.
@@ -393,6 +400,11 @@ mod tests {
         assert_eq!(events.plate(2).unwrap(), Some(plate("1AB2345")));
         assert_eq!(events.face(4).unwrap(), Some(face([1.0, 0.0])));
         assert!(events.get(4).unwrap().unwrap().recognised.face);
+
+        // Only of exactly this event.
+        assert!(!events.forget_face(4, 1).unwrap());
+        assert!(events.forget_face(4, 4000).unwrap() && !events.forget_face(4, 4000).unwrap());
+        assert_eq!(events.face(4).unwrap(), None);
 
         // An event that is gone does not come back.
         events

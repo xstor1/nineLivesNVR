@@ -1,0 +1,54 @@
+# More names for faces
+
+24 December 2026. The owner had named 53 faces of two people, and new ones still asked for a name. Only numbers were
+looked at for this: how alike the faces are, not the pictures.
+
+## Cause
+
+- The average faces of the two people were 0.65 alike, although they are different people. Faces of strangers have much in
+  common for this model: the average of their numbers has a length of 0.31, where 0 would mean nothing.
+- A new face was 0.38 like the average of its own person (median; a quarter below 0.32, a quarter above 0.44). The limit
+  was 0.4, and the other person had to be less alike by 0.1. Both together refused most of them.
+- Only one face of each event was compared, the best of up to six moments.
+
+## Change
+
+- **What all faces share is taken away** before comparing. It is the average of 1116 faces from the pictures of COCO, 128
+  numbers in `crates/recognise/src/common.rs`. The two people are then 0.32 alike. It was not taken from this home, because
+  with one known person at home it would take away that person.
+- **The faces of one event are put together**, weighted by their quality, if it is 0.3 or more. The picture that is shown
+  is still the best one.
+- The limit is 0.35 instead of 0.4, on the new scale. The distance of 0.1 to the second person stays.
+
+## Result
+
+52 events with a name, each compared only with faces at least half an hour away from it. Strangers are the 1116 faces of
+COCO with a quality of 0.5 or more. They got the name of one of the two people in:
+
+| | right | wrong | no name | strangers with a name |
+|---|---|---|---|---|
+| before | 12 | 0 | 40 | 4.3 % |
+| now, events from before: only one face is stored | 11 | 0 | 41 | 0.3 % |
+| **now, new events: several faces** | **20** | **2** | **30** | **0.3 %** |
+| later, when the pictures of the people come from such events too | 21 | 0 | 31 | 0.8 % |
+
+The first three rows were computed in Python; the program itself gave the same for the second and the third, with 3
+strangers of 1116.
+
+If only one of the two is known, the other one got that name in 17 and 23 % of the events before, now in 15 and 4 %, and
+in 12 and 20 % with pictures from new events.
+
+A limit of 0.3 would have given 23 right and 2 wrong names, and 0.8 % of the strangers. A wrong name is worse than none, so
+the higher one was chosen.
+
+## What this does not show
+
+- Two people, one home and 52 events are few. The limit was chosen on the same faces. The share of strangers was checked
+  with an average from one half of them and the other half to compare, 20 times, for a limit of 0.3: 1.0 % instead of 0.8 %.
+- The names were given by the owner and not checked. A wrong one among them would look like a mistake of the program.
+- The strangers are on photographs, not on pictures of security cameras. On those, more strangers got a name
+  [before](2026-12-23-plates-and-faces.md), and this was not measured again.
+- **30 of 52 events still have no name.** Up to 16 moments of each event instead of 6 gave 28 right and 1 wrong name when both
+  sides had them. It takes about three times the work and was not built.
+
+The faces are private, so they and the scripts are not in the repository.

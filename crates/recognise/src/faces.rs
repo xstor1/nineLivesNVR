@@ -8,9 +8,9 @@ use gpu::{PlainModel, Runtime};
 use crate::photo::{Photo, Scene, planes, within};
 use crate::{Facts, load};
 
-/// From here on two faces belong to the same person. Not one of 1500 pairs of
-/// strangers reached it, whatever the size of the face.
-pub const ALIKE: f32 = 0.4;
+/// From here on a face belongs to a person, both without what all faces share, see
+/// [`crate::own_traits`]. Of 1116 strangers 0.3 % got the name of one of two people.
+pub const ALIKE: f32 = 0.35;
 /// Height in pixels. Of lower ones a third of the people is not recognised.
 pub const LEAST_FACE: f32 = 30.0;
 const LEAST_SCORE: f32 = 0.7;

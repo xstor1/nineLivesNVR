@@ -19,12 +19,15 @@ test("each plate is shown once, with its newest event", () => {
 });
 
 test("a face with a new name does not come back while the server still compares", () => {
-  const faces = [seen(3, null), seen(2, null)];
+  const face = (id: number, face: boolean) => ({ id, recognised: { face } }) as Found;
+  const faces = [face(3, true), face(2, true)];
   assert.deepEqual(
     nameless(faces, new Set([3])).map((e) => e.id),
     [2],
   );
   assert.equal(nameless(faces, new Set()).length, 2);
+  // The server knows that it was deleted, but the list was made before.
+  assert.deepEqual(nameless([face(3, false), face(2, true)], new Set()).map((e) => e.id), [2]);
 });
 
 test("a known name is not added twice", () => {
