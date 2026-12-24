@@ -95,8 +95,8 @@
       onstall={stall}
     />
   {/if}
-  {#if recorded && !plays && preview === undefined}<Moment {camera} at={clock} contain />
-  {:else if preview !== undefined || (recorded && empty)}<Glimpse {camera} at={preview ?? clock} />
+  {#if recorded && (!plays || empty) && preview === undefined}<Moment {camera} at={clock} contain />
+  {:else if preview !== undefined}<Glimpse {camera} at={preview} />
   {:else if !recorded}<p>No recording at this time</p>{/if}
 </Zoomed>
 <span class="name">{title}{#if recorded && recordedAt(damaged, preview ?? clock)}, <span role="status">video damaged</span>{/if}</span>

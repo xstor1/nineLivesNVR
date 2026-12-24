@@ -25,14 +25,16 @@ mod summary;
 mod system;
 mod turning;
 
+use std::collections::HashMap;
 use std::io;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path as FilePath, PathBuf};
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use axum::body::Body;
-use axum::extract::{DefaultBodyLimit, Path, Query, Request, State, WebSocketUpgrade};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Query, Request, State, WebSocketUpgrade};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -50,7 +52,7 @@ use tower::ServiceExt;
 use tower_http::services::{ServeDir, ServeFile};
 use tracing::{info, warn};
 
-pub use live::go2rtc_config;
+pub use live::{go2rtc_config, go2rtc_key};
 pub use login::hash_password;
 pub use settings::Place;
 
@@ -72,8 +74,12 @@ struct App {
     changing: tokio::sync::Mutex<()>,
     trials: Semaphore,
     logins: Logins,
+    /// The network can ask, whatever the settings say since the start.
+    reachable: bool,
     /// One password at a time: checking is expensive and guessing must be slow.
     login_queue: Arc<Semaphore>,
+    /// How many logins of one device wait for that.
+    logging_in: Mutex<HashMap<IpAddr, usize>>,
     live: Arc<Semaphore>,
     index: Arc<Database<Index>>,
     people: Arc<Database<events::People>>,
@@ -101,6 +107,11 @@ struct App {
 type Shared = Arc<App>;
 
 impl App {
+    fn logging_in(&self) -> MutexGuard<'_, HashMap<IpAddr, usize>> {
+        self.logging_in
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
     fn config(&self) -> Arc<Config> {
         let known = self.config.read();
         known.unwrap_or_else(PoisonError::into_inner).clone()
@@ -263,16 +274,64 @@ struct Credentials {
     password: config::Secret,
 }
 
+type Connection = Option<Extension<ConnectInfo<SocketAddr>>>;
+
+/// So many logins of one device may wait. With more it could take all turns, and
+/// nobody else would get in.
+const MOST_LOGINS: usize = 3;
+
+/// A login that waits or is being checked.
+struct LoggingIn {
+    app: Shared,
+    from: Option<IpAddr>,
+}
+
+impl LoggingIn {
+    fn begin(app: &Shared, connection: &Connection) -> Option<Self> {
+        let from = connection.as_ref();
+        let from = from.map(|Extension(ConnectInfo(peer))| peer.ip().to_canonical());
+        if let Some(from) = from {
+            let mut all = app.logging_in();
+            let count = all.entry(from).or_default();
+            if *count >= MOST_LOGINS {
+                return None;
+            }
+            *count += 1;
+        }
+        let app = app.clone();
+        Some(Self { app, from })
+    }
+}
+
+impl Drop for LoggingIn {
+    fn drop(&mut self) {
+        let Some(from) = self.from else { return };
+        let mut all = self.app.logging_in();
+        if let Some(count) = all.get_mut(&from) {
+            *count -= 1;
+            if *count == 0 {
+                all.remove(&from);
+            }
+        }
+    }
+}
+
 /// Checks one password at a time, because that is made expensive on purpose. A
 /// wrong one costs a second more. `None` if too many are waiting.
-async fn check_password(app: &Shared, name: String, password: config::Secret) -> Option<bool> {
+async fn check_password(
+    app: &Shared,
+    connection: &Connection,
+    name: String,
+    password: config::Secret,
+) -> Option<bool> {
+    let place = LoggingIn::begin(app, connection)?;
     let turn = app.login_queue.clone().acquire_owned();
     let turn = tokio::time::timeout(Duration::from_secs(10), turn).await;
     let turn = turn.ok()?.ok()?;
     let app = app.clone();
     // The turn belongs to the work: who hangs up early does not get another one.
     let check = move || {
-        let _turn = turn;
+        let _turn = (turn, place);
         let right = app.logins.check(&name, password.reveal());
         if !right {
             warn!("refused a login");
@@ -285,10 +344,11 @@ async fn check_password(app: &Shared, name: String, password: config::Secret) ->
 
 async fn log_in(
     State(app): State<Shared>,
+    connection: Connection,
     Json(given): Json<Credentials>,
 ) -> Result<Response, Failure> {
     let name = given.name.clone();
-    match check_password(&app, given.name, given.password).await {
+    match check_password(&app, &connection, given.name, given.password).await {
         Some(true) => {}
         Some(false) => return Err(Failure(StatusCode::UNAUTHORIZED, "wrong name or password")),
         None => return Err(Failure(StatusCode::TOO_MANY_REQUESTS, "too many attempts")),
@@ -386,13 +446,19 @@ async fn cameras(
     let running = now_ms() - analyzer.heartbeat_ms < HEARTBEAT_MS;
     // If the analysis died, nobody ended its events.
     let present = if running { present } else { Vec::new() };
+    // The computer works for all cameras, so its state tells of the hidden ones, too.
+    let all = sight.all();
+    let error = |e: Option<String>| match e {
+        Some(_) if !all => Some("Something does not work as it should".to_owned()),
+        e => e,
+    };
     let analyzer = analysed.then(|| {
         json!({
             "running": running,
             "seen_ms": analyzer.heartbeat_ms,
-            "error": analyzer.error,
+            "error": error(analyzer.error),
             "search": analyzer.search.ready && analyzer.search.error.is_none(),
-            "search_waiting": analyzer.search.waiting,
+            "search_waiting": all.then_some(analyzer.search.waiting),
             "faces": app.config().recognise.faces,
             "plates": app.config().recognise.plates,
             "describe": app.config().describe.as_ref().map(|_| analyzer.describe.error.is_none()),
@@ -434,15 +500,15 @@ async fn cameras(
             "running": now_ms() - recorder.heartbeat_ms < HEARTBEAT_MS,
             "started_ms": recorder.started_ms,
             "seen_ms": recorder.heartbeat_ms,
-            "free_bytes": recorder.free_bytes,
-            "error": recorder.error,
+            "free_bytes": all.then_some(recorder.free_bytes),
+            "error": error(recorder.error),
         },
         "analyzer": analyzer,
         "new": seen::new(&app, &headers, &sight).await,
         // Who sees only the garden need not know that nobody is at home.
-        "mode": sight.all().then(|| mode::state(&app.config(), &app.mode.now(), app.home.by())),
+        "mode": all.then(|| mode::state(&app.config(), &app.mode.now(), app.home.by())),
         "exports": app.exports.enabled(),
-        "load": system::load(&app),
+        "load": all.then(|| system::load(&app)),
         "cameras": cameras,
     })))
 }
@@ -577,7 +643,8 @@ async fn live_view(
     let Ok(place) = app.live.clone().try_acquire_owned() else {
         return Err(Failure(StatusCode::SERVICE_UNAVAILABLE, "too many viewers"));
     };
-    let go2rtc = app.config().api.go2rtc.clone();
+    let login = live::login(app.place.go2rtc.as_deref()).await;
+    let go2rtc = (app.config().api.go2rtc.clone(), login);
     let name = camera.name.clone();
     let welcome = move || app.logins.sight(&headers).sees(&name);
     Ok(upgrade
@@ -598,7 +665,9 @@ fn router(config: Config, place: Place, web: &FilePath) -> Result<(Router, Share
             config.api.https,
             config.storage.sessions_file(),
         )?,
+        reachable: !config.api.listen.ip().is_loopback(),
         login_queue: Arc::new(Semaphore::new(1)),
+        logging_in: Mutex::default(),
         live: Arc::new(Semaphore::new(MAX_LIVE)),
         index: Database::new(config.storage.recorder_db(), Index::open_read_only),
         people: Database::new(config.storage.known_db(), events::People::open_read_only),
@@ -765,7 +834,7 @@ pub async fn run(config: Config, watch: Watch, place: Place, web: PathBuf) -> Re
     tokio::spawn(settings::follow(app.clone(), watch));
     tokio::spawn(notices::run(app.clone()));
     tokio::spawn(home::run(app.clone()));
-    let router = router.into_make_service_with_connect_info::<std::net::SocketAddr>();
+    let router = router.into_make_service_with_connect_info::<SocketAddr>();
     let listener = tokio::net::TcpListener::bind(address)
         .await
         .with_context(|| format!("cannot listen on {address}"))?;
@@ -1199,6 +1268,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_export_takes_turns_with_clips() {
+        let f = with_exports();
+        // Somebody else reads from the disk.
+        let turn = f.app.clips.clone().acquire_owned().await.unwrap();
+        let json = [("content-type", "application/json")];
+        let body = json!({ "camera": "cam", "from": T0, "to": T0 + 10_000 }).to_string();
+        let made = f.send("POST", "/api/exports", &json, &body).await;
+        assert_eq!(made.status, StatusCode::ACCEPTED, "{}", made.body);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(exports(&f).await[0]["bytes"], 0, "it has to wait");
+        drop(turn);
+        for _ in 0..500 {
+            if exports(&f).await[0]["done"] == 1.0 {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("it never went on");
+    }
+
+    #[tokio::test]
     async fn exports_accept_no_nonsense() {
         let f = with_exports();
         let json = [("content-type", "application/json")];
@@ -1554,6 +1644,7 @@ mod tests {
                 let mut body = vec![0; length];
                 reader.read_exact(&mut body).unwrap();
                 sender.send(String::from_utf8(body).unwrap()).unwrap();
+                std::thread::sleep(Duration::from_millis(600));
                 let content = content.to_string();
                 let body = json!({ "choices": [{ "message": { "content": content } }] });
                 let body = body.to_string();
@@ -1624,6 +1715,103 @@ mod tests {
         }
         let without = Fixture::new("");
         assert_eq!(without.get(&uri).await.status, StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    async fn a_question_goes_on_without_whoever_asked() {
+        let answer = json!({ "highlights": [{ "line": 1, "text": "A man." }] });
+        let (port, asked) = language_model(vec![(200, answer.clone()), (200, answer)]);
+        let f = Fixture::new(&format!("[describe]\nserver='http://127.0.0.1:{port}'"));
+        let mut db = Events::open(&f.dir.path().join("events.db")).unwrap();
+        add_events(&f);
+        let first = db.get(1).unwrap().unwrap();
+        for id in 100..110 {
+            let start_ms = T0 + id * 10_000_000;
+            let (last_ms, end_ms) = (start_ms, Some(start_ms));
+            let event = events::Event {
+                id,
+                start_ms,
+                last_ms,
+                end_ms,
+                ..first.clone()
+            };
+            db.apply(&[events::Change::Event(event)]).unwrap();
+            let (text, confirmed) = (format!("Person {id}."), true);
+            let description = events::Description { text, confirmed };
+            db.described(id, Some(&description), None).unwrap();
+        }
+        let from = T0 + 999_000_000;
+        let uri = format!("/api/summary?from={from}&to={}", from + 90_000_000);
+        // The page gives up while the model is still thinking.
+        let given_up = tokio::time::timeout(Duration::from_millis(400), f.get(&uri)).await;
+        let quick = given_up.is_ok();
+        assert_eq!(f.get(&uri).await.status, StatusCode::OK);
+        assert!(!quick, "the model has to be slow here");
+        assert_eq!(asked.try_iter().count(), 1);
+    }
+
+    #[tokio::test]
+    async fn events_of_removed_cameras_are_not_new() {
+        let f = Fixture::new("");
+        add_events(&f);
+        let count = async || {
+            let body = f.get("/api/cameras").await.body;
+            let value: serde_json::Value = serde_json::from_str(&body).unwrap();
+            value["new"]["count"].as_i64().unwrap()
+        };
+        f.app.seen.set("", T0 - 1);
+        let before = count().await;
+        assert!(before > 0);
+        let mut db = Events::open(&f.dir.path().join("events.db")).unwrap();
+        let mut event = db.get(1).unwrap().unwrap();
+        (event.id, event.camera) = (900, "gone".into());
+        db.apply(&[events::Change::Event(event)]).unwrap();
+        assert_eq!(count().await, before);
+    }
+
+    #[tokio::test]
+    async fn drawn_pictures_wait_for_their_turn() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let f = Fixture::new("");
+        add_events(&f);
+        let listener = tokio::net::UnixListener::bind(f.dir.path().join("questions.sock")).unwrap();
+        let (open, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let (now, highest) = (open.clone(), most.clone());
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let (now, highest) = (now.clone(), highest.clone());
+                tokio::spawn(async move {
+                    highest.fetch_max(now.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                    let mut question = Vec::new();
+                    stream.read_to_end(&mut question).await.unwrap();
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    now.fetch_sub(1, Ordering::SeqCst);
+                    let answer = br#"{"vector":[0.0,1.0]}"#;
+                    stream.write_all(answer).await.unwrap();
+                });
+            }
+        });
+        let json = [("content-type", "image/jpeg")];
+        let one = || f.send("POST", "/api/events/alike", &json, "\u{7f}");
+        // Not a picture at all, so nobody is asked.
+        assert_eq!(one().await.status, StatusCode::BAD_REQUEST);
+        let asks = (0..6).map(|_| {
+            let router = f.router.clone();
+            let request = Request::builder()
+                .method("POST")
+                .uri("/api/events/alike")
+                .header("host", "localhost")
+                .header("content-type", "image/jpeg")
+                .body(Body::from(&b"\xff\xd8\xffdog"[..]))
+                .unwrap();
+            tokio::spawn(async move { router.oneshot(request).await.unwrap().status() })
+        });
+        for ask in asks.collect::<Vec<_>>() {
+            assert_eq!(ask.await.unwrap(), StatusCode::OK);
+        }
+        let most = most.load(Ordering::SeqCst);
+        assert!((1..=2).contains(&most), "{most} at once");
     }
 
     #[tokio::test]
@@ -2115,6 +2303,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn go2rtc_answers_nobody_else() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let asked = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = vec![0; 4096];
+            let length = stream.read(&mut request).await.unwrap();
+            stream.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await.unwrap();
+            String::from_utf8_lossy(&request[..length]).into_owned()
+        });
+        let f = Fixture::new(&format!("[api]\ngo2rtc='http://127.0.0.1:{port}'\n"));
+        let key = || {
+            let text = std::fs::read_to_string(f.dir.path().join("go2rtc.json")).unwrap();
+            let api = serde_json::from_str::<serde_json::Value>(&text).unwrap()["api"].take();
+            // Otherwise it lets everybody in who is on the same computer.
+            assert_eq!(api["local_auth"], true);
+            let part = |name: &str| api[name].as_str().unwrap().to_owned();
+            assert!(part("password").len() >= 32);
+            format!("{}:{}", part("username"), part("password"))
+        };
+        let save = json!({ "storage": { "keep_days": 9 } });
+        assert_eq!(ask(&f, "PATCH", "/api/settings", save).await.0, 200);
+        let first = key();
+        let request = asked.await.unwrap();
+        assert!(request.starts_with("POST /api/restart "), "{request}");
+        let login = base64::Engine::encode(&base64::prelude::BASE64_STANDARD, &first);
+        let header = format!("Authorization: Basic {login}\r\n");
+        assert!(request.contains(&header), "{request}");
+        // A new one each time would interrupt the live view for nothing.
+        let save = json!({ "storage": { "keep_days": 8 } });
+        assert_eq!(ask(&f, "PATCH", "/api/settings", save).await.0, 200);
+        assert_eq!(key(), first);
+    }
+
+    #[tokio::test]
     async fn cameras_are_managed_on_the_web() {
         let f = Fixture::new("");
         let list = "/api/settings/cameras";
@@ -2425,6 +2649,26 @@ mod tests {
             assert_eq!(get("ben", uri).await.0, 200, "{uri}");
             assert_eq!(get("nobody", uri).await.0, 404, "{uri}");
         }
+        // The computer works for all cameras, so its load tells of the hidden ones.
+        let status = index::RecorderStatus {
+            free_bytes: 5,
+            error: Some("camera \"cam\" has no address".into()),
+            ..index::RecorderStatus::default()
+        };
+        let mut index = Index::open(&f.app.config().storage.recorder_db()).unwrap();
+        index.save_status(&status, &[]).unwrap();
+        let overview = async |name: &str| {
+            let body = get(name, "/api/cameras").await.1;
+            serde_json::from_str::<serde_json::Value>(&body).unwrap()
+        };
+        let (eva, ben) = (overview("eva").await, overview("ben").await);
+        assert_eq!(eva["recorder"]["free_bytes"], 5);
+        assert!(eva["load"].is_object());
+        assert_eq!(ben["recorder"]["free_bytes"], json!(null));
+        assert_eq!(ben["load"], json!(null));
+        assert_eq!(ben["analyzer"]["search_waiting"], json!(null));
+        let error = ben["recorder"]["error"].as_str().unwrap();
+        assert!(!error.contains("cam"), "{error}");
         // Lists contain only what may be seen, whatever is asked for.
         for (uri, list, some, all) in [
             ("/api/events", "events", 2, 4),
@@ -2644,5 +2888,65 @@ mod tests {
                 .0,
             400
         );
+    }
+
+    #[tokio::test]
+    async fn the_login_stays_as_long_as_the_network_can_ask() {
+        let listen = "[api]\nlisten='0.0.0.0:8080'\n";
+        let f = Fixture::new(&format!("{listen}{}", with_user()));
+        let cookie = f.app.logins.open("eva").unwrap();
+        let cookie = [
+            ("content-type", "application/json"),
+            ("cookie", cookie.split(';').next().unwrap()),
+        ];
+        // Somebody edits the file, but does not start the program again.
+        let text = std::fs::read_to_string(&f.app.place.config).unwrap();
+        let local = text.replace("0.0.0.0", "127.0.0.1");
+        std::fs::write(&f.app.place.config, &local).unwrap();
+        let save = r#"{"storage":{"keep_days":9}}"#;
+        let saved = f.send("PATCH", "/api/settings", &cookie, save).await;
+        assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
+        let gone = f
+            .send("DELETE", "/api/settings/users/eva", &cookie, "")
+            .await;
+        assert_eq!(gone.status, StatusCode::BAD_REQUEST, "{}", gone.body);
+
+        let nobody = local.split("[[api.user]]").next().unwrap().to_owned();
+        let camera = &local[local.find("[[camera]]").unwrap()..];
+        std::fs::write(&f.app.place.config, nobody + camera).unwrap();
+        let saved = f.send("PATCH", "/api/settings", &cookie, save).await;
+        assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
+        let stranger = f.get("/api/settings").await;
+        assert_eq!(stranger.status, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn one_device_cannot_keep_the_others_from_logging_in() {
+        let f = Fixture::new(&with_user());
+        let log_in = |from: [u8; 4], password: &str| {
+            let request = Request::builder()
+                .method("POST")
+                .uri("/api/login")
+                .header("host", "nvr:8080")
+                .header("content-type", "application/json")
+                .extension(ConnectInfo(SocketAddr::from((from, 5000))))
+                .body(Body::from(format!(
+                    "{{\"name\":\"eva\",\"password\":\"{password}\"}}"
+                )))
+                .unwrap();
+            let router = f.router.clone();
+            async move { router.oneshot(request).await.unwrap().status() }
+        };
+        let bad: Vec<_> = (0..20)
+            .map(|_| tokio::spawn(log_in([10, 0, 0, 66], "no")))
+            .collect();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(log_in([10, 0, 0, 5], "pw").await, StatusCode::NO_CONTENT);
+        let mut refused = 0;
+        for one in bad {
+            let status = one.await.unwrap();
+            refused += i32::from(status == StatusCode::TOO_MANY_REQUESTS);
+        }
+        assert!(refused >= 15, "{refused}");
     }
 }

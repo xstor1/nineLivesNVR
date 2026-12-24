@@ -7,6 +7,8 @@ use axum::body::Bytes;
 /// More than between two key frames of usual cameras.
 const MOST_PIECES: usize = 180;
 const MOST_BYTES: usize = 4 << 20;
+/// So often in a row key frames have to come in time before the picture stands still again.
+const IN_TIME: u8 = 3;
 const NOT_SYNC: u32 = 0x0001_0000;
 
 fn number(bytes: &[u8], place: usize) -> Option<u32> {
@@ -57,9 +59,13 @@ pub struct Still {
     still: bool,
     /// Since the last key frame.
     skipped: Vec<Bytes>,
+    /// So many pieces and bytes have come since then, skipped or not.
+    since: (usize, usize),
     /// Some cameras send key frames minutes apart. Their picture would look
     /// frozen, so it has to move all the time.
     rare: bool,
+    /// How many times in a row a key frame was in time, while they count as rare.
+    in_time: u8,
 }
 
 impl Still {
@@ -87,10 +93,18 @@ impl Still {
 
     /// Takes the next piece and returns what is to be sent now.
     pub fn next(&mut self, piece: Bytes) -> Vec<Bytes> {
+        let (pieces, bytes) = self.since;
+        let long = pieces >= MOST_PIECES || bytes >= MOST_BYTES;
         if is_key(&piece) {
             self.skipped.clear();
+            self.since = (0, 0);
+            self.in_time = if long { 0 } else { self.in_time + 1 };
+            if !self.rare || self.in_time >= IN_TIME {
+                (self.rare, self.in_time) = (false, 0);
+            }
             return vec![piece];
         }
+        self.since = (pieces + 1, bytes + piece.len());
         if self.rare || !self.still {
             return vec![piece];
         }
@@ -177,6 +191,26 @@ mod tests {
         assert_eq!(still.next(key()), [key()]);
         assert!(still.set(false).is_empty());
         assert!(!still.is_rare());
+    }
+
+    #[test]
+    fn one_late_key_frame_is_forgiven() {
+        let mut still = Still::new(true);
+        still.next(key());
+        for _ in 0..=MOST_PIECES {
+            still.next(other());
+        }
+        assert!(still.is_rare());
+        for _ in 0..3 {
+            assert!(still.is_rare(), "it may only have moved for a moment");
+            still.next(key());
+            for _ in 0..100 {
+                still.next(other());
+            }
+        }
+        still.next(key());
+        assert!(!still.is_rare());
+        assert!(still.next(other()).is_empty());
     }
 
     #[test]

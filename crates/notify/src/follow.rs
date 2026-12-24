@@ -3,7 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use config::Object;
-use events::{Event, Events, People};
+use events::{Description, Event, Events, People};
+use tracing::warn;
 
 /// More at once would only come from an outage, and nobody reads so many.
 const MOST: u32 = 200;
@@ -35,10 +36,31 @@ pub(crate) struct Followed {
     pub event: Event,
     /// Rules that are done with it.
     pub done: BTreeSet<String>,
+    /// What was said before the event went on, and since when it does. It is about
+    /// what was there then, and now it can be somebody else.
+    earlier: Option<(i64, Description)>,
+}
+
+impl Followed {
+    fn new(event: Event) -> Self {
+        Self {
+            event,
+            done: BTreeSet::new(),
+            earlier: None,
+        }
+    }
+
+    /// Since when it goes on, if nobody has looked at that yet.
+    fn unseen_since(&self) -> Option<i64> {
+        let (since, text) = self.earlier.as_ref()?;
+        (self.event.description.as_ref() == Some(text)).then_some(*since)
+    }
 }
 
 #[derive(Debug, Default)]
 pub struct Follower {
+    /// Why the names could not be read the last time.
+    nameless: Option<String>,
     /// Missing until the first look, which only remembers where to begin.
     last: Option<i64>,
     pub(crate) open: BTreeMap<i64, Followed>,
@@ -52,11 +74,14 @@ impl Follower {
         events: &Events,
         people: Option<&People>,
     ) -> index::Result<Vec<News>> {
-        let named = |mut event: Event| {
-            if let Some(people) = people {
-                people.name(std::slice::from_mut(&mut event))?;
+        let mut nameless = None;
+        // Names are in a database of their own, and events matter without it, too.
+        let mut named = |mut event: Event| {
+            let name = |people: &People| people.name(std::slice::from_mut(&mut event));
+            if let Some(Err(e)) = people.map(name) {
+                nameless = Some(e.to_string());
             }
-            index::Result::Ok(event)
+            event
         };
         let newest = events.next_id()? - 1;
         let last = match self.last {
@@ -75,15 +100,24 @@ impl Follower {
                 self.open.remove(&id);
                 continue;
             };
-            let event = named(event)?;
+            let event = named(event);
             let Some(known) = self.open.get_mut(&id) else {
                 continue;
             };
             let ended = known.event.end_ms.is_none() && event.end_ms.is_some();
             let resumed = known.event.end_ms.is_some() && event.end_ms.is_none();
-            let described = known.event.description.is_none() && event.description.is_some();
+            let described =
+                event.description.is_some() && known.event.description != event.description;
             let recognised = known.event.recognised != event.recognised;
             known.event = event.clone();
+            if resumed {
+                known.earlier = None;
+            }
+            // Only what has ended is described.
+            if let (None, Some(text)) = (event.end_ms, &event.description) {
+                let since = known.earlier.as_ref().map_or(now_ms, |e| e.0);
+                known.earlier = Some((since, text.clone()));
+            }
             for (is, what) in [
                 (resumed, What::Resumed),
                 (recognised, What::Recognised),
@@ -99,7 +133,7 @@ impl Follower {
         let mut last = last;
         for event in events.since(last, MOST)? {
             last = event.id;
-            let event = named(event)?;
+            let event = named(event);
             news.push(News {
                 what: What::Began,
                 event: event.clone(),
@@ -110,10 +144,13 @@ impl Follower {
                     event: event.clone(),
                 });
             }
-            let done = BTreeSet::new();
-            self.open.insert(event.id, Followed { event, done });
+            self.open.insert(event.id, Followed::new(event));
         }
         self.last = Some(last);
+        if let Some(e) = nameless.as_ref().filter(|_| self.nameless != nameless) {
+            warn!("messages have no names, the known people cannot be read: {e}");
+        }
+        self.nameless = nameless;
         // Whoever has been told is told no more, so this can wait for the end.
         // It may still go on, though.
         self.open
@@ -140,8 +177,20 @@ pub(crate) fn settled(event: &Event, now_ms: i64) -> bool {
 }
 
 /// Whether the second check is over, or takes too long.
-pub(crate) fn checked(event: &Event, now_ms: i64) -> bool {
-    event.description.is_some() || now_ms >= event.start_ms + PATIENCE_MS
+pub(crate) fn checked(followed: &Followed, now_ms: i64) -> bool {
+    let event = &followed.event;
+    match (&event.description, followed.unseen_since()) {
+        // It was right before, so there is nothing to wait for.
+        (Some(said), _) if said.confirmed => true,
+        (_, Some(since)) => now_ms >= since + PATIENCE_MS,
+        (said, None) => said.is_some() || now_ms >= event.start_ms + PATIENCE_MS,
+    }
+}
+
+/// Whether the language model sees nothing of what the detection has found.
+pub(crate) fn doubted(followed: &Followed) -> bool {
+    let said = followed.event.description.as_ref();
+    said.is_some_and(|d| !d.confirmed) && followed.unseen_since().is_none()
 }
 
 #[cfg(test)]

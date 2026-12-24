@@ -26,7 +26,8 @@ transcoded or remuxed. Whether H.265 plays depends on the browser and its hardwa
 
 **Live view.** go2rtc runs as a separate process on localhost and is reached only through a WebSocket proxy in
 `api`. The proxy passes on nothing but the video handshake and data: go2rtc's error messages may contain
-camera URLs including passwords. `nvr go2rtc-config` generates its configuration with only the needed modules.
+camera URLs including passwords. `nvr go2rtc-config` generates its configuration with only the needed modules
+and a random password for its API, which would otherwise tell the configuration to every program on the computer.
 
 The grid shows substreams. The page of one camera starts with the substream as well, because it appears at
 once, and replaces it with the main stream when that has begun to play. Browsers that cannot play the main

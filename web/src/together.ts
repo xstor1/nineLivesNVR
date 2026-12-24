@@ -1,6 +1,6 @@
 /** Playing several cameras as if they were one recording. */
 
-import type { Camera, Mark } from "./api.ts";
+import type { Camera, Mark, Recorded } from "./api.ts";
 import type { Range } from "./time.ts";
 
 /** More than anybody can look at. */
@@ -113,4 +113,40 @@ export function stage(cameras: string[], marks: Record<string, Marks>, ms: numbe
   }
   const camera = best?.camera ?? kept?.camera ?? first;
   return kept?.camera === camera && !jumped ? kept : { camera, since: ms };
+}
+
+/** Asks for the first event after this one, given as `time-id`. */
+type Ask = (after: string) => Promise<{ events: { id: number; start_ms: number }[] } | undefined>;
+/** Nobody waits for more questions. */
+const MOST_ASKED = 20;
+
+/**
+ * Where to go on for the next event, `undefined` if there is none. An event that the clock has reached already has no
+ * recording, or it would play.
+ */
+export async function nextStart(ask: Ask, clock: number, lead: number): Promise<number | undefined | "failed"> {
+  let after = `${Math.floor(clock)}-${Number.MAX_SAFE_INTEGER}`;
+  for (let i = 0; i < MOST_ASKED; i++) {
+    const page = await ask(after);
+    if (!page) return "failed";
+    const [event] = page.events;
+    if (!event) return undefined;
+    if (event.start_ms - lead > clock) return event.start_ms - lead;
+    after = `${event.start_ms}-${event.id}`;
+  }
+  return "failed";
+}
+
+/** What was known, and what the server says about the time since `from`. */
+export function extended(known: Recorded, tail: Recorded, from: number): Recorded {
+  const join = (old: Range[], more: Range[]) => {
+    const joined = old.filter(([a]) => a < from).map(([a, b]): Range => [a, Math.min(b, from)]);
+    for (const [a, b] of more) {
+      const last = joined.at(-1);
+      if (last && a <= last[1]) last[1] = Math.max(last[1], b);
+      else joined.push([a, b]);
+    }
+    return joined;
+  };
+  return { ranges: join(known.ranges, tail.ranges), damaged: join(known.damaged, tail.damaged) };
 }

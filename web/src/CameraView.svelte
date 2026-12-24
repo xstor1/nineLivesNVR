@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from "svelte";
-  import { getEvent, getEvents, getMarks, getMotion, getRanges, getRecorded, type Camera, type Found, type Mark, type Overview, type Page } from "./api.ts";
+  import { getEvent, getEvents, getMarks, getMotion, getNewer, getRanges, getRecorded, type Camera, type Found, type Mark, type Overview, type Page, type Recorded } from "./api.ts";
   import AreaPicker from "./AreaPicker.svelte";
   import Cat from "./Cat.svelte";
   import {
@@ -203,15 +203,19 @@
   $effect(() => {
     const [camera, range]: [string, Range] = [name, [from, to]];
     let active = true;
+    let last: { asked: number; result: Recorded } | undefined;
     const load = async () => {
-      const result = await getRecorded(camera, ...range).catch(() => undefined);
+      const asked = time.now;
+      const asking = last ? getNewer(last.result, camera, last.asked, range) : getRecorded(camera, ...range);
+      const result = await asking.catch(() => undefined);
       if (!active || !result) return;
+      last = { asked, result };
       ({ ranges, damaged } = result);
       known = { camera, range };
     };
     // A finger on the bar passes many hours; only where it rests matters.
     const first = setTimeout(load, known?.camera === camera ? 150 : 0);
-    const timer = setInterval(() => range[1] > time.now && load(), 15_000);
+    const timer = setInterval(() => range[1] > time.now && !document.hidden && load(), 15_000);
     return () => {
       active = false;
       clearTimeout(first);

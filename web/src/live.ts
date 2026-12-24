@@ -121,8 +121,8 @@ export function watch(
     socket.onmessage = ({ data }) => {
       if (typeof data === "string") {
         const message = JSON.parse(data) as { type: string; value: string };
-        if (message.type === "moving") {
-          always = true;
+        if (message.type === "moving" || message.type === "still") {
+          always = message.type === "moving";
           return;
         }
         if (message.type !== "mse") return end("unavailable");

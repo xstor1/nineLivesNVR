@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Camera } from "./api.ts";
-import { advance, beside, common, eventful, type Marks, players, playsAt, stage, steer, togetherLink, united } from "./together.ts";
+import type { Range } from "./time.ts";
+import { advance, beside, common, eventful, extended, type Marks, nextStart, players, playsAt, stage, steer, togetherLink, united } from "./together.ts";
 
 const camera = (name: string, ...groups: string[]) => ({ name, groups }) as unknown as Camera;
 
@@ -81,4 +82,34 @@ test("the large picture goes where something happens, without haste", () => {
   assert.equal(stage(["a", "b", "c"], marks, 12_000, 1, now)?.camera, "a", "after a jump at once");
   assert.equal(stage(["a"], marks, 45_000, 1, now)?.camera, "a", "the other one was taken away");
   assert.equal(stage([], marks, 0, 1), undefined);
+});
+
+test("new recordings are joined to what is known already", () => {
+  const known = { ranges: [[0, 50], [60, 100]] as Range[], damaged: [[10, 11], [95, 96]] as Range[] };
+  // The last one has grown, there is a new one, and the same place is damaged further.
+  const tail = { ranges: [[88, 130], [140, 150]] as Range[], damaged: [[95, 97], [145, 146]] as Range[] };
+  assert.deepEqual(extended(known, tail, 90), {
+    ranges: [[0, 50], [60, 130], [140, 150]],
+    damaged: [[10, 11], [95, 97], [145, 146]],
+  });
+  assert.deepEqual(extended(known, { ranges: [], damaged: [] }, 200), known);
+  assert.deepEqual(extended({ ranges: [], damaged: [] }, tail, 90), tail);
+});
+
+test("an event without a recording does not end the way to the next ones", async () => {
+  const events = [{ id: 1, start_ms: 10_000 }, { id: 2, start_ms: 11_000 }, { id: 3, start_ms: 90_000 }];
+  const asked: string[] = [];
+  const ask = async (after: string) => {
+    asked.push(after);
+    const [ms = 0, id = 0] = after.split("-").map(Number);
+    return { events: events.filter((e) => e.start_ms > ms || (e.start_ms === ms && e.id > id)).slice(0, 1) };
+  };
+  // It was led to the first one already, and nothing plays there.
+  assert.deepEqual(await nextStart(ask, 7_000, 3_000), 8_000);
+  assert.deepEqual(await nextStart(ask, 8_000.5, 3_000), 87_000);
+  assert.equal(asked.at(-1), "11000-2");
+  assert.equal(await nextStart(ask, 90_000, 3_000), undefined);
+  assert.equal(await nextStart(async () => undefined, 0, 3_000), "failed");
+  const endless = async (after: string) => ({ events: [{ id: Number(after.split("-")[1]) + 1, start_ms: 5 }] });
+  assert.equal(await nextStart(endless, 5, 3_000), "failed");
 });

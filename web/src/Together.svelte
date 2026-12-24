@@ -1,7 +1,7 @@
 <script lang="ts">
   /** The same moment on several cameras, with one time bar for all of them. */
   import { untrack } from "svelte";
-  import { getEvents, getMarks, getRanges, getRecorded, type Mark, type Overview } from "./api.ts";
+  import { getEvents, getMarks, getNewer, getRanges, getRecorded, type Mark, type Overview, type Recorded } from "./api.ts";
   import Beside from "./Beside.svelte";
   import { LEAD, markNear } from "./events.ts";
   import Header from "./Header.svelte";
@@ -13,7 +13,7 @@
   import TimeBar from "./TimeBar.svelte";
   import TimePanel from "./TimePanel.svelte";
   import { clock as clockText, DAY, fromDay, HOUR, MINUTE, type Range, recordedAt, SECOND, view, wallColumns, when } from "./time.ts";
-  import { advance, common, eventful, MOST, players, PLAYING, type Stage, stage, togetherLink, united } from "./together.ts";
+  import { advance, common, eventful, MOST, nextStart, players, PLAYING, type Stage, stage, togetherLink, united } from "./together.ts";
 
   let { overview, names, start, watches }: { overview: Overview; names: string[]; start?: number; watches: boolean } = $props();
 
@@ -71,13 +71,22 @@
   const to = $derived(Math.ceil(range[1] / HOUR) * HOUR + HOUR);
   /** What was recorded and seen, by camera. */
   let known = $state.raw<{ range: Range; ranges: Record<string, Range[]>; damaged: Record<string, Range[]>; marks: Record<string, Mark[]> }>();
+  /** As text, because the list is a new one whenever the overview comes, and then nothing has to be asked again. */
+  const chosenNames = $derived(picked.join());
   $effect(() => {
-    const [list, a, b] = [picked.join(), from, to];
+    const [list, a, b] = [chosenNames, from, to];
     let active = true;
+    const last = new Map<string, { asked: number; result: Recorded }>();
+    const ask = async (name: string) => {
+      const [asked, before] = [time.now, last.get(name)];
+      const result = await (before ? getNewer(before.result, name, before.asked, [a, b]) : getRecorded(name, a, b));
+      last.set(name, { asked, result });
+      return result;
+    };
     const load = async () => {
       const all = list ? list.split(",") : [];
       const [recorded, marks] = await Promise.all([
-        Promise.all(all.map((n) => getRecorded(n, a, b).catch(() => undefined))),
+        Promise.all(all.map((n) => ask(n).catch(() => undefined))),
         Promise.all(all.map((n) => getMarks(n, a, b).catch(() => undefined))),
       ]);
       if (!active) return;
@@ -165,18 +174,18 @@
   async function nextEvent() {
     if (asking) return;
     asking = true;
-    const after = `${Math.floor(clock)}-${Number.MAX_SAFE_INTEGER}`;
-    const page = await getEvents(`camera=${picked.join()}`, { after, limit: 1 }).catch(() => undefined);
+    const cameras = picked.join();
+    const page = (after: string) => getEvents(`camera=${cameras}`, { after, limit: 1 }).catch(() => undefined);
+    const next = await nextStart(page, clock, LEAD);
     asking = false;
-    const next = page?.events[0];
     if (!running || !skips) return;
-    if (next && next.start_ms - LEAD > clock) {
-      const left = next.start_ms - LEAD - clock;
-      go(next.start_ms - LEAD);
+    if (typeof next === "number") {
+      const left = next - clock;
+      go(next);
       note = `${lasts(left)} without events left out.`;
     } else {
       playing = false;
-      note = page ? "There is no later event." : "The events cannot be read right now. Try again in a moment.";
+      note = next !== "failed" ? "There is no later event." : "The events cannot be read right now. Try again in a moment.";
     }
   }
 

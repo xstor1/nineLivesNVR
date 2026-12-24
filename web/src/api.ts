@@ -3,6 +3,7 @@ import type { Part as Place } from "./motion.ts";
 import type { Range } from "./time.ts";
 import type { By } from "./home.ts";
 import { bytesOf, spotPicture } from "./spot.ts";
+import { extended } from "./together.ts";
 
 export interface Session {
   app: string;
@@ -71,7 +72,7 @@ export interface Overview {
   version: string;
   /** The commit it was made from, if that is known. */
   build: string | null;
-  recorder: { running: boolean; seen_ms: number; free_bytes: number; error: string | null };
+  recorder: { running: boolean; seen_ms: number; /** Null for those who see only some cameras. */ free_bytes: number | null; error: string | null };
   /** Missing if detection is switched off. */
   analyzer: {
     running: boolean;
@@ -79,8 +80,8 @@ export interface Overview {
     error: string | null;
     /** Questions are answered. */
     search: boolean;
-    /** Pictures that cannot be found yet. */
-    search_waiting: number;
+    /** Pictures that cannot be found yet. Null for those who see only some cameras. */
+    search_waiting: number | null;
     /** Whether the language model works, missing if there is none. */
     describe: boolean | null;
     /** Whether they are looked for. */
@@ -106,8 +107,8 @@ export interface Overview {
   } | null;
   /** Parts of recordings can be kept on the server. */
   exports: boolean;
-  /** Shares of the computer in use, null while unknown. The disk is that of the recordings. */
-  load: { cpu: number | null; gpu: number | null; disk: number | null };
+  /** Shares of the computer in use, null while unknown. The disk is that of the recordings. Missing for those who see only some cameras. */
+  load: { cpu: number | null; gpu: number | null; disk: number | null } | null;
   cameras: Camera[];
 }
 
@@ -183,6 +184,13 @@ export interface Recorded {
 export async function getRecorded(camera: string, from: number, to: number): Promise<Recorded> {
   return (await request(rangesUrl(camera, from, to))).json();
 }
+/** A file that is being written still grows, and its index may be late. */
+const GROWS = 3 * 60_000;
+/** What was recorded in this time, if it is known already how it was at the moment `asked`. */
+export async function getNewer(known: Recorded, camera: string, asked: number, [from, to]: Range): Promise<Recorded> {
+  const since = Math.max(from, asked - GROWS);
+  return since < to ? extended(known, await getRecorded(camera, since, to), since) : known;
+}
 export const getRanges = async (camera: string, from: number, to: number): Promise<Range[]> =>
   (await getRecorded(camera, from, to)).ranges;
 
@@ -224,9 +232,10 @@ export interface Highlight {
   text: string;
   event: Found;
 }
+/** The model may be busy with an event for 30 s, and with the question of somebody else as long. */
 export async function getSummary([from, to]: [number, number]): Promise<Highlight[]> {
   const query = new URLSearchParams({ from: `${Math.round(from)}`, to: `${Math.round(to)}` });
-  return (await (await request(`/api/summary?${query}`)).json()).highlights;
+  return (await (await request(`/api/summary?${query}`, { signal: AbortSignal.timeout(65_000) })).json()).highlights;
 }
 
 export async function getEvents(

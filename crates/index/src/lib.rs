@@ -412,6 +412,25 @@ impl Index {
         )
     }
 
+    /// The last segment of all cameras that begins before this.
+    pub fn latest_before(&self, ms: i64) -> Result<Option<Segment>> {
+        let rest = "WHERE start_ms < ? ORDER BY start_ms DESC LIMIT 1";
+        Ok(self.select(rest, [ms])?.pop())
+    }
+
+    /// All cameras that have segments. One step in the index for each.
+    pub fn cameras(&self) -> Result<Vec<String>> {
+        let sql = "SELECT camera FROM segment WHERE camera > ? ORDER BY camera LIMIT 1";
+        let mut statement = self.conn.prepare_cached(sql)?;
+        let mut found: Vec<String> = Vec::new();
+        loop {
+            let last = found.last().map_or("", String::as_str);
+            let next = statement.query_row([last], |r| r.get(0)).optional()?;
+            let Some(next) = next else { return Ok(found) };
+            found.push(next);
+        }
+    }
+
     pub fn total_bytes(&self) -> Result<i64> {
         let sql = "SELECT COALESCE(SUM(bytes), 0) FROM segment";
         self.conn.query_row(sql, [], |r| r.get(0))

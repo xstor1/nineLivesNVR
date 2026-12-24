@@ -27,7 +27,7 @@
     };
   });
 
-  const free = $derived(overview.recorder.free_bytes);
+  const free = $derived(overview.recorder.free_bytes ?? 0);
   const used = $derived(storage?.cameras.reduce((sum, c) => sum + c.bytes, 0) ?? 0);
   const whole = $derived(storage ? room(storage, free) : 0);
   const left = $derived(storage && days(storage, free));

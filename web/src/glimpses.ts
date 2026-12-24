@@ -64,3 +64,18 @@ export class Glimpses {
     return glimpse;
   }
 }
+
+/** The moment that a small picture shows, the one it was told last, and since when it shows this one. */
+export interface Kept {
+  ms: number;
+  last: number;
+  since: number;
+}
+/** Each picture is as large as some seconds of the video that plays beside it, so it follows in real time, not in that of the recording. */
+const EVERY = 30_000;
+/** Between two calls no recording that plays gets as far as this. */
+const JUMP = 10_000;
+
+/** Whether a small picture has to follow now. `now` is the time of a clock that nobody sets. */
+export const due = (kept: Kept, at: number, now: number): boolean =>
+  at < kept.last || at - kept.last > JUMP || now - kept.since >= EVERY;

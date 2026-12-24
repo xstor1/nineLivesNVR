@@ -83,7 +83,17 @@ impl Clip {
         from_ms: i64,
         to_ms: i64,
     ) -> io::Result<Option<Self>> {
-        let (entries, mut chunks, missing_ms) = gather(segments, from_ms, to_ms)?;
+        Self::cut_while(segments, from_ms, to_ms, || true)
+    }
+
+    /// Asks before each file whether to go on, and fails with `Interrupted` if not.
+    pub fn cut_while(
+        segments: &[(PathBuf, Segment)],
+        from_ms: i64,
+        to_ms: i64,
+        go_on: impl FnMut() -> bool,
+    ) -> io::Result<Option<Self>> {
+        let (entries, mut chunks, missing_ms) = gather(segments, from_ms, to_ms, go_on)?;
         fill_pauses(chunks.iter_mut());
         fit_sound(&mut chunks);
         let clip = Self::of(segments, &entries, &chunks).filter(|c| c.end_ms > from_ms);
@@ -91,14 +101,15 @@ impl Clip {
     }
 
     /// The same time in fast motion, made of whole pictures only. Nothing is
-    /// encoded again, so a day takes no longer than reading it.
+    /// encoded again, so a day takes no longer than reading it. `go_on` as above.
     pub fn lapse(
         segments: &[(PathBuf, Segment)],
         from_ms: i64,
         to_ms: i64,
         speed: u32,
+        go_on: impl FnMut() -> bool,
     ) -> io::Result<Option<Self>> {
-        let (entries, chunks, missing_ms) = gather(segments, from_ms, to_ms)?;
+        let (entries, chunks, missing_ms) = gather(segments, from_ms, to_ms, go_on)?;
         let end = chunks.last().and_then(|c| c.frames.last()).map(end_of);
         let clip = Self::of(segments, &entries, &hurry(&chunks, speed));
         Ok(clip.zip(end).map(|(clip, end_ms)| Self {
@@ -207,12 +218,16 @@ fn gather(
     segments: &[(PathBuf, Segment)],
     from_ms: i64,
     to_ms: i64,
+    mut go_on: impl FnMut() -> bool,
 ) -> io::Result<(Vec<Entry>, Vec<Chunk>, i64)> {
     let mut entries: Vec<Entry> = Vec::new();
     let mut chunks = Vec::new();
     let mut previous: Option<&Segment> = None;
     let mut missing_ms = 0;
     for (file, (path, segment)) in segments.iter().enumerate() {
+        if !go_on() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
         let wanted_ms = segment.end_ms().min(to_ms) - segment.start_ms.max(from_ms);
         let opened = match File::open(path) {
             Ok(opened) => opened,
@@ -266,7 +281,7 @@ impl Run {
     /// What leads to the picture of this moment. The segments are those of
     /// `Index::playable`. `None` if nothing was recorded then.
     pub fn to(segments: &[(PathBuf, Segment)], ms: i64) -> io::Result<Option<Self>> {
-        let (entries, chunks, _) = gather(segments, ms, ms + 1)?;
+        let (entries, chunks, _) = gather(segments, ms, ms + 1, || true)?;
         let entry = chunks.first().and_then(|c| entries.get(c.entry));
         let Some((h265, parameters)) = entry.and_then(|e| parameters(&e.bytes)) else {
             return Ok(None);
@@ -451,7 +466,8 @@ fn fill_pauses<'a>(chunks: impl Iterator<Item = &'a mut Chunk>) {
             let pause = next - last.ms - i64::from(last.duration) / TICKS_PER_MS;
             if pause > PAUSE_MS {
                 let ticks = (next - last.ms).saturating_mul(TICKS_PER_MS);
-                last.duration = u32::try_from(ticks).unwrap_or(last.duration);
+                // More than 13 hours do not fit into the table.
+                last.duration = u32::try_from(ticks).unwrap_or(u32::MAX);
             }
         }
         before = chunk.frames.last_mut();
@@ -516,16 +532,36 @@ impl<'a> Track<'a> {
         self.chunks.iter().flat_map(|(_, c)| &c.frames)
     }
 
-    fn ticks(&self) -> u32 {
-        let ticks: u64 = self.frames().map(|f| u64::from(f.duration)).sum();
-        u32::try_from(ticks).unwrap_or(u32::MAX)
+    fn ticks(&self) -> u64 {
+        self.frames().map(|f| u64::from(f.duration)).sum()
     }
+}
+
+/// Whether a time needs the second version of a box, which has longer numbers. In
+/// the first one the largest number means that nobody knows.
+fn is_long(ticks: u64) -> bool {
+    ticks >= u64::from(u32::MAX)
+}
+
+fn put_times(o: &mut Vec<u8>, long: bool, times: &[u64]) {
+    for time in times {
+        if long {
+            o.extend_from_slice(&time.to_be_bytes());
+        } else {
+            put(o, &[u32::try_from(*time).unwrap_or(u32::MAX)]);
+        }
+    }
+}
+
+/// The first number of a box: its version, and flags.
+fn version(long: bool, flags: u32) -> u32 {
+    (u32::from(long) << 24) | flags
 }
 
 fn tables(entries: &[Entry], chunks: &[Chunk], start_ms: i64, first_byte: u64) -> Vec<u8> {
     let video = Track::new(Kind::Video, entries, chunks, first_byte);
     let sound = Track::new(Kind::Sound, entries, chunks, first_byte);
-    let made = u32::try_from(start_ms / 1000 + EPOCH_S).unwrap_or(0);
+    let made = u64::try_from(start_ms / 1000 + EPOCH_S).unwrap_or(0);
     let timescale = u32::try_from(TICKS_PER_S).unwrap_or(0);
 
     let mut out = Vec::with_capacity(4096 + 8 * video.frames().count());
@@ -534,7 +570,11 @@ fn tables(entries: &[Entry], chunks: &[Chunk], start_ms: i64, first_byte: u64) -
     });
     boxed(&mut out, b"moov", |o| {
         boxed(o, b"mvhd", |o| {
-            put(o, &[0, made, made, timescale, video.ticks()]);
+            let long = is_long(video.ticks());
+            put(o, &[version(long, 0)]);
+            put_times(o, long, &[made, made]);
+            put(o, &[timescale]);
+            put_times(o, long, &[video.ticks()]);
             put(o, &[0x0001_0000, 0x0100_0000, 0, 0]);
             put(o, &mp4::MATRIX);
             put(o, &[0, 0, 0, 0, 0, 0, 3]);
@@ -542,23 +582,28 @@ fn tables(entries: &[Entry], chunks: &[Chunk], start_ms: i64, first_byte: u64) -
         put_track(o, &video, made, 0);
         if let Some(first) = sound.frames().next() {
             let late = (first.ms - start_ms).max(0).saturating_mul(TICKS_PER_MS);
-            put_track(o, &sound, made, u32::try_from(late).unwrap_or(0));
+            put_track(o, &sound, made, u64::try_from(late).unwrap_or(0));
         }
     });
     out
 }
 
 /// `late` is how long after the beginning of the clip the track begins.
-fn put_track(o: &mut Vec<u8>, track: &Track, made: u32, late: u32) {
+fn put_track(o: &mut Vec<u8>, track: &Track, made: u64, late: u64) {
     let timescale = u32::try_from(TICKS_PER_S).unwrap_or(0);
     let ticks = track.ticks();
     let whole = ticks.saturating_add(late);
+    let long = is_long(whole);
     let width = track.entries.iter().map(|e| e.width).max().unwrap_or(0);
     let height = track.entries.iter().map(|e| e.height).max().unwrap_or(0);
     boxed(o, b"trak", |o| {
         boxed(o, b"tkhd", |o| {
             let (number, volume) = (track.kind.number(), track.kind.volume());
-            put(o, &[3, made, made, number, 0, whole, 0, 0, 0, volume]);
+            put(o, &[version(long, 3)]);
+            put_times(o, long, &[made, made]);
+            put(o, &[number, 0]);
+            put_times(o, long, &[whole]);
+            put(o, &[0, 0, 0, volume]);
             put(o, &mp4::MATRIX);
             put(o, &[width, height]);
         });
@@ -566,14 +611,23 @@ fn put_track(o: &mut Vec<u8>, track: &Track, made: u32, late: u32) {
             boxed(o, b"edts", |o| {
                 boxed(o, b"elst", |o| {
                     // Nothing for a while, then everything from the beginning.
-                    put(o, &[0, 2, late, u32::MAX, 0x0001_0000]);
-                    put(o, &[ticks, 0, 0x0001_0000]);
+                    put(o, &[version(long, 0), 2]);
+                    put_times(o, long, &[late]);
+                    put(o, if long { &[u32::MAX; 2] } else { &[u32::MAX] });
+                    put(o, &[0x0001_0000]);
+                    put_times(o, long, &[ticks, 0]);
+                    put(o, &[0x0001_0000]);
                 });
             });
         }
         boxed(o, b"mdia", |o| {
             boxed(o, b"mdhd", |o| {
-                put(o, &[0, made, made, timescale, ticks, 0x55c4_0000])
+                let long = is_long(ticks);
+                put(o, &[version(long, 0)]);
+                put_times(o, long, &[made, made]);
+                put(o, &[timescale]);
+                put_times(o, long, &[ticks]);
+                put(o, &[0x55c4_0000]);
             });
             mp4::handler(o, track.kind);
             boxed(o, b"minf", |o| {
@@ -807,6 +861,20 @@ mod tests {
     }
 
     #[test]
+    fn nothing_more_is_read_when_nobody_wants_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let list = [0, 1, 2, 3].map(|i| segment(dir.path(), i * 1000, i * 90_000, 1, b"a"));
+        let mut asked = 0;
+        let mut go_on = || {
+            asked += 1;
+            asked < 3
+        };
+        let stopped = Clip::cut_while(&list, 0, 4000, &mut go_on).unwrap_err();
+        assert_eq!(stopped.kind(), io::ErrorKind::Interrupted);
+        assert_eq!(asked, 3);
+    }
+
+    #[test]
     fn a_lapse_shows_only_whole_pictures_and_no_pauses() {
         let dir = tempfile::tempdir().unwrap();
         let list = [
@@ -815,7 +883,9 @@ mod tests {
             segment(dir.path(), 3_600_000, 0, 60, b"a"),
         ];
         // 90 times faster, a picture for every 3 seconds.
-        let clip = Clip::lapse(&list, 0, 4_000_000, 90).unwrap().unwrap();
+        let clip = Clip::lapse(&list, 0, 4_000_000, 90, || true)
+            .unwrap()
+            .unwrap();
         assert_eq!((clip.start_ms, clip.end_ms), (0, 3_660_000));
         let file = whole(&clip);
         assert_eq!(file.len() as u64, clip.bytes());
@@ -918,5 +988,81 @@ mod tests {
         assert_eq!(Run::to(&list, 9000).unwrap(), None, "after the end");
         assert_eq!(Run::to(&list, 500).unwrap(), None, "before the beginning");
         assert_eq!(Run::to(&[], 500).unwrap(), None);
+    }
+
+    /// The same with one piece of sound for each second.
+    fn with_sound(dir: &Path, start_ms: i64) -> (PathBuf, Segment) {
+        let (path, silent) = segment(dir, start_ms, 90_000, 1, b"a");
+        let info = StreamInfo {
+            entry: b"\0\0\0\x09avc1a".to_vec(),
+            codec: silent.codec.clone(),
+            width: 640,
+            height: 480,
+            sound: Some(mp4::Sound {
+                entry: b"\0\0\0\x08mp4a".to_vec(),
+                codec: "mp4a.40.2".into(),
+            }),
+        };
+        let sample = |byte| Sample {
+            duration: TICKS_PER_S as u32,
+            offset: 0,
+            key: true,
+            data: vec![byte; 30],
+        };
+        let mut data = mp4::header(&info);
+        let init_len = data.len() as i64;
+        let (video, sound) = ([sample(1)], [sample(2)]);
+        let both = mp4::fragment_with_sound(1, 90_000, &video, 90_000, &sound);
+        data.extend(both);
+        std::fs::write(&path, &data).unwrap();
+        let bytes = data.len() as i64;
+        let segment = Segment {
+            bytes,
+            init_len,
+            ..silent
+        };
+        (path, segment)
+    }
+
+    #[test]
+    fn a_clip_may_last_a_whole_day() {
+        const HOUR: i64 = 3_600_000;
+        let dir = tempfile::tempdir().unwrap();
+        // Somebody switched the sound on in the afternoon.
+        let list = [
+            segment(dir.path(), 0, 90_000, 1, b"a"),
+            segment(dir.path(), 10 * HOUR, 90_000, 1, b"a"),
+            with_sound(dir.path(), 20 * HOUR),
+        ];
+        let clip = Clip::cut(&list, 0, 24 * HOUR).unwrap().unwrap();
+        let file = whole(&clip);
+        assert_eq!(file.len() as u64, clip.bytes());
+        let ticks = (20 * HOUR + 1000) * TICKS_PER_MS;
+        // The second version of these boxes, with long numbers.
+        let long = |data: &[u8], at: usize| {
+            assert_eq!(data[0], 1);
+            i64::from_be_bytes(data[at..at + 8].try_into().unwrap())
+        };
+        let moov = find(&file, &[b"moov"]).unwrap();
+        assert_eq!(long(find(moov, &[b"mvhd"]).unwrap(), 24), ticks);
+        for kind in [Kind::Video, Kind::Sound] {
+            let trak = track(moov, b"trak", kind).unwrap();
+            assert_eq!(long(find(trak, &[b"tkhd"]).unwrap(), 28), ticks);
+        }
+        let video = track(moov, b"trak", Kind::Video).unwrap();
+        assert_eq!(long(find(video, &[b"mdia", b"mdhd"]).unwrap(), 24), ticks);
+        let sound = track(moov, b"trak", Kind::Sound).unwrap();
+        let late = find(sound, &[b"edts", b"elst"]).unwrap();
+        assert_eq!(long(late, 8), 20 * HOUR * TICKS_PER_MS);
+        assert_eq!(late[16..24], [0xFF; 8], "nothing until then");
+        assert_eq!(late.len(), 8 + 2 * 20);
+        // A single pause that is longer than the table can say.
+        let list = [
+            segment(dir.path(), 0, 90_000, 1, b"a"),
+            segment(dir.path(), 14 * HOUR, 90_000, 1, b"a"),
+        ];
+        let clip = Clip::cut(&list, 0, 24 * HOUR).unwrap().unwrap();
+        let stts = numbers(table(&clip.header, b"stts"));
+        assert_eq!(stts, [0, 3, 9, FRAME, 1, u32::MAX, 10, FRAME]);
     }
 }

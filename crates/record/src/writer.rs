@@ -93,6 +93,8 @@ pub struct Writer {
     now_ms: i64,
     fragment_ms: i64,
     segment_ms: i64,
+    /// The disk did not work while shutting down, so there is no more waiting for it.
+    gave_up: bool,
 }
 
 impl Writer {
@@ -120,6 +122,7 @@ impl Writer {
             now_ms: 0,
             fragment_ms: 0,
             segment_ms: 0,
+            gave_up: false,
         }
     }
 
@@ -358,7 +361,8 @@ impl Writer {
             if failures == 1 {
                 error!(camera = %self.camera.name, "cannot write, trying again: {e}");
             }
-            if self.shared.stopping() && failures >= RETRIES_AT_STOP {
+            if self.shared.stopping() && (self.gave_up || failures >= RETRIES_AT_STOP) {
+                self.gave_up = true;
                 error!(camera = %self.camera.name, "{duration} ticks of video were not written");
                 break;
             }
@@ -498,6 +502,8 @@ fn move_back(shared: &Shared, segment: &mut Segment, ms: i64) -> io::Result<()> 
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::time::Instant;
+
     use super::*;
 
     pub(crate) fn info() -> StreamInfo {
@@ -995,5 +1001,19 @@ pub(crate) mod tests {
         f.check(&list);
         assert!(lock(&f.shared.cameras)[0].get().write_errors > 0);
         assert_eq!(lock(&f.shared.cameras)[0].get().error, None);
+    }
+
+    #[test]
+    fn a_broken_disk_does_not_hold_up_the_end() {
+        let mut f = Fixture::new();
+        // No directory for the camera can be made there.
+        std::fs::write(f.dir.path().join("cam"), "").unwrap();
+        f.shared.stop();
+        let started = Instant::now();
+        f.play(80, 10);
+        f.writer.end_run();
+        assert!(f.segments().is_empty());
+        let took = started.elapsed();
+        assert!(took < Duration::from_secs(9), "{took:?}");
     }
 }

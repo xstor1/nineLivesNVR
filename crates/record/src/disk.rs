@@ -1,6 +1,7 @@
 //! Keeps index and disk consistent and frees space.
 
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -129,6 +130,46 @@ fn suspects(index: &Index, root: &Path) -> Result<Vec<Segment>> {
     Ok(list)
 }
 
+/// When the last recording ended before the start. If the clock ran ahead once,
+/// some are from the future, and they say nothing about the time that is now.
+pub fn newest_before(index: &Index, now: i64) -> index::Result<Option<i64>> {
+    let last = index.latest_before(now)?.map(|s| s.end_ms());
+    if last.is_some_and(|end| now - end < DAY_MS) {
+        return Ok(last);
+    }
+    Ok(index.latest_before(i64::MAX)?.map(|s| s.end_ms()))
+}
+
+/// The directories of these cameras, one for each hour, the oldest first. Counts
+/// what cannot be read.
+fn hours(root: &Path, cameras: &[String], unread: &mut usize) -> Vec<(Hour, String, PathBuf)> {
+    let mut list = |dir: &Path| {
+        entries(dir).unwrap_or_else(|e| {
+            // Files that do not belong here are nobody's business.
+            if dir.is_dir() {
+                warn!("cannot read {}: {e}", dir.display());
+                *unread += 1;
+            }
+            Vec::new()
+        })
+    };
+    let mut hours = Vec::new();
+    for camera in cameras {
+        for day in list(&root.join(camera)) {
+            for dir in list(&day) {
+                let hour = day.file_name().zip(dir.file_name());
+                let hour = hour.map(|(d, h)| (d.to_owned(), h.to_owned()));
+                hours.push((hour, camera.clone(), dir));
+            }
+        }
+    }
+    hours.sort();
+    hours
+}
+
+/// Day and hour, as the directories are called.
+type Hour = Option<(OsString, OsString)>;
+
 /// Makes the index agree with the files. Runs while recording goes on. Returns
 /// how many files or directories could not be read.
 pub fn reconcile(
@@ -160,7 +201,10 @@ pub fn reconcile(
         }
     }
     let cameras = recorded_cameras(&shared.root)?;
-    for camera in &cameras {
+    // On a new disk there is nothing yet, not even their directories.
+    let mut known = index.cameras()?;
+    known.retain(|c| !cameras.contains(c));
+    for camera in cameras.iter().chain(&known) {
         // Rows without files, day by day to keep the lists short.
         let mut from = i64::MIN;
         loop {
@@ -181,36 +225,15 @@ pub fn reconcile(
             }
         }
     }
-    let mut hours = Vec::new();
-    for camera in &cameras {
-        let mut list = |dir: &Path| {
-            entries(dir).unwrap_or_else(|e| {
-                // Files that do not belong here are nobody's business.
-                if dir.is_dir() {
-                    warn!("cannot read {}: {e}", dir.display());
-                    unread += 1;
-                }
-                Vec::new()
-            })
-        };
-        for day in list(&shared.root.join(camera)) {
-            for dir in list(&day) {
-                let hour = day.file_name().zip(dir.file_name());
-                let hour = hour.map(|(d, h)| (d.to_owned(), h.to_owned()));
-                hours.push((hour, camera, dir));
-            }
-        }
-    }
     // The oldest of all cameras first, because they are the first to go if there is
     // no space, and then nobody may take new ones for them.
-    hours.sort();
     let (mut last_hour, mut latest_ms) = (None, i64::MIN);
-    for (hour, camera, dir) in hours {
+    for (hour, camera, dir) in hours(&shared.root, &cameras, &mut unread) {
         if last_hour.as_ref() != Some(&hour) {
             shared.compared_until(comparison, latest_ms);
             last_hour = Some(hour);
         }
-        let found = adopt(shared, index, camera, &dir)?;
+        let found = adopt(shared, index, &camera, &dir)?;
         added += found.added;
         unread += found.unread;
         latest_ms = latest_ms.max(found.latest_ms);
@@ -292,6 +315,7 @@ fn adopt(shared: &Shared, index: &mut Index, camera: &str, dir: &Path) -> Result
 }
 
 const GB: f64 = 1e9;
+const DAY_MS: i64 = 86_400_000;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Space {
@@ -309,7 +333,7 @@ pub fn space(root: &Path) -> io::Result<Space> {
 
 /// So much is always left of what nothing protects, or a full disk would hold
 /// old events only.
-const LATEST_MS: i64 = 86_400_000;
+const LATEST_MS: i64 = DAY_MS;
 /// What was passed over may have lost its protection since then.
 const LOOK_AGAIN: Duration = Duration::from_secs(3600);
 const PAGE: u32 = 500;
@@ -317,8 +341,21 @@ const PAGE: u32 = 500;
 const CLOCK_JUMP_MS: i64 = 3_600_000;
 /// After this long a new time is taken for the truth.
 const CLOCK_TRUSTED: Duration = Duration::from_secs(86_400);
+/// Some file systems, such as Btrfs and ZFS, show the space of deleted files only
+/// after a while. For so long it counts as free already.
+const SHOWN_AFTER: Duration = Duration::from_secs(30);
+/// Somebody may only be busy with the index. After this long files are deleted
+/// without it, or the disk would fill up and nothing be recorded any more.
+const WITHOUT_INDEX: Duration = Duration::from_secs(60);
 /// More files than this that cannot be deleted are not single accidents.
 const MOST_STUCK: usize = 10_000;
+
+fn nothing_left(free: u64) -> String {
+    format!(
+        "only {:.1} GB free on the recording disk and there are no recordings left to delete",
+        free as f64 / GB
+    )
+}
 
 /// Deletes recordings that are too old or take too much space.
 pub struct Retention {
@@ -334,10 +371,23 @@ pub struct Retention {
     stuck: HashSet<(String, i64)>,
     stuck_since: Instant,
     stuck_why: String,
+    /// Deleted files that the index still has, because it cannot be written.
+    gone: HashMap<(String, i64), Segment>,
+    /// Since when the index cannot be used.
+    index_fails: Option<Instant>,
+    /// Space that was made but does not show yet, and since when.
+    awaited: Vec<(Instant, u64)>,
     /// What the clock showed when it was looked at last.
     clock: Option<(i64, Instant)>,
-    /// Since when the clock is not trusted.
-    doubt: Option<Instant>,
+    /// Since when the clock is not trusted, and for how long.
+    doubt: Option<(Instant, Duration)>,
+    /// Jumps of the clock before the start are known.
+    recalled: bool,
+    /// When the last recording ended before the start.
+    newest_ms: Option<i64>,
+    /// From when until when the clock was behind that. What was recorded then only
+    /// looks old.
+    behind: Option<(i64, i64)>,
 }
 
 impl Retention {
@@ -353,21 +403,52 @@ impl Retention {
             stuck: HashSet::new(),
             stuck_since: Instant::now(),
             stuck_why: String::new(),
+            gone: HashMap::new(),
+            index_fails: None,
+            awaited: Vec::new(),
             clock: newest_ms.map(|ms| (ms, Instant::now())),
             doubt: None,
+            recalled: false,
+            newest_ms,
+            behind: None,
         }
+    }
+
+    /// A computer whose battery is empty begins years ago, until the network tells
+    /// the time. What it records until then must not go first as the oldest.
+    fn look_at_clock(&mut self, now: i64) {
+        /// The first file may have begun before the first look.
+        const BEFORE_MS: i64 = 60_000;
+        let known = self.newest_ms;
+        if known.is_none_or(|newest| now >= newest.saturating_sub(CLOCK_JUMP_MS)) {
+            return;
+        }
+        let (from, to) = self.behind.unwrap_or_else(|| {
+            warn!("the clock is behind the last recording, what is recorded now is kept");
+            (now - BEFORE_MS, now)
+        });
+        self.behind = Some((from.min(now - BEFORE_MS), to.max(now)));
+    }
+
+    /// Whether this only looks old.
+    fn looks_old(&self, segment: &Segment) -> bool {
+        self.behind
+            .is_some_and(|(from, to)| (from..=to).contains(&segment.start_ms))
     }
 
     pub fn run(mut self) {
         let mut full_check = Instant::now();
         let mut first = true;
         while !self.shared.stopping() {
+            self.look_at_clock(now_ms());
             let changed = self.renew_rules();
             if self.stuck_since.elapsed() >= LOOK_AGAIN {
                 self.stuck.clear();
                 self.stuck_since = Instant::now();
             }
             let full = first || changed || full_check.elapsed() >= Duration::from_secs(60);
+            let root = self.shared.root.clone();
+            let space = || -> Result<Space> { Ok(space(&root)?) };
             let result = Index::open(&self.rules.storage.recorder_db())
                 .map_err(anyhow::Error::from)
                 .and_then(|mut index| {
@@ -376,17 +457,39 @@ impl Retention {
                         self.by_age(&mut index, now_ms())?;
                         self.by_size(&mut index, now_ms())?;
                     }
-                    let root = self.shared.root.clone();
-                    self.by_free_space(&mut index, now_ms(), || Ok(space(&root)?))
+                    self.by_free_space(&mut index, now_ms(), space)
                 });
             first = false;
+            let broken = result.is_err()
+                || !self.gone.is_empty()
+                || lock(&self.shared.index_error).is_some();
+            let since = *self.index_fails.get_or_insert_with(Instant::now);
+            if !broken {
+                self.index_fails = None;
+            }
+            let helpless = !matches!(result, Ok(None));
+            let blind = broken && helpless && since.elapsed() >= WITHOUT_INDEX;
+            let result = if blind {
+                self.by_files(space).and_then(|problem| match problem {
+                    // There is enough space, but the index is still broken.
+                    None => result.map(|_| None),
+                    problem => Ok(problem),
+                })
+            } else {
+                result
+            };
             let error = match result {
                 Ok(None) if self.stuck.is_empty() => None,
                 Ok(None) => Some(format!("some old recordings {}", self.stuck_why)),
                 Ok(Some(problem)) => Some(problem),
                 Err(e) => {
                     self.shared.report_index(&e);
-                    Some(format!("cannot free space: {e:#}"))
+                    let what = if blind {
+                        "the oldest recordings are deleted without the index"
+                    } else {
+                        "cannot free space"
+                    };
+                    Some(format!("{what}: {e:#}"))
                 }
             };
             let mut shown = lock(&self.shared.disk_error);
@@ -424,11 +527,42 @@ impl Retention {
                     "the clock went forward by {} h, for a day nothing is deleted because of its age",
                     jump / 3_600_000
                 );
-                self.doubt = Some(at);
+                self.doubt = Some((at, CLOCK_TRUSTED));
             }
         }
-        self.doubt = self.doubt.filter(|since| at - *since < CLOCK_TRUSTED);
+        self.doubt = self.doubt.filter(|(since, long)| at - *since < *long);
         self.doubt.is_none()
+    }
+
+    /// Finds out whether the clock went forward by days shortly before the start.
+    /// The last recording has the new time then and shows nothing.
+    fn recall(&mut self, index: &Index, now: i64) -> Result<()> {
+        const STEP_MS: i64 = 1_800_000;
+        if self.recalled || self.clock.is_none() {
+            // Without an earlier recording there is nothing to remember.
+            self.recalled = true;
+            return Ok(());
+        }
+        let mut at = now;
+        while now - at < DAY_MS {
+            let Some(earlier) = index.latest_before(at - STEP_MS)? else {
+                break;
+            };
+            let gap = at - earlier.start_ms;
+            if gap > DAY_MS + STEP_MS {
+                warn!(
+                    "nothing was recorded for {} days until lately, so the clock may be wrong and \
+                     for a day nothing is deleted because of its age",
+                    gap / DAY_MS
+                );
+                let passed = Duration::from_millis(u64::try_from(now - at).unwrap_or(0));
+                self.doubt = Some((Instant::now(), CLOCK_TRUSTED.saturating_sub(passed)));
+                break;
+            }
+            at = earlier.start_ms;
+        }
+        self.recalled = true;
+        Ok(())
     }
 
     /// Leaves only what nothing protects. If the events cannot be read, nobody
@@ -453,7 +587,7 @@ impl Retention {
         left.retain(|s| {
             let known = known.as_ref();
             let known = known.map(|k| k.get(&s.camera).unwrap_or(&nothing));
-            !self.rules.of(&s.camera).protects(s, known, now)
+            !self.looks_old(s) && !self.rules.of(&s.camera).protects(s, known, now)
         });
         left
     }
@@ -500,6 +634,7 @@ impl Retention {
                     // nothing is passed over. Everything before was protected.
                     if found.is_empty() {
                         found = page;
+                        found.retain(|s| !self.looks_old(s));
                         self.leave_stuck(&mut found);
                     }
                     if found.is_empty() {
@@ -520,11 +655,20 @@ impl Retention {
             }
         }
         let mut from = i64::MIN;
+        let mut spare = self.behind.is_some();
         loop {
             let mut found = index.oldest_since(None, from, complete, PAGE)?;
             let Some(last) = found.last().map(|s| s.start_ms) else {
+                if spare {
+                    // Nothing else is left.
+                    (spare, from) = (false, i64::MIN);
+                    continue;
+                }
                 return Ok(found);
             };
+            if spare {
+                found.retain(|s| !self.looks_old(s));
+            }
             self.leave_stuck(&mut found);
             if !found.is_empty() {
                 found.truncate(20);
@@ -534,17 +678,47 @@ impl Retention {
         }
     }
 
+    /// Leaves out what cannot be deleted, or was and is only still in the index.
     fn leave_stuck(&self, segments: &mut Vec<Segment>) {
-        if !self.stuck.is_empty() {
-            segments.retain(|s| !self.stuck.contains(&(s.camera.clone(), s.start_ms)));
+        if !self.stuck.is_empty() || !self.gone.is_empty() {
+            segments.retain(|s| {
+                let key = (s.camera.clone(), s.start_ms);
+                !self.stuck.contains(&key) && !self.gone.contains_key(&key)
+            });
         }
     }
 
     /// Returns how many bytes that freed. What cannot be deleted is remembered,
     /// so that others can go instead.
     fn delete(&mut self, index: &mut Index, mut segments: Vec<Segment>) -> Result<i64> {
+        let freed = self.delete_files(&mut segments)?;
+        if let Err(e) = index.remove(&segments) {
+            if self.gone.is_empty() {
+                warn!("deleted recordings stay in the index for now: {e}");
+            }
+            self.shared.report_index(&e.into());
+            let gone = segments.into_iter();
+            self.gone
+                .extend(gone.map(|s| ((s.camera.clone(), s.start_ms), s)));
+        }
+        Ok(freed)
+    }
+
+    /// Tries again to remove from the index what is gone.
+    fn forget_gone(&mut self, index: &mut Index) {
+        if self.gone.is_empty() {
+            return;
+        }
+        let gone: Vec<_> = self.gone.values().cloned().collect();
+        if index.remove(&gone).is_ok() {
+            self.gone.clear();
+        }
+    }
+
+    /// Leaves only those that are gone now, and returns how large they were.
+    fn delete_files(&mut self, segments: &mut Vec<Segment>) -> Result<i64> {
         self.shared.check_disk()?;
-        self.leave_stuck(&mut segments);
+        self.leave_stuck(segments);
         ensure!(self.stuck.len() < MOST_STUCK, "{}", self.stuck_why);
         segments.retain(|s| {
             let path = s.path(&self.shared.root);
@@ -566,11 +740,11 @@ impl Retention {
             }
             true
         });
-        index.remove(&segments)?;
         Ok(segments.iter().map(|s| s.bytes).sum())
     }
 
     pub fn by_age(&mut self, index: &mut Index, now: i64) -> Result<()> {
+        self.recall(index, now)?;
         if !self.trusts_clock(now, Instant::now()) {
             return Ok(());
         }
@@ -614,10 +788,12 @@ impl Retention {
     }
 
     pub fn by_size(&mut self, index: &mut Index, now: i64) -> Result<()> {
+        self.forget_gone(index);
         let Some(max) = self.rules.storage.max_gb else {
             return Ok(());
         };
-        let mut excess = index.total_bytes()? - (max * GB) as i64;
+        let gone: i64 = self.gone.values().map(|s| s.bytes).sum();
+        let mut excess = index.total_bytes()? - gone - (max * GB) as i64;
         while excess > 0 && !self.shared.stopping() {
             let mut old = self.least(index, now)?;
             let mut sum = 0;
@@ -634,6 +810,29 @@ impl Retention {
         Ok(())
     }
 
+    /// How much has to be free. More than there is could never be reached, however
+    /// much is deleted.
+    fn wanted(&self, space: Space) -> u64 {
+        let wanted = (self.rules.storage.min_free_gb * GB) as u64;
+        wanted.min(space.all / 2)
+    }
+
+    /// Space that will show soon.
+    fn awaited(&mut self) -> u64 {
+        self.awaited
+            .retain(|(since, _)| since.elapsed() < SHOWN_AFTER);
+        self.awaited.iter().map(|(_, bytes)| bytes).sum()
+    }
+
+    /// Remembers what does not show yet of the space that was made.
+    fn await_space(&mut self, freed: i64, before: u64, after: u64) {
+        let freed = u64::try_from(freed).unwrap_or(0);
+        let missing = freed.saturating_sub(after.saturating_sub(before));
+        if missing > 0 {
+            self.awaited.push((Instant::now(), missing));
+        }
+    }
+
     /// Returns a description of the problem if there is nothing left to delete.
     pub fn by_free_space(
         &mut self,
@@ -641,12 +840,12 @@ impl Retention {
         now: i64,
         space: impl Fn() -> Result<Space>,
     ) -> Result<Option<String>> {
-        // More than there is could never be reached, however much is deleted.
-        let wanted = (self.rules.storage.min_free_gb * GB) as u64;
-        let wanted = wanted.min(space()?.all / 2);
+        self.forget_gone(index);
+        let wanted = self.wanted(space()?);
+        let mut free = space()?.free;
         let mut deleted = 0;
         let comparing = self.shared.complete_until_ms() != i64::MAX;
-        while space()?.free < wanted {
+        while free.saturating_add(self.awaited()) < wanted {
             if self.shared.stopping() {
                 return Ok(None);
             }
@@ -659,18 +858,70 @@ impl Retention {
                     // Soon there will be something.
                     return Ok(None);
                 }
-                return Ok(Some(format!(
-                    "only {:.1} GB free on the recording disk and there are no recordings left to delete",
-                    space()?.free as f64 / GB
-                )));
+                return Ok(Some(nothing_left(free)));
             }
             deleted += old.len();
-            self.delete(index, old)?;
+            let freed = self.delete(index, old)?;
+            let before = std::mem::replace(&mut free, space()?.free);
+            self.await_space(freed, before, free);
         }
         if deleted > 0 {
             info!("deleted {deleted} segments to free space");
         }
         Ok(None)
+    }
+
+    /// The same without the index, when that cannot be used. Nobody knows then what
+    /// is worth more, so simply the oldest files go.
+    fn by_files(&mut self, space: impl Fn() -> Result<Space>) -> Result<Option<String>> {
+        let wanted = self.wanted(space()?);
+        let mut free = space()?.free;
+        if free.saturating_add(self.awaited()) >= wanted {
+            return Ok(None);
+        }
+        let root = self.shared.root.clone();
+        let hours = hours(&root, &recorded_cameras(&root)?, &mut 0);
+        // What only looks old goes last.
+        let spares: &[bool] = if self.behind.is_some() {
+            &[true, false]
+        } else {
+            &[false]
+        };
+        for spare in spares {
+            for (_, camera, dir) in &hours {
+                let mut files = Vec::new();
+                for path in entries(dir).unwrap_or_default() {
+                    let Some(start_ms) = index::start_from_path(&path) else {
+                        continue;
+                    };
+                    let bytes = fs::metadata(&path).map_or(0, |m| m.len());
+                    let bytes = i64::try_from(bytes).unwrap_or(0);
+                    files.push(Segment {
+                        camera: camera.clone(),
+                        start_ms,
+                        bytes,
+                        done: true,
+                        ..Segment::default()
+                    });
+                }
+                files.retain(|s| !self.shared.may_grow(s) && !(*spare && self.looks_old(s)));
+                files.sort_by_key(|s| s.start_ms);
+                for some in files.chunks(20) {
+                    let mut some = some.to_vec();
+                    let freed = self.delete_files(&mut some)?;
+                    for s in some {
+                        self.shared.deleted(s.clone());
+                        self.gone.insert((s.camera.clone(), s.start_ms), s);
+                    }
+                    let before = std::mem::replace(&mut free, space()?.free);
+                    self.await_space(freed, before, free);
+                    if free.saturating_add(self.awaited()) >= wanted || self.shared.stopping() {
+                        return Ok(None);
+                    }
+                }
+            }
+        }
+        Ok(Some(nothing_left(free)))
     }
 }
 
@@ -931,6 +1182,201 @@ mod tests {
         let mut r = Retention::new(f.shared.clone(), Some(T0));
         r.by_age(&mut f.index, later).unwrap();
         assert_eq!(f.starts("a"), [0]);
+    }
+
+    #[test]
+    fn what_is_recorded_while_the_clock_is_behind_does_not_go_first() {
+        let mut f = Fixture::new();
+        // The battery is empty, so the computer began two years ago.
+        let wrong = -730 * DAY_S;
+        for s in [0, 10, 20, wrong + 1, wrong + 11] {
+            f.file("a", T0 + s * 1000, b"");
+        }
+        reconcile(&f.shared, &mut f.index, &[]).unwrap();
+        let one = f.index.total_bytes().unwrap() / 5;
+        let limit = |n: i64| format!("keep_events_days=30\nmax_gb={}", (n * one) as f64 / GB);
+        let rules = |f: &Fixture, n| f.retention(&limit(n)).rules;
+        f.retention(&limit(4));
+        let mut r = Retention::new(f.shared.clone(), Some(T0 + 30_000));
+        let now = T0 + (wrong + 21) * 1000;
+        r.look_at_clock(T0 + wrong * 1000);
+        r.look_at_clock(now);
+        r.by_size(&mut f.index, now).unwrap();
+        assert_eq!(f.starts("a"), [wrong + 1, wrong + 11, 10, 20]);
+
+        // The right time came from the network. They are still not the oldest.
+        let now = T0 + 3 * DAY_S * 1000;
+        r.look_at_clock(now);
+        r.rules = rules(&f, 3);
+        r.by_size(&mut f.index, now).unwrap();
+        assert_eq!(f.starts("a"), [wrong + 1, wrong + 11, 20]);
+        // When nothing else is left, they have to go as well.
+        r.rules = rules(&f, 1);
+        r.by_size(&mut f.index, now).unwrap();
+        assert_eq!(f.starts("a"), [wrong + 11]);
+    }
+
+    /// Files of camera a on the disk, whatever the index says.
+    fn on_disk(f: &Fixture, seconds: i64) -> usize {
+        let there = |s: &i64| index::path(&f.shared.root, "a", T0 + s * 1000).exists();
+        (0..seconds).step_by(10).filter(there).count()
+    }
+
+    #[test]
+    fn an_index_that_cannot_be_changed_does_not_stop_freeing() {
+        let mut f = Fixture::new();
+        for s in 0..60 {
+            f.file("a", T0 + s * 10_000, b"");
+        }
+        reconcile(&f.shared, &mut f.index, &[]).unwrap();
+        // Like on a disk that has become read-only.
+        let mut broken = Index::open_read_only(&f.dir.path().join("recorder.db")).unwrap();
+        let mut r = f.retention("min_free_gb=1");
+        let checks = Cell::new(0);
+        let recovers = || {
+            checks.set(checks.get() + 1);
+            Ok(Space {
+                free: if checks.get() % 4 == 0 {
+                    2_000_000_000
+                } else {
+                    0
+                },
+                all: 9_000_000_000,
+            })
+        };
+        assert_eq!(r.by_free_space(&mut broken, T0, recovers).unwrap(), None);
+        assert_eq!(on_disk(&f, 600), 20, "two times 20 are gone");
+        assert_eq!(f.starts("a").len(), 60);
+        // They do not count again when there is a limit for the size.
+        let one = f.index.total_bytes().unwrap() / 60;
+        r.rules = f
+            .retention(&format!("max_gb={}", (21 * one) as f64 / GB))
+            .rules;
+        r.by_size(&mut broken, T0).unwrap();
+        assert_eq!(on_disk(&f, 600), 20);
+        // As soon as the index can be written, they are gone there as well.
+        r.by_size(&mut f.index, T0).unwrap();
+        assert_eq!(f.starts("a").len(), 20);
+    }
+
+    #[test]
+    fn without_an_index_the_oldest_files_go() {
+        let f = Fixture::new();
+        for s in 0..30 {
+            f.file("a", T0 + s * 10_000, b"");
+            f.file("b", T0 + s * 10_000 + 1, b"");
+        }
+        // Still being written, and finished but not in the index.
+        let own = |s: i64, done| {
+            let segment = Segment {
+                camera: "a".into(),
+                start_ms: T0 + s * 1000,
+                done,
+                ..Segment::default()
+            };
+            f.shared.own(segment.path(&f.shared.root));
+            f.shared.change(segment);
+        };
+        own(0, false);
+        own(10, true);
+        let mut r = f.retention("min_free_gb=1");
+        let checks = Cell::new(0);
+        let recovers = || {
+            checks.set(checks.get() + 1);
+            Ok(Space {
+                free: if checks.get() > 2 { 2_000_000_000 } else { 0 },
+                all: 9_000_000_000,
+            })
+        };
+        assert_eq!(r.by_files(recovers).unwrap(), None);
+        assert_eq!(on_disk(&f, 300), 10);
+        assert!(index::path(&f.shared.root, "a", T0).exists());
+        // What never came into the index does not get there any more.
+        let changes = f.shared.take_changes();
+        assert_eq!((changes.saved.len(), changes.gone.len()), (1, 20));
+        let full = || {
+            Ok(Space {
+                free: 0,
+                all: 9_000_000_000,
+            })
+        };
+        // Only the open one stays.
+        let problem = r.by_files(full).unwrap();
+        assert!(problem.unwrap().contains("no recordings left"));
+        assert_eq!(on_disk(&f, 300), 1);
+    }
+
+    #[test]
+    fn recordings_from_the_future_do_not_make_the_clock_look_wrong() {
+        let mut f = Fixture::new();
+        let day = DAY_S * 1000;
+        assert_eq!(newest_before(&f.index, T0).unwrap(), None);
+        f.file("a", T0, b"");
+        f.file("a", T0 + 900 * day, b"");
+        reconcile(&f.shared, &mut f.index, &[]).unwrap();
+        let newest = |now| newest_before(&f.index, now).unwrap();
+        assert_eq!(newest(T0 + 60_000), Some(T0 + 10_000));
+        // This says nothing, so the clock may be behind.
+        assert_eq!(newest(T0 - day), Some(T0 + 900 * day + 10_000));
+    }
+
+    #[test]
+    fn a_disk_that_shows_free_space_later_does_not_lose_more() {
+        let mut f = Fixture::new();
+        for s in 0..90 {
+            f.file("a", T0 + s * 10_000, b"");
+        }
+        reconcile(&f.shared, &mut f.index, &[]).unwrap();
+        let one = f.index.total_bytes().unwrap() / 90;
+        // Btrfs and ZFS show it only after some seconds.
+        let late = || {
+            Ok(Space {
+                free: 0,
+                all: 9_000_000_000,
+            })
+        };
+        let mut r = f.retention(&format!("min_free_gb={}", (30 * one) as f64 / GB));
+        assert_eq!(r.by_free_space(&mut f.index, T0, late).unwrap(), None);
+        assert_eq!(f.starts("a").len(), 50, "two times 20 are enough");
+        assert_eq!(r.by_free_space(&mut f.index, T0, late).unwrap(), None);
+        assert_eq!(f.starts("a").len(), 50, "the same a moment later");
+    }
+
+    #[test]
+    fn a_clock_that_ran_ahead_is_not_forgotten_at_a_start() {
+        let mut f = Fixture::new();
+        let later = 3000 * DAY_S;
+        for s in [0, 10, later, later + 10] {
+            f.file("a", T0 + s * 1000, b"");
+        }
+        reconcile(&f.shared, &mut f.index, &[]).unwrap();
+        f.retention("keep_days=1");
+        // The last recording was already made with the wrong time.
+        let last = T0 + (later + 20) * 1000;
+        let mut r = Retention::new(f.shared.clone(), Some(last));
+        r.by_age(&mut f.index, last + 60_000).unwrap();
+        assert_eq!(f.starts("a"), [0, 10, later, later + 10]);
+        // A day after the jump it is taken for the truth.
+        let now = last + DAY_S * 1000 - 5000;
+        let mut r = Retention::new(f.shared.clone(), Some(now));
+        r.by_age(&mut f.index, now).unwrap();
+        assert_eq!(f.starts("a"), [later + 10]);
+    }
+
+    #[test]
+    fn recordings_of_a_camera_without_a_directory_are_forgotten() {
+        let mut f = Fixture::new();
+        f.file("a", T0, b"");
+        let of = |camera: &str| Segment {
+            camera: camera.into(),
+            start_ms: T0,
+            done: true,
+            ..Segment::default()
+        };
+        f.index.save([&of("b"), &of("z")]).unwrap();
+        reconcile(&f.shared, &mut f.index, &[]).unwrap();
+        assert_eq!(f.starts("a"), [0]);
+        assert_eq!((f.starts("b").len(), f.starts("z").len()), (0, 0));
     }
 
     #[test]

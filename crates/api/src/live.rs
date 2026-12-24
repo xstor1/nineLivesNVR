@@ -4,14 +4,21 @@
 //! video itself pass through here; its messages may contain camera addresses
 //! including passwords.
 
+use std::path::Path;
 use std::time::Duration;
 
+use anyhow::Result;
 use axum::extract::ws::{Message, WebSocket};
-use config::{Api, Camera, Stream};
+use axum::http::{HeaderValue, header};
+use base64::Engine;
+use base64::prelude::BASE64_STANDARD;
+use config::{APP_NAME, Api, Camera, Secret, Stream};
 use futures::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::handshake::client;
 use url::Url;
 
 use crate::order::Order;
@@ -36,9 +43,36 @@ const MODULES: [&str; 8] = [
     "api", "ws", "rtsp", "mp4", "http", "rtmp", "dvrip", "bubble",
 ];
 
+/// The password that go2rtc demands, as its configuration has it.
+fn known_key(file: &Path) -> Option<Secret> {
+    let text = std::fs::read_to_string(file).ok()?;
+    let value: Value = serde_json::from_str(&text).ok()?;
+    Some(Secret::new(value["api"]["password"].as_str()?))
+}
+
+/// The same, or a new one. It stays, because another one would interrupt the live
+/// view.
+pub fn go2rtc_key(file: &Path) -> Result<Secret> {
+    match known_key(file) {
+        Some(key) => Ok(key),
+        None => Ok(Secret::new(crate::login::random()?)),
+    }
+}
+
+/// What go2rtc wants to be told. Nothing if somebody else has configured it.
+pub async fn login(file: Option<&Path>) -> Option<Secret> {
+    let file = file?.to_owned();
+    let key = tokio::task::spawn_blocking(move || known_key(&file)).await;
+    let both = format!("{APP_NAME}:{}", key.ok()??.reveal());
+    Some(Secret::new(format!(
+        "Basic {}",
+        BASE64_STANDARD.encode(both)
+    )))
+}
+
 /// Configuration of go2rtc in JSON, which is also valid YAML. Contains camera
 /// passwords. A camera is asked for a stream only while somebody watches it.
-pub fn go2rtc_config(api: &Api, cameras: &[Camera]) -> String {
+pub fn go2rtc_config(api: &Api, cameras: &[Camera], key: &Secret) -> String {
     let address = |s: &Stream| json!(s.url_with_credentials().reveal());
     let mut streams = serde_json::Map::new();
     for c in cameras {
@@ -58,7 +92,13 @@ pub fn go2rtc_config(api: &Api, cameras: &[Camera]) -> String {
     };
     let text = json!({
         "app": { "modules": MODULES },
-        "api": { "listen": listen(port) },
+        "api": {
+            "listen": listen(port),
+            "username": APP_NAME,
+            "password": key.reveal(),
+            // It would tell its configuration to everybody on the same computer.
+            "local_auth": true,
+        },
         "rtsp": { "listen": listen(api.relay("").port().unwrap_or(554)) },
         // Its messages may contain addresses with passwords.
         "log": { "level": "disabled" },
@@ -106,23 +146,27 @@ fn address(go2rtc: &Url, source: &str) -> String {
     format!("ws://{host}:{port}/api/ws?src={source}")
 }
 
+fn call(go2rtc: &Url, source: &str, login: Option<&Secret>) -> Result<client::Request> {
+    let mut request = address(go2rtc, source).into_client_request()?;
+    if let Some(login) = login {
+        let mut login = HeaderValue::from_str(login.reveal())?;
+        login.set_sensitive(true);
+        request.headers_mut().insert(header::AUTHORIZATION, login);
+    }
+    Ok(request)
+}
+
 /// `welcome` tells whether the person may still watch.
 pub async fn relay(
     mut browser: WebSocket,
-    go2rtc: Url,
+    (go2rtc, login): (Url, Option<Secret>),
     source: String,
     sound: bool,
     welcome: impl Fn() -> bool,
 ) {
-    let watching = stream(&mut browser, &go2rtc, &source, sound);
-    let gone = async {
-        while welcome() {
-            tokio::time::sleep(ASK_EVERY).await;
-        }
-    };
-    let result = tokio::select! {
-        result = watching => result,
-        () = gone => Ok(()),
+    let result = match call(&go2rtc, &source, login.as_ref()) {
+        Ok(call) => watch(&mut browser, call, sound, welcome).await,
+        Err(_) => Err(()),
     };
     if result.is_err() {
         let text = json!({ "type": "error", "value": "unavailable" }).to_string();
@@ -132,12 +176,25 @@ pub async fn relay(
     sent(&mut browser, Message::Close(None)).await;
 }
 
-async fn stream(
+async fn watch(
     browser: &mut WebSocket,
-    go2rtc: &Url,
-    source: &str,
+    call: client::Request,
     sound: bool,
+    welcome: impl Fn() -> bool,
 ) -> Result<(), ()> {
+    let watching = stream(browser, call, sound);
+    let gone = async {
+        while welcome() {
+            tokio::time::sleep(ASK_EVERY).await;
+        }
+    };
+    tokio::select! {
+        result = watching => result,
+        () = gone => Ok(()),
+    }
+}
+
+async fn stream(browser: &mut WebSocket, call: client::Request, sound: bool) -> Result<(), ()> {
     let first = timeout(PATIENCE, browser.recv()).await.map_err(drop)?;
     let Some(Ok(Message::Text(text))) = first else {
         return Ok(());
@@ -147,7 +204,7 @@ async fn stream(
     let moves = sound && ["mp4a", "flac"].iter().any(|c| request.contains(c));
     let mut still = Still::new(!moves && stillness(&text) == Some(true));
     let mut order = Order::default();
-    let connecting = tokio_tungstenite::connect_async(address(go2rtc, source));
+    let connecting = tokio_tungstenite::connect_async(call);
     let (mut server, _) = timeout(PATIENCE, connecting)
         .await
         .map_err(drop)?
@@ -163,8 +220,9 @@ async fn stream(
                     tungstenite::Message::Binary(data) => {
                         let before = still.is_rare();
                         let pieces = still.next(order.pass(data));
-                        if still.is_rare() && !before {
-                            let text = json!({ "type": "moving" }).to_string();
+                        if still.is_rare() != before {
+                            let kind = if before { "still" } else { "moving" };
+                            let text = json!({ "type": kind }).to_string();
                             if !sent(browser, Message::Text(text.into())).await {
                                 return Ok(());
                             }
@@ -267,8 +325,9 @@ mod tests {
             [[camera]]\nname='a'\nmain='rtsp://h/main'\nsub='rtsp://h/sub'\nusername='u'\npassword='p#w'\n\
             [[camera]]\nname='b'\nmain='rtsp://h/main'";
         let config = Config::parse(text, |_| None).unwrap();
+        let key = Secret::new("k");
         let value: Value =
-            serde_json::from_str(&go2rtc_config(&config.api, &config.cameras)).unwrap();
+            serde_json::from_str(&go2rtc_config(&config.api, &config.cameras, &key)).unwrap();
         assert_eq!(value["streams"]["a"], "rtsp://u:p%23w@h/sub");
         assert_eq!(value["streams"]["a.main"], "rtsp://u:p%23w@h/main");
         assert_eq!(value["streams"]["b"], "rtsp://h/main");
@@ -287,5 +346,27 @@ mod tests {
         assert_eq!(value["api"]["listen"], "127.0.0.1:1984");
         assert_eq!(value["rtsp"]["listen"], "127.0.0.1:11984");
         assert!(!value["app"]["modules"].to_string().contains("exec"));
+    }
+
+    #[tokio::test]
+    async fn go2rtc_is_told_the_login_of_its_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("go2rtc.json");
+        let url = Url::parse("http://127.0.0.1:1984").unwrap();
+        let told = |login: Option<Secret>| {
+            let request = call(&url, "a.main", login.as_ref()).unwrap();
+            assert_eq!(request.uri(), "ws://127.0.0.1:1984/api/ws?src=a.main");
+            let header = request.headers().get(header::AUTHORIZATION);
+            header.map(|h| h.to_str().unwrap().to_owned())
+        };
+        // Somebody has a go2rtc of their own.
+        assert_eq!(told(login(None).await), None);
+        assert_eq!(told(login(Some(&file)).await), None);
+        let new = go2rtc_key(&file).unwrap();
+        assert_ne!(new.reveal(), go2rtc_key(&file).unwrap().reveal());
+        std::fs::write(&file, r#"{"api":{"password":"abc"}}"#).unwrap();
+        assert_eq!(go2rtc_key(&file).unwrap().reveal(), "abc");
+        let expected = format!("Basic {}", BASE64_STANDARD.encode("nvr:abc"));
+        assert_eq!(told(login(Some(&file)).await), Some(expected));
     }
 }

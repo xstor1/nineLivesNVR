@@ -488,7 +488,7 @@ impl<D: Detector> Mind<D> {
                 match job {
                     Job::Look(look) => looks.push((camera, look)),
                     Job::Lost => {
-                        let update = self.trackers[camera].finish();
+                        let update = self.trackers[camera].lost();
                         self.state.cameras[camera].follow(false);
                         self.send(update, None)?;
                     }
