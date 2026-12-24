@@ -1,7 +1,7 @@
 //! Tells phones and other programs about events and troubles.
 //!
 //! It only reads what recording and analysis have stored, so nothing here can
-//! disturb them. What cannot be sent is dropped after some attempts.
+//! disturb them. What cannot be sent is tried again for an hour.
 
 mod follow;
 mod mode;

@@ -14,11 +14,15 @@ use tracing::warn;
 use crate::Message;
 
 const TIMEOUT: Duration = Duration::from_secs(15);
+/// When a router starts again, cameras fail and messages about it cannot leave the
+/// house. They are worth something an hour later, too.
 const PATIENCE: Patience = Patience {
     first: &[Duration::from_secs(5), Duration::from_secs(30)],
     then: Duration::from_secs(60),
-    longest: Duration::from_secs(60),
+    longest: Duration::from_secs(3600),
 };
+/// How soon a message notices that nobody wants it any more.
+const STEP: Duration = Duration::from_millis(500);
 /// Messages that wait while a server does not answer.
 const WAITING: usize = 50;
 
@@ -56,6 +60,8 @@ pub struct Sender {
     fates: Arc<Mutex<HashMap<String, Fate>>>,
     /// Each address has its own turn, so a dead one holds up nobody else.
     turns: Arc<Mutex<HashMap<String, SyncSender<Waiting>>>>,
+    /// Names and addresses of the rules that are switched on, once they are known.
+    rules: Arc<Mutex<Option<Vec<(String, Secret)>>>>,
 }
 
 impl Default for Sender {
@@ -72,13 +78,25 @@ impl Default for Sender {
             agent,
             fates: Arc::default(),
             turns: Arc::default(),
+            rules: Arc::default(),
         }
     }
 }
 
 impl Sender {
-    /// The rules as they are now.
-    pub fn keep(&self, _rules: &[Notify]) {}
+    /// The rules as they are now. What waits for another one is not sent any more:
+    /// it was deleted, switched off or has got a better address.
+    pub fn keep(&self, rules: &[Notify]) {
+        let rules = rules.iter().filter(|r| r.enabled);
+        let rules = rules.map(|r| (r.name.clone(), r.url.clone())).collect();
+        *self.rules.lock().unwrap_or_else(PoisonError::into_inner) = Some(rules);
+    }
+
+    fn is_wanted(&self, rule: &Notify) -> bool {
+        let rules = self.rules.lock().unwrap_or_else(PoisonError::into_inner);
+        let same = |(name, url): &(String, Secret)| *name == rule.name && *url == rule.url;
+        rules.as_ref().is_none_or(|rules| rules.iter().any(same))
+    }
 
     /// Returns at once. Drops the message if too many wait.
     pub fn queue(&self, message: Message, now_ms: fn() -> i64) {
@@ -118,21 +136,31 @@ impl Sender {
 
     /// `since` is when there was something to tell.
     fn deliver(&self, message: &Message, since: Instant, patience: &Patience, now_ms: fn() -> i64) {
+        let name = &message.rule.name;
         let mut attempts = 0;
         let error = loop {
+            if !self.is_wanted(&message.rule) {
+                return;
+            }
             attempts += 1;
-            match self.send(message) {
-                Ok(()) => break None,
-                Err(Refused { text, forever }) => match patience.wait(attempts, since.elapsed()) {
-                    Some(wait) if !forever => std::thread::sleep(wait),
-                    _ => break Some(text),
-                },
+            let Err(Refused { text, forever }) = self.send(message) else {
+                break None;
+            };
+            let wait = patience.wait(attempts, since.elapsed());
+            let Some(wait) = wait.filter(|_| !forever) else {
+                break Some(text);
+            };
+            // It can be seen at once that something is wrong.
+            self.remember(name, Some(text), now_ms());
+            let until = Instant::now() + wait;
+            while Instant::now() < until && self.is_wanted(&message.rule) {
+                std::thread::sleep(STEP.min(until.saturating_duration_since(Instant::now())));
             }
         };
         if let Some(error) = &error {
-            warn!(rule = message.rule.name, "a message was not sent: {error}");
+            warn!(rule = name, "a message was not sent: {error}");
         }
-        self.remember(&message.rule.name, error, now_ms());
+        self.remember(name, error, now_ms());
     }
 
     fn remember(&self, name: &str, error: Option<String>, time_ms: i64) {
