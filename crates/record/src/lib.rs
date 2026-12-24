@@ -104,6 +104,9 @@ pub async fn run(config: Config, mut watch: Watch, problems: Option<Problems>) -
         Shared::new(root, Rules::new(&config))
             .with_context(|| format!("cannot use {}", root.display()))?,
     );
+    if suspects.is_empty() {
+        shared.compare_anew();
+    }
 
     let tell = |shared: &Shared, problems: &Problems| {
         error!("the settings stay as they were, {problems}");
