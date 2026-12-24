@@ -101,6 +101,11 @@ Frigate is switched off. The numbers below come from the first half hour, so the
   gap is made by the camera. Since 23 December such a change no longer divides the recording, see [below](#gaps-in-recordings).
 - Recording takes 6 to 8 % and analysis 6 to 15 % of one processor core, the analysis 0.7 GB of graphics memory,
   0.96 GB since it uses RF-DETR Medium, just below the limit of 1 GB.
+  **For moments it takes more than the limit.** Descriptions, plates and faces cut pictures from the recording, and the
+  decoder for a 4K picture takes 106 MiB. In a night on the reference server the most was 1175 MiB instead of 961, seen in
+  40 of 31,568 looks. That fits two decoders at once, one for descriptions and one for plates and faces. Now they take
+  turns: in a trial with recordings of these cameras two threads took 210 MiB at most instead of 316. So about 1070 MiB is
+  to be expected, still above the limit while a picture is cut. That was computed; the server does not run this version yet.
   Whether memory grows over days has to be watched.
 - **Cats were events of people**, for two reasons. The analysis threw away what a camera is not asked to look for
   before it followed objects, so a cat that the model took for a person now and then was left with only those votes. Now

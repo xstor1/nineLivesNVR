@@ -63,7 +63,7 @@ pub struct Describer {
     pub state: Arc<State>,
     pub stop: Arc<AtomicBool>,
     pub settings: config::Describe,
-    pub recording: Option<Recording>,
+    pub recording: Option<Arc<Recording>>,
     /// Number of the event that is being described, or 0. If that ends in a crash,
     /// it is not tried again.
     pub doing: AtomicI64,
