@@ -10,7 +10,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
+      # The one that builds the program. A newer clippy finds new faults in code that nobody has touched.
+      - run: |
+          version=$(sed -n 's/^FROM rust:\([0-9.]*\)-.*/\1/p' Dockerfile)
+          test -n "$version"
+          rustup toolchain install "$version" --profile minimal --component clippy,rustfmt
+          rustup default "$version"
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
