@@ -13,9 +13,12 @@ build for CUDA 12, and the matching NVIDIA libraries from PyPI, all with checked
 - TensorRT is left out. It would make the image larger and compile the model for minutes on the first start. It is
   the next step if a weaker card ever needs it.
 
-Two properties of this runtime that the code works around:
+Three properties of this runtime that the code works around:
 
 - `IoBinding` of the crate blocks itself when the input lies in memory it did not allocate. Inputs are passed
   directly instead.
 - Every change of the batch size makes the CUDA provider plan the work again, 250 ms instead of 10 ms. One session
   therefore always takes one picture and another one always four.
+- After the first run it plans the memory and takes everything again as one piece, but never gives the pieces of the
+  first run back. The planning (*memory pattern*) is off, which saves 118 to 254 MB and no speed was lost
+  ([report](../reports/2026-12-24-graphics-memory.md)).

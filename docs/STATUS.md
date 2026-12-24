@@ -99,14 +99,13 @@ Frigate is switched off. The numbers below come from the first half hour, so the
 - Short gaps of 0.2 to 0.8 s without lost packets, most in one camera, come when a camera changes between 12 and 12.5
   pictures/s and sends new parameters. go2rtc saw pauses of up to 0.32 s in the same stream, so at least most of the
   gap is made by the camera. Since 23 December such a change no longer divides the recording, see [below](#gaps-in-recordings).
-- Recording takes 6 to 8 % and analysis 6 to 15 % of one processor core, the analysis 0.7 GB of graphics memory,
-  0.96 GB since it uses RF-DETR Medium, just below the limit of 1 GB.
-  **For moments it takes more than the limit.** Descriptions, plates and faces cut pictures from the recording, and the
-  decoder for a 4K picture takes 106 MiB. In a night on the reference server the most was 1175 MiB instead of 961, seen in
-  40 of 31,568 looks. That fits two decoders at once, one for descriptions and one for plates and faces. Now they take
-  turns: in a trial with recordings of these cameras two threads took 210 MiB at most instead of 316. So about 1070 MiB is
-  to be expected, still above the limit while a picture is cut. That was computed; the server does not run this version yet.
-  Whether memory grows over days has to be watched.
+- Recording takes 6 to 8 % and analysis 6 to 15 % of one processor core, the analysis 0.7 GB of graphics memory with
+  D-FINE-S and 0.96 GB with RF-DETR Medium.
+  **For moments that was more than the limit of 1 GB**, up to 1083 MiB, because the decoder for a 4K picture comes on top
+  when descriptions, plates and faces cut pictures from the recording. A quarter of the memory was never used: ONNX Runtime
+  took it twice. In a trial with 16 simulated cameras the most is now 825 MiB instead of 1073, at the same speed
+  ([report](reports/2026-12-24-graphics-memory.md)). The server of the home does not run this version yet. Whether memory
+  grows over days has to be watched.
 - **Cats were events of people**, for two reasons. The analysis threw away what a camera is not asked to look for
   before it followed objects, so a cat that the model took for a person now and then was left with only those votes. Now
   everything votes and the choice comes after. And the model itself was often wrong, so the server now uses RF-DETR
