@@ -3,6 +3,8 @@
   import Cat from "./Cat.svelte";
   import Icon, { type IconName } from "./Icon.svelte";
   import { mayLeave, menu } from "./menu.svelte.ts";
+  import { modeName } from "./mode.ts";
+  import { time } from "./now.svelte.ts";
   import { type Item, menuOf } from "./pages.ts";
   import { percent } from "./system.ts";
 
@@ -92,6 +94,17 @@
   <hr />
   {@render links(items.setup)}
   <div class="end">
+    {#if overview.mode && !watches}
+      <button
+        class="item"
+        type="button"
+        title="Home, away and a pause of messages"
+        onclick={() => {
+          menu.open = false;
+          menu.mode = true;
+        }}><Icon name="bell" size={20} /><span>{modeName(overview.mode, time.now)}</span></button
+      >
+    {/if}
     {#if onlogout}
       <button class="item" type="button" onclick={onlogout}><Icon name="logout" size={20} /><span>Log out</span></button>
     {/if}

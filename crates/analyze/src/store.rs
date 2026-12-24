@@ -121,6 +121,8 @@ impl Store {
                 next_spans = Instant::now() + SPANS_EVERY;
                 let spans = self.state.cameras.iter().flat_map(|c| c.spans());
                 waiting.extend(spans.map(Change::Span));
+                let movement = self.state.cameras.iter().flat_map(|c| c.movement());
+                waiting.extend(movement.map(Change::Movement));
             }
             if !waiting.is_empty() {
                 match self.events.apply(&waiting) {

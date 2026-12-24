@@ -161,8 +161,8 @@ other recorders can do and this one cannot. These were language models, not peop
 - 32 live cameras in one tab need 14 % of a processor core instead of 67 % while nothing happens:
   [report](reports/2026-12-23-browser.md).
 
-Considered and not decided: protecting events from being deleted, marking events as right or wrong,
-playing several cameras at the same moment, a record of past outages.
+Considered and not decided: protecting events from being deleted, marking events as right or wrong, a record of past
+outages.
 
 An independent look at the code, by a language model, found ten mistakes in the new parts, all corrected. The ones that
 mattered: all downloads together now read at most 40 MB/s, because the recorder writes to the same disk (two clips of
@@ -180,6 +180,58 @@ On 23 December 2026 the page got a closer look at pictures, recordings that play
 first page, one field that finds everything, and a menu at the bottom of phones. Tried with seven simulated cameras in
 Chromium and, except for the mouse, in Safari of an iPhone simulator. On a real phone it was not tried.
 [What was found](ux-review.md#the-second-look-23-december-2026).
+
+### What other recorders can do
+
+On 23 December 2026 the documents of Frigate, UniFi Protect, Scrypted, Synology, Agent DVR and ZoneMinder were read for
+functions that are missing here. Four were added:
+
+- **Events that look like another one**, on all cameras.
+- **Other messages at home than away**, and a pause for messages about events.
+- **Motion in a part of the picture** ([decision](adr/0018-motion-search.md)).
+- **Up to four cameras playing the same moment** with one time bar.
+
+Tried with an installation of its own, four simulated cameras in 4K and the card, in Chromium in the size of a Mac and of a
+phone, light and dark, and in Safari of an iPhone simulator:
+
+- Four cameras stayed within 0.08 s of each other during 20 s, and within 0.05 s at four times the speed. While one camera had
+  no recording for 26 s, the others played on and it came back by itself. In Safari they played and followed the time bar,
+  but how far they were apart was not measured there. Real cameras may be further apart, because each recording follows the
+  clock of its camera.
+- Motion in a drawn part was shown on the time bar within seconds, on the phone as well.
+- The first results for a person were the same person, on two cameras. The clips repeat, so this was easy. It says nothing
+  about how well it works in a home.
+- With a rule for *When away*, a webhook got nothing in a minute at home, four messages in 50 s away and nothing in 50 s of a
+  pause. People walked in front of the cameras all the time.
+
+**Similar events** can be refined with what is the same and what is different, they start from anything drawn around in a picture,
+and make a trail from camera to camera. Tried with simulated cameras in Chromium, on the width of a phone as well: an answer
+came in 16 to 43 ms, for a drawn picture in 0.15 to 0.43 s, with 300 events. On real cameras the search itself was
+[measured](reports/2026-12-23-similar.md) and finds the same person on another camera badly; answers help, but not enough. A model
+made for people was [measured](reports/2026-12-24-people.md) and is not built in: with it somebody right is among the first
+twelve in 28 % of the questions instead of 15 %.
+
+**Home and away switch by themselves**, by phones or by a plan of the week, and the first page tells what happened while nobody was
+at home. Tried on the reference server with a container that had a network card of its own in place of a phone: it was away
+10 minutes and 2 seconds after the container had stopped, and at home 27 s after it was back. **Not tested with a real
+phone**, which sleeps and changes networks. That a lost network sends nobody away is covered by a test of the program only.
+A new rule is tried on the last seven days while it is set up; with 20,000 events that took 26 ms.
+
+In Safari of an iPhone simulator eight cameras side by side, drawing a part and finding what looks like it worked. It showed
+that the button to search a part was out of sight of the picture, which was corrected.
+
+**Playing together** got a row of events for each camera, up to 16 cameras of which four play, a large picture that follows what
+happens, playing without quiet times, and saving from all cameras at once. Tried with eight simulated cameras in Chromium:
+four played, the clock ran 22 s in 22.2 s and 26 s in 26.2 s while the players changed, and the large picture went to the
+camera on which something had begun. Four cameras were saved at once. More than eight cameras were not tried.
+
+**When something came or went** was added after that. A simulated camera showed a car on a parking place for 90 s, and later a
+picture in black and white as at night. Both moments were found, to the ten seconds of one file, with 36 pictures in 1.3 s, and
+the night picture was not taken for a change. That was in four minutes of recording. For a whole day it was only computed:
+a test finds a car that left with fewer than 50 of 8640 pictures. A week of a real camera, with rain and shadows, was not
+tried.
+
+Not tried: a real phone, more than four minutes of motion, and all of it on real cameras.
 
 ### Gaps in recordings
 

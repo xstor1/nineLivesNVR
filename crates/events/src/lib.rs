@@ -5,6 +5,7 @@
 //! the place in the recording.
 
 mod describe;
+mod movement;
 mod overview;
 mod people;
 mod recognised;
@@ -23,11 +24,12 @@ pub use describe::{Description, MOST_SIGHTS, Sights};
 pub use index::{Error, Result};
 /// Something that has to be unique exists already.
 pub const CONSTRAINT: rusqlite::ErrorCode = rusqlite::ErrorCode::ConstraintViolation;
+pub use movement::{Movement, PART_MS, Places};
 pub use overview::Mark;
 pub use people::{KnownPlate, People, Person, plain_plate, same_plate};
 use recognised::CLEAR;
 pub use recognised::{FaceSeen, Look, PlateSeen, Recognised};
-pub use search::{MOST_PICTURES, Picture};
+pub use search::{Examples, MOST_PICTURES, Picture};
 pub use status::{
     AnalyzerStatus, DescribeStatus, DetectState, DetectStatus, Histogram, RecogniseStatus,
     SearchStatus,
@@ -162,6 +164,14 @@ const MIGRATIONS: &[&str] = &[
 ",
     // Quality means something else since then, so the old ones are measured again.
     "UPDATE face SET quality = -1;",
+    "
+    CREATE TABLE movement (
+        camera  TEXT    NOT NULL,
+        time_ms INTEGER NOT NULL,
+        places  BLOB    NOT NULL,
+        PRIMARY KEY (camera, time_ms)
+    ) WITHOUT ROWID;
+",
 ];
 
 /// Left, top, width and height relative to the picture, from 0 to 1.
@@ -216,6 +226,7 @@ pub enum Change {
     Sight(i64, bool, Vec<u8>),
     /// New, or longer than it was.
     Span(Span),
+    Movement(Movement),
 }
 
 #[derive(Debug, Clone, Default)]
@@ -494,6 +505,7 @@ impl Events {
                     tx.prepare_cached("INSERT OR REPLACE INTO span VALUES (?,?,?,?)")?
                         .execute(params![s.camera, s.motion, s.start_ms, s.end_ms])?;
                 }
+                Change::Movement(m) => m.save(&tx)?,
                 Change::Sight(event, scene, jpeg) => {
                     let sql = "INSERT INTO sight (event, scene, jpeg) VALUES (?,?,?)";
                     tx.prepare_cached(sql)?
@@ -518,6 +530,12 @@ impl Events {
             ..filter.clone()
         };
         Ok(filter.words.is_empty().then(|| terms(&filter)))
+    }
+
+    /// When the oldest event began.
+    pub fn first_ms(&self) -> Result<Option<i64>> {
+        let sql = "SELECT min(start_ms) FROM event";
+        self.conn.query_row(sql, [], |row| row.get(0))
     }
 
     /// The newest events first.

@@ -3,6 +3,7 @@
 //! | topic below `[mqtt] topic` | |
 //! |---|---|
 //! | `status` | `online` or `offline`, also after a crash |
+//! | `mode` | `home` or `away`, as switched on the page |
 //! | `events` | JSON for each event that began, ended, goes on, was described or recognised |
 //! | `CAMERA/recording` | `ON` or `OFF` |
 //! | `CAMERA/OBJECT` | how many are there now |
@@ -21,6 +22,7 @@ use serde_json::{Value, json};
 use tracing::{info, warn};
 
 use crate::follow::{News, What};
+use crate::mode::Mode;
 use crate::title;
 
 /// Messages that wait for the broker. More are dropped.
@@ -137,6 +139,7 @@ impl Link {
     pub fn publish(
         &mut self,
         config: &Config,
+        mode: &Mode,
         present: &Present,
         cameras: &[(String, CameraStatus)],
         news: &[News],
@@ -152,6 +155,7 @@ impl Link {
         }
         let topic = self.settings.topic.clone();
         let mut states = states(&topic, config, present, cameras);
+        states.insert(format!("{topic}/mode"), mode.name().into());
         if self.settings.discovery {
             states.extend(discovery(&topic, config));
         }
@@ -365,10 +369,21 @@ mod tests {
         };
         let cameras = [("gate".to_owned(), status)];
         let pictures = HashMap::from([(1, b"JPEG!".to_vec())]);
+        let mode = Mode {
+            away: true,
+            ..Mode::default()
+        };
         runtime.block_on(async {
             let mut link = Link::open(config.mqtt.as_ref().unwrap()).unwrap();
             // Without a connection nothing is kept for later.
-            link.publish(&config, &follower.present(), &cameras, &news, &pictures);
+            link.publish(
+                &config,
+                &mode,
+                &follower.present(),
+                &cameras,
+                &news,
+                &pictures,
+            );
             assert!(link.kept.is_empty());
             for _ in 0..100 {
                 if link.error().is_none() && link.connections.load(Ordering::Acquire) > 0 {
@@ -377,7 +392,14 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
             assert_eq!(link.error(), None);
-            link.publish(&config, &follower.present(), &cameras, &news, &pictures);
+            link.publish(
+                &config,
+                &mode,
+                &follower.present(),
+                &cameras,
+                &news,
+                &pictures,
+            );
             let kept = |name: &str| link.kept.get(name).map(Vec::as_slice);
             assert_eq!(kept("ninelives/gate/person"), Some(b"1".as_slice()));
             assert_eq!(kept("ninelives/gate/cat"), Some(b"0".as_slice()));
@@ -391,6 +413,7 @@ mod tests {
             "MQTT",
             "offline",
             "ninelives/statusonline",
+            "ninelives/modeaway",
             "ninelives/gate/recordingON",
             "ninelives/gate/pictureJPEG!",
             "\"type\":\"new\"",

@@ -1,6 +1,7 @@
 //! Decides which pictures are worth looking at with the model.
 
 use config::Polygon;
+use events::{Area, Places};
 use gpu::{CELL, Motion};
 
 /// Blocks of a cell (of 16) that have to change.
@@ -20,6 +21,8 @@ pub enum Verdict {
 
 /// Judges the cells measured on the graphics card.
 pub struct Gate {
+    /// Size of the picture in cells, with a last one that may be cut off.
+    size: (f32, f32),
     columns: usize,
     /// Cells that are not covered by a mask.
     watched: Vec<bool>,
@@ -37,15 +40,49 @@ impl Gate {
                 !masks.iter().any(|m| m.contains(x, y))
             })
             .collect();
-        Self { columns, watched }
+        let size = (width as f32 / CELL as f32, height as f32 / CELL as f32);
+        Self {
+            size,
+            columns,
+            watched,
+        }
+    }
+
+    fn changed(&self, cells: &[u8]) -> Vec<bool> {
+        let cells = cells.iter().zip(&self.watched);
+        cells
+            .map(|(c, watched)| *watched && *c >= CHANGED)
+            .collect()
+    }
+
+    /// Where something moves, without cells that are alone.
+    pub fn places(&self, cells: &[u8]) -> Places {
+        let changed = self.changed(cells);
+        let mut places = Places::default();
+        for i in (0..changed.len()).filter(|i| changed[*i]) {
+            let (x, y) = (i % self.columns, i / self.columns);
+            let rows = y.saturating_sub(1)..=y + 1;
+            let near = rows.flat_map(|y| {
+                (x.saturating_sub(1)..(x + 2).min(self.columns)).map(move |x| (x, y))
+            });
+            let together = near
+                .filter(|(x, y)| changed.get(y * self.columns + x) == Some(&true))
+                .count();
+            if together >= NEIGHBOURS {
+                let (width, height) = self.size;
+                places.add(&Area {
+                    x: x as f32 / width,
+                    y: y as f32 / height,
+                    w: 1.0 / width,
+                    h: 1.0 / height,
+                });
+            }
+        }
+        places
     }
 
     pub fn judge(&self, cells: &[u8]) -> Verdict {
-        let changed: Vec<bool> = cells
-            .iter()
-            .zip(&self.watched)
-            .map(|(c, watched)| *watched && *c >= CHANGED)
-            .collect();
+        let changed = self.changed(cells);
         let count = changed.iter().filter(|c| **c).count();
         let watched = self.watched.iter().filter(|w| **w).count();
         if count as f32 > LIGHT * watched as f32 {
@@ -115,6 +152,25 @@ mod tests {
         // Only the visible half counts for a change of light.
         let right: Vec<_> = (0..40 * 21).map(|i| (i % 40, i / 40)).collect();
         assert_eq!(gate.judge(&cells(&right)), Verdict::Light);
+    }
+
+    #[test]
+    fn places_are_those_of_the_picture() {
+        let of = |areas: &[(f32, f32, f32, f32)]| {
+            let mut places = Places::default();
+            for (x, y, w, h) in areas.iter().copied() {
+                places.add(&Area { x, y, w, h });
+            }
+            places
+        };
+        let gate = Gate::new(640, 480, &[]);
+        // One alone is noise, also beside something that moves.
+        let seen = cells(&[(20, 15), (21, 15), (0, 0), (39, 7), (0, 8)]);
+        assert_eq!(gate.places(&seen), of(&[(0.5, 0.5, 0.05, 1.0 / 30.0)]));
+        assert!(gate.places(&cells(&[])).is_empty());
+        let left = Polygon(vec![[0.0, 0.0], [0.9, 0.0], [0.9, 1.0], [0.0, 1.0]]);
+        let gate = Gate::new(640, 480, &[left]);
+        assert!(gate.places(&seen).is_empty(), "masked");
     }
 
     #[test]

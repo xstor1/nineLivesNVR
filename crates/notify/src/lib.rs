@@ -4,13 +4,15 @@
 //! disturb them. What cannot be sent is dropped after some attempts.
 
 mod follow;
+mod mode;
 mod mqtt;
 mod rules;
 mod send;
 
 pub use follow::{Follower, News, What};
+pub use mode::{LONGEST_PAUSE_MS, Mode};
 pub use mqtt::Link;
-pub use rules::{Message, Rules, trial};
+pub use rules::{Message, Rules, rehearse, trial};
 pub use send::Sender;
 
 use config::Object;

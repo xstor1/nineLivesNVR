@@ -4,7 +4,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use events::{AnalyzerStatus, DetectStatus, Span};
+use events::{AnalyzerStatus, DetectStatus, Movement, PART_MS, Places, Span};
 
 use crate::queue::lock;
 
@@ -56,6 +56,35 @@ impl Times {
     }
 }
 
+/// Where something moved, in parts of ten seconds. Only the last can still grow.
+#[derive(Default)]
+struct Moved(Vec<(i64, Places)>, bool);
+
+/// Parts that wait to be stored. Usually it is one or two.
+const MOST_PARTS: usize = 100;
+
+impl Moved {
+    fn add(&mut self, at: i64, places: &Places) {
+        let full = self.0.len() >= MOST_PARTS;
+        match self.0.last_mut() {
+            Some((start, known)) if (*start..*start + PART_MS).contains(&at) => known.join(places),
+            // Only a clock that jumps all the time could do this.
+            _ if full => return,
+            _ => self.0.push((at, *places)),
+        }
+        self.1 = true;
+    }
+    /// What has changed since the last call.
+    fn take(&mut self) -> Vec<(i64, Places)> {
+        if !std::mem::take(&mut self.1) {
+            return Vec::new();
+        }
+        let all = self.0.clone();
+        self.0.drain(..self.0.len().saturating_sub(1));
+        all
+    }
+}
+
 pub struct CameraState {
     pub name: String,
     status: Mutex<DetectStatus>,
@@ -64,6 +93,7 @@ pub struct CameraState {
     pub busy: Busy,
     /// When somebody looked, and when something moved.
     times: Mutex<[Times; 2]>,
+    movement: Mutex<Moved>,
 }
 
 impl CameraState {
@@ -74,6 +104,7 @@ impl CameraState {
             follow: AtomicBool::new(false),
             busy: Busy::default(),
             times: Mutex::default(),
+            movement: Mutex::default(),
         }
     }
     /// A picture taken at this time was looked at.
@@ -84,7 +115,22 @@ impl CameraState {
             moved.add(at);
         }
     }
+    /// Something moved at these places, if there are any.
+    pub fn moved(&self, at: i64, places: Places) {
+        if !places.is_empty() {
+            lock(&self.movement).add(at, &places);
+        }
+    }
     /// What has to be stored since the last call.
+    pub fn movement(&self) -> impl Iterator<Item = Movement> {
+        let parts = lock(&self.movement).take().into_iter();
+        parts.map(|(time_ms, places)| Movement {
+            camera: self.name.clone(),
+            time_ms,
+            places,
+        })
+    }
+    /// The same for when it was.
     pub fn spans(&self) -> Vec<Span> {
         let mut spans = Vec::new();
         for (times, motion) in lock(&self.times).iter_mut().zip([false, true]) {
@@ -150,6 +196,37 @@ mod tests {
         // The clock was set back.
         camera.watched(100, false);
         assert_eq!(spans(), [(false, 30_000, 30_400), (false, 100, 100)]);
+    }
+
+    #[test]
+    fn places_are_collected_for_ten_seconds() {
+        let camera = CameraState::new("gate");
+        let place = |x| {
+            let mut places = Places::default();
+            places.add(&events::Area {
+                x,
+                y: 0.5,
+                w: 0.1,
+                h: 0.1,
+            });
+            places
+        };
+        let mut both = place(0.1);
+        both.join(&place(0.5));
+        camera.moved(1_000, place(0.1));
+        camera.moved(5_000, Places::default());
+        let stored = || -> Vec<_> { camera.movement().map(|m| (m.time_ms, m.places)).collect() };
+        assert_eq!(stored(), [(1_000, place(0.1))]);
+        assert!(stored().is_empty());
+        // It goes on, and then something new begins.
+        camera.moved(10_999, place(0.5));
+        camera.moved(11_000, place(0.8));
+        assert_eq!(stored(), [(1_000, both), (11_000, place(0.8))]);
+        // A clock that jumps back and forth does not fill the memory.
+        for i in 0..1_000 {
+            camera.moved(if i % 2 == 0 { 50_000 } else { 20_000 }, place(0.1));
+        }
+        assert_eq!(stored().len(), MOST_PARTS);
     }
 
     #[test]

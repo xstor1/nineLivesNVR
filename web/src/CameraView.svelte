@@ -1,8 +1,10 @@
 <script lang="ts">
   import { untrack } from "svelte";
-  import { getEvent, getEvents, getMarks, getRanges, type Camera, type Found, type Mark, type Overview, type Page } from "./api.ts";
+  import { getEvent, getEvents, getMarks, getMotion, getRanges, type Camera, type Found, type Mark, type Overview, type Page } from "./api.ts";
+  import AreaPicker from "./AreaPicker.svelte";
   import Cat from "./Cat.svelte";
   import {
+    choiceAddress,
     choiceQuery,
     hasRecording,
     isDoubtful,
@@ -23,12 +25,15 @@
   import type { LiveState } from "./live.ts";
   import LiveVideo from "./LiveVideo.svelte";
   import Moment from "./Moment.svelte";
+  import PartResults from "./PartResults.svelte";
+  import { motionText, nextMotion, type Part, REACH, reach } from "./motion.ts";
   import { time } from "./now.svelte.ts";
   import { numberKeys } from "./numbers.ts";
   import Picture from "./Picture.svelte";
   import Player from "./Player.svelte";
   import SaveBar from "./SaveBar.svelte";
   import { around, aroundEvent, fitting, type Grip, moveEnd, moveStart } from "./save.ts";
+  import { keepSpot, spotName } from "./spot.ts";
   import { isOffline, lastSeen, offlineSince, present, summary, trouble } from "./status.ts";
   import TimeBar from "./TimeBar.svelte";
   import {
@@ -45,6 +50,7 @@
     when,
   } from "./time.ts";
   import TimePanel from "./TimePanel.svelte";
+  import { beside, togetherLink } from "./together.ts";
   import Turning from "./Turning.svelte";
   import { isWhole, toggleAt, WHOLE, zoomAt, zoomText } from "./zoom.ts";
   import Zoomed from "./Zoomed.svelte";
@@ -230,9 +236,66 @@
       clearInterval(timer);
     };
   });
+
+  /** Motion is searched in a part of the picture, which may still have to be drawn. */
+  let picking = $state(false);
+  let part = $state.raw<Part>();
+  let motion = $state.raw<{ camera: string; part: Part; ranges: Range[]; since_ms: number | null }>();
+  const moved = $derived(motion && motion.camera === name && motion.part === part ? motion : undefined);
+  $effect.pre(() => {
+    void name;
+    endSearch();
+  });
+  function endSearch() {
+    picking = false;
+    part = undefined;
+  }
+  let partBox = $state<HTMLElement>();
+  function drawPart() {
+    zoom = WHOLE;
+    picking = true;
+    turning = false;
+    // On a phone, the button is far below the picture.
+    if ((box?.getBoundingClientRect().top ?? 0) < 0) window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+  const toggleSearch = () => (picking || part ? endSearch() : drawPart());
+  $effect(() => {
+    const [camera, wanted, a, b] = [name, part, from, to];
+    if (!wanted || !detected) return;
+    let active = true;
+    const load = async () => {
+      const found = await getMotion(camera, wanted, [a, b]).catch(() => undefined);
+      if (active && found) motion = { camera, part: wanted, ...found };
+    };
+    const first = setTimeout(load, motion?.part === wanted ? 150 : 0);
+    const timer = setInterval(() => b > time.now && !document.hidden && load(), 10_000);
+    return () => {
+      active = false;
+      clearTimeout(first);
+      clearInterval(timer);
+    };
+  });
+  async function stepMotion(direction: 1 | -1) {
+    const [camera, wanted] = [name, part];
+    if (!wanted || (live && direction > 0)) return;
+    const id = ++stepping;
+    const [a, b] = reach(at, direction, time.now);
+    const found = b > a ? await getMotion(camera, wanted, [a, b]).catch(() => undefined) : { ranges: [] };
+    if (id !== stepping || camera !== name || wanted !== part) return;
+    if (!found) return say("The motion cannot be read right now. Try again in a moment.");
+    const ms = nextMotion(found.ranges, at, direction);
+    if (ms === undefined) return say(`Nothing moved there in the ${REACH / DAY} days ${direction > 0 ? "after" : "before"} this.`);
+    playing = true;
+    void play(ms - LEAD, { quiet: true });
+  }
+
+  /** What is on the bar: events, or motion while it is searched. */
+  const bars = $derived<Mark[]>(
+    part && detected ? (moved?.ranges ?? []).map(([from_ms, to_ms]) => ({ from_ms, to_ms, count: 1, objects: [], sure: true })) : marks,
+  );
   /** A mark on the bar is a few points wide, so what is close to it means it. */
   function pick(ms: number) {
-    const begin = markNear(marks, ms, span / 250);
+    const begin = markNear(bars, ms, span / 250);
     void play(begin === undefined ? ms : begin - LEAD, { quiet: begin !== undefined });
   }
 
@@ -386,6 +449,8 @@
     }
   }
 
+  /** The same moment on other cameras, too. Live video has a page of its own. */
+  const others = $derived(togetherLink(beside(overview.cameras, camera), live ? now - 60 * SECOND : at));
   const followed = $derived(live ? "" : `/${Math.floor(at)}`);
   function choose(event: MouseEvent, to: string) {
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) return;
@@ -438,16 +503,31 @@
   function trimEnded(grip: Grip) {
     if (repeat && grip !== "end") again();
   }
+  const ALL: Part = { x: 0, y: 0, w: 1, h: 1 };
   /** As large as the camera sends it, and never squeezed. */
-  async function picture(): Promise<Blob | undefined> {
+  async function picture(of: Part = ALL, quality = 0.95, longest = Infinity): Promise<Blob | undefined> {
     const videos = [...(box?.querySelectorAll<HTMLVideoElement>(".screen video") ?? [])];
     const video = videos.findLast((v) => v.videoWidth > 0 && v.readyState >= 2);
     if (!video) return undefined;
     const canvas = document.createElement("canvas");
-    canvas.width = shape ? Math.round(video.videoHeight * shape) : video.videoWidth;
-    canvas.height = video.videoHeight;
-    canvas.getContext("2d")?.drawImage(video, 0, 0, canvas.width, canvas.height);
-    return new Promise((done) => canvas.toBlob((blob) => done(blob ?? undefined), "image/jpeg", 0.95));
+    const [w, h] = [video.videoWidth, video.videoHeight];
+    const [width, height] = [(shape ? h * shape : w) * of.w, h * of.h];
+    const scale = Math.min(longest / Math.max(width, height), 1);
+    [canvas.width, canvas.height] = [Math.max(Math.round(width * scale), 1), Math.max(Math.round(height * scale), 1)];
+    canvas.getContext("2d")?.drawImage(video, of.x * w, of.y * h, of.w * w, of.h * h, 0, 0, canvas.width, canvas.height);
+    return new Promise((done) => canvas.toBlob((blob) => done(blob ?? undefined), "image/jpeg", quality));
+  }
+  /** Whatever is in the drawn part, on all cameras. Nobody has to have detected it. The model sees it small anyway. */
+  async function findAlike() {
+    const blob = part && (await picture(part, 0.9, 1024));
+    if (!blob) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const spot = spotName(name, live ? now : at);
+      keepSpot(spot, String(reader.result));
+      location.hash = `#events${choiceAddress({ objects: [], cameras: [], spot })}`;
+    };
+    reader.readAsDataURL(blob);
   }
 
   function toggleFullscreen() {
@@ -470,6 +550,7 @@
     if (event.key === "Escape") {
       if (panel) panel = false;
       else if (chosen) closeSave();
+      else if (picking || part) endSearch();
       else if (!isWhole(zoom)) zoom = WHOLE;
       else if (!document.fullscreenElement) location.hash = origin;
       return;
@@ -481,8 +562,9 @@
     else if (press === "arrowright") void play(at + 10 * SECOND, { quiet: true });
     else if (press === "," && !live) player?.step(-1);
     else if (press === "." && !live) player?.step(1);
-    else if (press === "p") void step(-1);
-    else if (press === "n") void step(1);
+    else if (press === "p") void (part && detected ? stepMotion(-1) : step(-1));
+    else if (press === "n") void (part && detected ? stepMotion(1) : step(1));
+    else if (press === "a" && camera.newest_ms !== null) toggleSearch();
     else if (press === "z") zoom = toggleAt(zoom, [0.5, 0.5]);
     else if (press === "+" || press === "=") zoom = zoomAt(zoom, 1.4, [0.5, 0.5]);
     else if (press === "-") zoom = zoomAt(zoom, 1 / 1.4, [0.5, 0.5]);
@@ -526,6 +608,9 @@
   {/snippet}
   {#snippet actions()}
     {#if detected}<a class="button desk" href="#events?camera={name}">Events</a>{/if}
+    {#if overview.cameras.length > 1 && camera.newest_ms !== null}
+      <a class="button icon desk" href={others} aria-label="Play with other cameras" title="Play with other cameras"><Icon name="together" /></a>
+    {/if}
     {#if camera.sound}
       <button
         class="button icon"
@@ -559,6 +644,17 @@
       disabled={camera.newest_ms === null}
       onclick={openSave}><Icon name="save" /></button
     >
+    {#if camera.newest_ms !== null}
+      <button
+        class="button icon desk"
+        type="button"
+        aria-label="Search a part of the picture"
+        title="Search a part of the picture"
+        aria-pressed={picking || part !== undefined}
+        disabled={live && offline}
+        onclick={toggleSearch}><Icon name="area" /></button
+      >
+    {/if}
     <button class="button icon" type="button" aria-label="Full screen" title="Full screen" onclick={toggleFullscreen}>
       <Icon name="full" />
     </button>
@@ -613,7 +709,18 @@
             {#if connecting && before !== undefined && small !== "unsupported"}<Glimpse camera={name} at={before} />{/if}
           {/if}
           {#if glimpsed !== undefined}<Glimpse camera={name} at={glimpsed} />{/if}
+          {#if part && !picking}<AreaPicker ratio={shape} {part} />{/if}
         </Zoomed>
+        {#if picking}
+          <AreaPicker
+            ratio={shape}
+            {part}
+            onpick={(drawn) => {
+              part = drawn;
+              picking = false;
+            }}
+          />
+        {/if}
       {/if}
       {#if connecting && glimpsed === undefined}
         <p class="message">
@@ -641,7 +748,46 @@
     </div>
     {#if fullscreen}{@render notice(true)}{/if}
 
-    {#if detected}
+    {#if picking || part}
+      <div class="about">
+        <p role="status">
+          {#if picking}
+            <b>Draw over a part of the picture</b>
+            <span class="mute small words">or tap one place, to see when something moved, came or went there</span>
+          {:else}
+            <b>{detected ? "Motion in this part" : "This part"}</b>
+            <span class="mute small words"
+              >{!detected
+                ? "Motion is known only for cameras with detection"
+                : moved
+                  ? motionText(moved.ranges, range, moved.since_ms, now)
+                  : "Searching…"}</span
+            >
+          {/if}
+        </p>
+        {#if !picking}
+          <button class="button desk" type="button" onclick={drawPart}>Draw again</button>
+          {#if overview.analyzer?.search}
+            <button class="button desk" type="button" aria-label="Find what looks like this" title="Find what looks like this, on all cameras" onclick={findAlike}
+              ><Icon name="similar" size={18} />Find similar</button
+            >
+          {/if}
+          {#if detected}
+            <button class="button" type="button" aria-label="Previous motion" onclick={() => stepMotion(-1)}><Icon name="back" size={18} /></button>
+            <button class="button" type="button" aria-label="Next motion" disabled={live} onclick={() => stepMotion(1)}
+              ><Icon name="next" size={18} /></button
+            >
+          {/if}
+        {/if}
+        <button class="button" type="button" aria-label="End the search" title="End the search" onclick={endSearch}><Icon name="close" size={18} /></button>
+      </div>
+      {#if !picking}
+        <div class="next">
+          <button class="button" type="button" onclick={() => partBox?.scrollIntoView({ behavior: "smooth", block: "start" })}>Show pictures</button>
+          {#if overview.analyzer?.search}<button class="button" type="button" onclick={findAlike}>Find similar</button>{/if}
+        </div>
+      {/if}
+    {:else if detected}
       <div class="about">
         <p>
           {#if event}
@@ -729,7 +875,7 @@
           bind:centre
           bind:trimming
           ontrim={trimEnded}
-          marks={marks.map((m) => ({ from: m.from_ms, to: m.to_ms, title: markTitle(m) }))}
+          marks={bars.map((m) => ({ from: m.from_ms, to: m.to_ms, title: part ? "Motion" : markTitle(m) }))}
           onpick={pick}
         />
         {#if chosen}
@@ -764,20 +910,51 @@
           >
         {/each}
       </div>
-      {#if detected}<a class="button events" href="#events?camera={name}">All events of this camera</a>{/if}
+      <div class="more">
+        {#if overview.cameras.length > 1 && camera.newest_ms !== null}<a class="button" href={others}>Side by side</a>{/if}
+        {#if detected}
+          <a class="button" href="#events?camera={name}">All events</a>
+        {/if}
+        {#if camera.newest_ms !== null}
+          <button class="button" type="button" aria-pressed={picking || part !== undefined} disabled={live && offline} onclick={toggleSearch}
+            >Search a part</button
+          >
+        {/if}
+      </div>
     </div>
   </section>
 
-  <nav class="card" aria-label="Cameras" bind:this={strip}>
-    <h2 class="small mute">{live ? "Live now" : `At ${moment(shown, now)}`}</h2>
-    {#each overview.cameras as c, i (c.name)}
-      <a href={addressOf(`${c.name}${followed}`)} aria-current={c.name === name} onclick={(e) => choose(e, c.name)}>
-        <span class="thumb">{#if live}<Picture camera={c} count={overview.cameras.length} tiny />{:else}<Moment camera={c.name} at={shown} />{/if}</span>
-        <span class="name">{c.title}{#if trouble(c, now)}<span class="small red">{isOffline(c) ? "Offline" : trouble(c, now)}</span>{/if}</span>
-        <span class="small mute number" aria-hidden="true">{i + 1}</span>
-      </a>
-    {/each}
-  </nav>
+  {#if part && !picking}
+    {#key part}
+      <div class="results" bind:this={partBox}>
+        <PartResults
+        camera={name}
+        {part}
+        {range}
+        {at}
+        {now}
+        {detected}
+        motion={moved?.ranges}
+        onplay={(ms) => {
+          playing = true;
+          void play(Math.max(ms, 0), { quiet: true });
+          if ((box?.getBoundingClientRect().top ?? 0) < 0) window.scrollTo({ top: 0, behavior: "smooth" });
+        }}
+        />
+      </div>
+    {/key}
+  {:else}
+    <nav class="card" aria-label="Cameras" bind:this={strip}>
+      <h2 class="small mute">{live ? "Live now" : `At ${moment(shown, now)}`}</h2>
+      {#each overview.cameras as c, i (c.name)}
+        <a href={addressOf(`${c.name}${followed}`)} aria-current={c.name === name} onclick={(e) => choose(e, c.name)}>
+          <span class="thumb">{#if live}<Picture camera={c} count={overview.cameras.length} tiny />{:else}<Moment camera={c.name} at={shown} />{/if}</span>
+          <span class="name">{c.title}{#if trouble(c, now)}<span class="small red">{isOffline(c) ? "Offline" : trouble(c, now)}</span>{/if}</span>
+          <span class="small mute number" aria-hidden="true">{i + 1}</span>
+        </a>
+      {/each}
+    </nav>
+  {/if}
 </div>
 
 <style>
@@ -915,7 +1092,7 @@
   .note span + button {
     margin-left: 0;
   }
-  .events {
+  .more {
     display: none;
   }
   .about {
@@ -1099,13 +1276,32 @@
       font-size: 13px;
     }
   }
+  /* Beside the picture there is room for both. */
+  .next {
+    display: none;
+  }
+  .results {
+    display: contents;
+  }
   @media (max-width: 760px) {
+    .next {
+      display: grid;
+      grid-auto-columns: 1fr;
+      grid-auto-flow: column;
+      gap: 8px;
+      padding: 0 13px 12px;
+    }
+    .results {
+      display: block;
+    }
     .desk {
       display: none;
     }
-    .events {
+    .more {
       grid-area: events;
-      display: inline-grid;
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
     }
     .about {
       padding: 10px 14px 0;

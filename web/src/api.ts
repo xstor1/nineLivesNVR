@@ -1,5 +1,8 @@
 import type { ObjectName } from "./events.ts";
+import type { Part as Place } from "./motion.ts";
 import type { Range } from "./time.ts";
+import type { By } from "./home.ts";
+import { bytesOf, spotPicture } from "./spot.ts";
 
 export interface Session {
   app: string;
@@ -84,6 +87,21 @@ export interface Overview {
   } | null;
   /** Events that this person has not seen; at most 100 are counted. */
   new: { until_ms: number; count: number } | null;
+  /** Missing while nobody is told about events. */
+  mode: {
+    away: boolean;
+    since_ms: number;
+    /** Until then only failures are told. */
+    quiet_until_ms: number | null;
+    /** Something depends on whether somebody is at home. */
+    matters: boolean;
+    /** What switches it. */
+    by: By;
+    /** When the last one left, while nobody is at home. */
+    left_ms: number | null;
+    /** The last time that nobody was. */
+    past_ms: [from: number, to: number] | null;
+  } | null;
   /** Parts of recordings can be kept on the server. */
   exports: boolean;
   /** Shares of the computer in use, null while unknown. The disk is that of the recordings. */
@@ -114,6 +132,16 @@ export async function markSeen(until_ms: number): Promise<void> {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ until_ms }),
   });
+}
+
+/** A pause ends at a time, 0 ends it now. */
+export async function setMode(to: { away?: boolean; quiet_until_ms?: number }): Promise<Overview["mode"]> {
+  const response = await request("/api/mode", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(to),
+  });
+  return response.json();
 }
 
 /** Speeds go from -1 to 1. A camera moves for two seconds unless the order comes again. */
@@ -152,6 +180,12 @@ export async function getRanges(camera: string, from: number, to: number): Promi
 export const rangesUrl = (camera: string, from: number, to: number): string =>
   `/api/cameras/${camera}/recordings?${period(from, to)}`;
 
+/** When something moved in a part of the picture. `since_ms` is missing if nothing was ever remembered. */
+export async function getMotion(camera: string, part: Place, [from, to]: Range): Promise<{ ranges: Range[]; since_ms: number | null }> {
+  const place = `x=${part.x}&y=${part.y}&w=${part.w}&h=${part.h}`;
+  return (await request(`/api/cameras/${camera}/motion?${period(from, to)}&${place}`)).json();
+}
+
 export const playlistUrl = (camera: string, from: number, to: number): string =>
   `/api/cameras/${camera}/playlist.m3u8?${period(from, to)}`;
 
@@ -182,7 +216,13 @@ export async function getEvents(
 ): Promise<Page> {
   const values = new URLSearchParams(query);
   for (const [name, value] of Object.entries(more)) if (value) values.set(name, String(value));
-  return (await request(`/api/events?${values}`)).json();
+  const spot = values.get("spot");
+  if (spot === null) return (await request(`/api/events?${values}`)).json();
+  values.delete("spot");
+  const picture = spotPicture(spot);
+  if (!picture) throw new HttpError(410);
+  const headers = { "Content-Type": "image/jpeg" };
+  return (await request(`/api/events/alike?${values}`, { method: "POST", headers, body: bytesOf(picture) })).json();
 }
 
 export const getEvent = async (id: number): Promise<Found> => (await (await request(`/api/events/${id}`)).json()).event;

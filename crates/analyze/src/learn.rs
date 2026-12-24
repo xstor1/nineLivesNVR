@@ -10,6 +10,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -28,6 +29,10 @@ use crate::state::State;
 /// Pictures stored together.
 const AT_ONCE: u32 = 8;
 const IDLE: Duration = Duration::from_secs(1);
+/// `api` takes no larger picture to be compared either.
+const LARGEST_PICTURE: u64 = 1 << 20;
+/// One is looked at in 0.13 s, and at most one other is before it.
+const LOOK_WITHIN: Duration = Duration::from_secs(5);
 /// The web server asks at once, anything slower is broken.
 const PATIENCE: Duration = Duration::from_secs(2);
 /// The model for questions takes 350 MB, but only half a second to load. It is
@@ -37,6 +42,14 @@ const FORGET_AFTER: Duration = Duration::from_secs(300);
 /// Images without the model for searching work as well.
 pub fn wanted(search: &config::Search) -> bool {
     search.enabled && search.model.join("image.onnx").exists()
+}
+
+/// A picture from the web, and where its vector goes.
+type Asked = (Vec<u8>, SyncSender<Result<Vec<f32>>>);
+
+enum Question<'a> {
+    Text(&'a str),
+    Picture(&'a [u8]),
 }
 
 /// Both threads. They never end on their own.
@@ -58,10 +71,13 @@ impl Searching {
             info!("searching is off");
             return Ok(this);
         }
+        // The model for pictures is large, so there is only the one of the learner.
+        let (pictures, asked) = sync_channel::<Asked>(1);
         let learner = Learner {
             path: config.storage.events_db(),
             state: state.clone(),
             stop: this.stop.clone(),
+            asked,
         };
         let listener = listen(&this.socket)?;
         let (images, texts) = (folder.clone(), folder);
@@ -87,6 +103,18 @@ impl Searching {
                     return Ok(Vec::new());
                 };
                 lock(&state.analyzer).search.questions += 1;
+                let question = match question {
+                    Question::Text(text) => text,
+                    Question::Picture(jpeg) => {
+                        let (vector, answer) = sync_channel(1);
+                        let busy = "too many pictures at once";
+                        pictures
+                            .try_send((jpeg.to_vec(), vector))
+                            .ok()
+                            .context(busy)?;
+                        return answer.recv_timeout(LOOK_WITHIN).context(busy)?;
+                    }
+                };
                 let reader = match &mut reader {
                     Some(reader) => reader,
                     none => none.insert(open()?),
@@ -125,6 +153,7 @@ struct Learner {
     path: PathBuf,
     state: Arc<State>,
     stop: Arc<AtomicBool>,
+    asked: Receiver<Asked>,
 }
 
 impl Learner {
@@ -132,14 +161,24 @@ impl Learner {
         self.stop.load(Ordering::Relaxed)
     }
 
-    fn sleep(&self, time: Duration) {
+    /// Waits, and meanwhile looks at what somebody asks about.
+    fn rest(&self, time: Duration, look: &mut impl FnMut(&[u8]) -> Result<Vec<f32>>) {
         let until = Instant::now() + time;
         while !self.stopping() {
             let left = until.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return;
+            match self
+                .asked
+                .recv_timeout(left.min(Duration::from_millis(100)))
+            {
+                // Whoever asked may have given up.
+                Ok((jpeg, answer)) => drop(answer.try_send(look(&jpeg))),
+                Err(_) if left.is_zero() => return,
+                Err(RecvTimeoutError::Timeout) => {}
+                // Nobody can ask any more, which is no reason to be busy.
+                Err(RecvTimeoutError::Disconnected) => {
+                    std::thread::sleep(left.min(Duration::from_millis(100)));
+                }
             }
-            std::thread::sleep(left.min(Duration::from_millis(100)));
         }
     }
 
@@ -158,7 +197,7 @@ impl Learner {
         while !self.stopping() {
             if let Err(e) = self.learn(&source, &mut look) {
                 warn!("cannot prepare events for searching: {e:#}");
-                self.sleep(Duration::from_secs(10));
+                self.rest(Duration::from_secs(10), &mut look);
             }
         }
         Ok(())
@@ -175,7 +214,7 @@ impl Learner {
             let pictures = events.pictures(AT_ONCE)?;
             lock(&self.state.analyzer).search.waiting = events.pictures_waiting()?;
             if pictures.is_empty() {
-                self.sleep(IDLE);
+                self.rest(IDLE, look);
                 continue;
             }
             let mut done = Vec::new();
@@ -197,7 +236,7 @@ impl Learner {
                 }
                 done.push((picture, vector.ok()));
                 // At most half of one processor thread, however much waits.
-                self.sleep(took);
+                self.rest(took, look);
             }
             events.understood(&done)?;
         }
@@ -225,30 +264,37 @@ fn asked(listener: &UnixListener, within: Duration) -> bool {
     !matches!(poll(&mut waiting, Some(&within)), Ok(0))
 }
 
-/// One question at a time: text up to the end of the stream, then JSON back.
+/// One question at a time: a text or a JPEG up to the end of the stream, then JSON back.
 /// `read` gets nothing when nobody has asked for the time `quiet`.
 fn answer(
     listener: &UnixListener,
     stop: &AtomicBool,
     quiet: Duration,
-    mut read: impl FnMut(Option<&str>) -> Result<Vec<f32>>,
+    mut read: impl FnMut(Option<Question<'_>>) -> Result<Vec<f32>>,
 ) {
-    let one =
-        |stream: &mut UnixStream, read: &mut dyn FnMut(Option<&str>) -> Result<_>| -> Result<()> {
-            stream.set_read_timeout(Some(PATIENCE))?;
-            stream.set_write_timeout(Some(PATIENCE))?;
-            let mut question = String::new();
+    let one = |stream: &mut UnixStream,
+               read: &mut dyn FnMut(Option<Question<'_>>) -> Result<_>|
+     -> Result<()> {
+        stream.set_read_timeout(Some(PATIENCE))?;
+        stream.set_write_timeout(Some(PATIENCE))?;
+        let mut question = Vec::new();
+        (&mut *stream)
+            .take(LARGEST_PICTURE)
+            .read_to_end(&mut question)?;
+        let answer: Result<Vec<f32>> = if question.starts_with(&[0xff, 0xd8]) {
+            read(Some(Question::Picture(&question)))
+        } else {
             // A letter has four bytes at most.
-            let most = 4 * LONGEST_QUESTION as u64;
-            (&mut *stream).take(most).read_to_string(&mut question)?;
-            let answer: Result<Vec<f32>> = read(Some(&question));
-            let answer = match answer {
-                Ok(vector) => json!({ "vector": vector }),
-                Err(e) => json!({ "error": format!("{e:#}") }),
-            };
-            stream.write_all(answer.to_string().as_bytes())?;
-            Ok(())
+            question.truncate(4 * LONGEST_QUESTION);
+            read(Some(Question::Text(std::str::from_utf8(&question)?)))
         };
+        let answer = match answer {
+            Ok(vector) => json!({ "vector": vector }),
+            Err(e) => json!({ "error": format!("{e:#}") }),
+        };
+        stream.write_all(answer.to_string().as_bytes())?;
+        Ok(())
+    };
     loop {
         if !asked(listener, quiet)
             && let Err(e) = read(None)
@@ -320,10 +366,12 @@ mod tests {
         };
         fill();
         let state: Arc<State> = Arc::default();
+        let (pictures, asked) = sync_channel::<Asked>(1);
         let learner = Learner {
             path: path.clone(),
             state: state.clone(),
             stop: Arc::default(),
+            asked,
         };
         let stop = learner.stop.clone();
         let thread = std::thread::spawn(move || {
@@ -347,6 +395,14 @@ mod tests {
         fill();
         waits_for(|| understood() == 4);
         assert_eq!(lock(&state.analyzer).search.unreadable, 2);
+        // Somebody asks about a picture while there is nothing to do.
+        let ask = |jpeg: &[u8]| {
+            let (vector, answer) = sync_channel(1);
+            pictures.send((jpeg.to_vec(), vector)).unwrap();
+            answer.recv_timeout(Duration::from_secs(10)).unwrap()
+        };
+        assert_eq!(ask(&[7]).unwrap(), [1.0, 0.0]);
+        assert!(ask(&[0]).is_err());
         stop.store(true, Ordering::Relaxed);
         thread.join().unwrap();
         let events = Events::open(&path).unwrap();
@@ -374,9 +430,13 @@ mod tests {
         let thread = std::thread::spawn(move || {
             let mut rests = 0;
             answer(&listener, &stop, Duration::from_millis(50), |question| {
-                let Some(question) = question else {
-                    rests += 1;
-                    return Ok(vec![]);
+                let question = match question {
+                    None => {
+                        rests += 1;
+                        return Ok(vec![]);
+                    }
+                    Some(Question::Picture(jpeg)) => return Ok(vec![-(jpeg.len() as f32)]),
+                    Some(Question::Text(text)) => text,
                 };
                 if question == "rests" {
                     return Ok(vec![rests as f32]);
@@ -396,6 +456,7 @@ mod tests {
         assert_eq!(ask("café".as_bytes()), r#"{"vector":[4.0]}"#);
         assert_eq!(ask(b""), r#"{"error":"empty"}"#);
         assert_eq!(ask(&[0xff, 0xfe]), "", "not a text");
+        assert_eq!(ask(&[0xff, 0xd8, 0xff, 0]), r#"{"vector":[-4.0]}"#);
         assert_eq!(ask(b"cat"), r#"{"vector":[3.0]}"#);
         let rests = || -> serde_json::Value { serde_json::from_str(&ask(b"rests")).unwrap() };
         let before = rests()["vector"][0].as_f64().unwrap();

@@ -37,6 +37,21 @@ each object. Home Assistant finds the cameras by itself. Switching detection ove
 until somebody needs it: it would be a way around the login. The connection is not encrypted, so the broker belongs into
 the local network.
 
+**Home and away is a switch on the page, not a setting.** Rules can be for one of them. `nvr api` keeps the switch in
+`mode.json`: as a setting it would restart the analysis each time somebody leaves. A pause of messages lasts a day at most, so
+that nobody forgets one, and never silences failures. MQTT tells the mode but does not change it, for the reason above.
+
+**It can switch by itself, by phones in the network or by a plan of the week.** Others ask the phone where it is, which
+needs an app, a permission and a server outside. Here the server looks into the table of neighbours that its system keeps
+(`/proc/net/arp`) and sends each known phone an empty packet every 15 seconds, so that the system asks whether it is still
+there. Only phones that somebody has added are asked, and the network is not searched. Phones sleep, so only ten minutes
+without an answer count as gone. That time counts only while the router answers as well: otherwise a loose cable would send
+everybody away. It acts only when its own opinion changes, so whoever switches by hand is obeyed until then. How it switches
+and the phones are in `home.json`, for the same reason as the switch.
+
+**A rule is tried on the past before it is saved.** The same conditions run over the events of the last seven days. Whether
+somebody was at home then is not known, so the page says "if nobody had been at home".
+
 **An event can go on.** Somebody who comes back within ten minutes continues the event. Over MQTT that is `resumed`, and
 rules count it as the same event, so nobody is told twice.
 

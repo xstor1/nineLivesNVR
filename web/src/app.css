@@ -127,6 +127,10 @@ select.button {
   background: var(--fill);
   color: var(--ink);
 }
+.button[aria-pressed="true"]:not(.main) {
+  background: var(--fill);
+  border-color: var(--ink);
+}
 .button:disabled {
   opacity: 0.45;
   cursor: default;
@@ -165,6 +169,15 @@ select.button {
 .choice button[aria-pressed="true"] {
   background: var(--card);
   border-color: var(--edge);
+}
+button.link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
 }
 .small {
   font-size: 13px;

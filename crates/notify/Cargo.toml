@@ -16,6 +16,7 @@ config = { path = "../config" }
 events = { path = "../events" }
 index = { path = "../index" }
 rumqttc = { version = "0.25", default-features = false }
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt", "time"] }
 tracing = "0.1"

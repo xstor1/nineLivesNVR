@@ -4,6 +4,14 @@ import type { ObjectName } from "./events.ts";
 import { read } from "./settings.ts";
 import type { Patch } from "./setup.ts";
 
+/** Whether it matters if somebody is at home. */
+export type When = "always" | "home" | "away";
+export const WHEN: [When, string][] = [
+  ["always", "Always"],
+  ["away", "When away"],
+  ["home", "When at home"],
+];
+
 /** As the server shows it, without the address and the token. */
 export interface Rule {
   name: string;
@@ -15,6 +23,7 @@ export interface Rule {
   cameras?: string[];
   objects?: ObjectName[];
   zones?: string[];
+  when?: When;
   from?: string;
   to?: string;
   timezone?: string;
@@ -35,6 +44,7 @@ export interface RuleForm {
   cameras: string[];
   objects: ObjectName[];
   zones: string[];
+  when: When;
   hours: boolean;
   from: string;
   to: string;
@@ -60,6 +70,7 @@ export const formOfRule = (r?: Rule): RuleForm => ({
   cameras: r?.cameras ?? [],
   objects: r ? (r.objects ?? []) : ["person"],
   zones: r?.zones ?? [],
+  when: r?.when ?? "always",
   hours: Boolean(r?.from && r.to),
   from: r?.from ?? "22:00",
   to: r?.to ?? "06:00",
@@ -88,6 +99,7 @@ export function patchOfRule(form: RuleForm, place: { web: string; timezone: stri
     cameras: form.cameras,
     objects: form.objects,
     zones: form.zones,
+    when: form.when === "always" ? null : form.when,
     from: form.hours ? form.from : null,
     to: form.hours ? form.to : null,
     timezone: place.timezone,
@@ -102,13 +114,29 @@ export function patchOfRule(form: RuleForm, place: { web: string; timezone: stri
   return patch;
 }
 
+/** Only what decides which events are sent, to try it on the past. Nothing if it is not finished. */
+export function trialOfRule(form: RuleForm, timezone: string): Patch | undefined {
+  const pause = read(form.pause);
+  if (!form.events || (form.hours && !(form.from && form.to)) || !(pause >= 0 && pause <= 1440)) return undefined;
+  return {
+    cameras: form.cameras,
+    objects: form.objects,
+    zones: form.zones,
+    ...(form.hours ? { from: form.from, to: form.to } : {}),
+    timezone,
+    checked: form.checked,
+    pause_s: Math.round(pause * 60),
+  };
+}
+
 /** In one line, what a rule does. `titles` are those of cameras. */
 export function summary(r: Rule, titles: (name: string) => string, many: (o: ObjectName) => string): string {
   const parts: string[] = [];
   if (r.events ?? true) {
     const what = r.objects?.length ? r.objects.map(many).join(", ") : "Everything that is found";
     const where = r.zones?.length ? `in ${r.zones.join(", ")}` : r.cameras?.length ? (r.cameras.length > 3 ? `on ${r.cameras.length} cameras` : `on ${r.cameras.map(titles).join(", ")}`) : "on all cameras";
-    parts.push([what, where, r.from && r.to ? `from ${r.from} to ${r.to}` : ""].filter(Boolean).join(" "));
+    const when = WHEN.find(([name]) => name === r.when && name !== "always")?.[1].toLowerCase() ?? "";
+    parts.push([what, where, when, r.from && r.to ? `from ${r.from} to ${r.to}` : ""].filter(Boolean).join(" "));
   }
   if (r.troubles) parts.push("Failures");
   return parts.join(" · ");

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from "svelte";
-  import { type Found, getEvent, getEvents, HttpError, markSeen, type Overview, type Page, thumbnailUrl } from "./api.ts";
+  import { type Found, getEvent, getEvents, HttpError, markSeen, type Overview, type Page } from "./api.ts";
   import Cat from "./Cat.svelte";
   import {
     byDay,
@@ -9,8 +9,10 @@
     choiceQuery,
     detectionTrouble,
     eventLink,
+    exemplify,
     FITS,
     hasRecording,
+    isCompared,
     isEmpty,
     isDoubtful,
     isGoingOn,
@@ -19,6 +21,7 @@
     merge,
     nameOf,
     namesOf,
+    nearbyQuery,
     OBJECTS,
     platesIn,
     similarLink,
@@ -32,7 +35,9 @@
   import Icon from "./Icon.svelte";
   import { keepList, keptList } from "./listed.svelte.ts";
   import { time } from "./now.svelte.ts";
+  import { spotFrom, spotPicture } from "./spot.ts";
   import { clock, moment } from "./time.ts";
+  import Trail from "./Trail.svelte";
 
   interface Props {
     overview: Overview;
@@ -51,27 +56,71 @@
 
   /** Described events are few or many; the newest are enough to see which it is. */
   const DESCRIBED = 12;
+  /** One or two rows. */
+  const NEAR = 8;
 
   const now = $derived(time.now);
   // As text, so that a new but equal choice does not load everything again.
   const query = $derived(choiceQuery(choice, now));
   /** The most similar first instead of the newest. */
   const searching = $derived(isRanked(choice));
-  /** The event that others are compared with. */
-  const like = $derived(choice.text === undefined ? choice.like : undefined);
-  let model = $state.raw<Found>();
+  const kept = untrack(() => keptList(query));
+  let events = $state.raw<Found[]>(kept?.events ?? []);
+  /** Events are compared with examples. */
+  const comparing = $derived(isCompared(choice));
+  const examples = $derived(comparing ? (choice.like ?? []).join() : "");
+  const others = $derived(comparing ? (choice.unlike ?? []).join() : "");
+  const spot = $derived.by(() => {
+    const place = comparing && choice.spot ? spotFrom(choice.spot) : undefined;
+    return place && { ...place, url: spotPicture(choice.spot ?? "") };
+  });
+  /** What is known of the examples, which are not in the list. */
+  let met = $state.raw<ReadonlyMap<number, Found>>(new Map());
+  $effect(() => {
+    const missing = examples.split(",").filter(Boolean).map(Number).filter((id) => !untrack(() => met).has(id));
+    if (missing.length === 0) return;
+    void Promise.all(missing.map((id) => getEvent(id).catch(() => undefined))).then((list) => {
+      met = new Map([...met, ...list.flatMap((e) => (e ? [[e.id, e] as const] : []))]);
+    });
+  });
+  const trail = $derived(
+    examples.split(",").flatMap((id) => met.get(Number(id)) ?? []).toSorted((a, b) => a.start_ms - b.start_ms),
+  );
   /** Nobody has looked at its picture yet, or never will. */
   let unknown = $state(false);
-  $effect(() => {
-    const id = like;
-    model = undefined;
-    if (id !== undefined) getEvent(id).then((e) => id === like && (model = e), () => {});
+
+  /** Seen shortly before and after the examples: by far the most likely to be the same. */
+  let nearby = $state.raw<Found[]>([]);
+  // As text, for the same reason as above.
+  const beside = $derived.by(() => {
+    const seen = trail.map((e): [number, number] => [e.start_ms, e.last_ms]);
+    if (spot) seen.push([spot.ms, spot.ms]);
+    return comparing && seen.length ? nearbyQuery(choice, seen) : "";
   });
+  $effect(() => {
+    const wanted = beside;
+    if (!wanted) return void (nearby = []);
+    let active = true;
+    getEvents(wanted, { limit: 60 }).then((page) => active && (nearby = page.events), () => {});
+    return () => (active = false);
+  });
+  const answered = $derived(new Set([examples, others].join().split(",").filter(Boolean).map(Number)));
+  /** A person is not looked for among cars. What was drawn is no object yet, but what looks most like it is one. */
+  const kinds = $derived(new Set((trail.length ? trail : events.slice(0, 3)).map((e) => e.object)));
+  /** The closest in time first, but shown in the order in which it happened. */
+  const around = $derived.by(() => {
+    const times = [...trail.map((e) => e.start_ms), ...(spot ? [spot.ms] : [])];
+    const far = (e: Found) => Math.min(...times.map((t) => Math.abs(t - e.start_ms)));
+    const open = nearby.filter((e) => !answered.has(e.id) && kinds.has(e.object));
+    return open.toSorted((a, b) => far(a) - far(b)).slice(0, NEAR).toSorted((a, b) => a.start_ms - b.start_ms);
+  });
+  function answer(e: Found, fits?: boolean) {
+    met = new Map([...met, [e.id, e]]);
+    location.replace(`#events${choiceAddress(exemplify(choice, e.id, fits))}`);
+  }
   const impossible = $derived(isEmpty(choice, now));
   const filtered = $derived(choiceAddress(choice) !== "");
 
-  const kept = untrack(() => keptList(query));
-  let events = $state.raw<Found[]>(kept?.events ?? []);
   /** Found since the list was shown. */
   let waiting = $state.raw<Found[]>([]);
   /** Set if there are so many new events that some between them and the list are unknown. */
@@ -90,14 +139,18 @@
     searching
       ? [
           { title: "Described like this", visits: described.map(alone) },
-          { title: "Looks like this", visits: events.map(alone) },
+          { title: "Just before and after", visits: around.map(alone) },
+          {
+            title: "Looks like this",
+            visits: events.filter((e) => !comparing || (!answered.has(e.id) && !around.includes(e))).map(alone),
+          },
         ].filter((g) => g.visits.length)
       : byDay(events, now).map((d) => ({ title: d.title, visits: visits(d.events, apart) })),
   );
   const trouble = $derived(detectionTrouble(overview, now));
   /** The descriptions could not be searched so far. */
   let wordless = $state(false);
-  const vague = $derived(searching && like === undefined && !wordless && !described.length && (events[0]?.likeness ?? 1) < FITS);
+  const vague = $derived(searching && !comparing && !wordless && !described.length && (events[0]?.likeness ?? 1) < FITS);
   const unsearched = $derived(overview.analyzer?.search_waiting ?? 0);
 
   $effect(() => {
@@ -226,7 +279,8 @@
     const field = new FormData(e.currentTarget as HTMLFormElement).get("text");
     question(String(field ?? "").trim() || undefined);
   }
-  const question = (text: string | undefined) => location.replace(`#events${choiceAddress({ ...choice, text, like: undefined })}`);
+  const question = (text: string | undefined) =>
+    location.replace(`#events${choiceAddress({ ...choice, text, like: undefined, unlike: undefined, spot: undefined })}`);
 </script>
 
 <svelte:window
@@ -259,7 +313,7 @@
 {/snippet}
 
 <Header title="Events">
-  {#snippet detail()}{like !== undefined
+  {#snippet detail()}{comparing
       ? "Most similar first"
       : searching
       ? "Closest to the description first"
@@ -291,19 +345,18 @@
   </form>
 {/if}
 
-{#if like !== undefined}
-  <section class="card model" aria-label="Compared with">
-    {#if model}
-      <img src={thumbnailUrl(model)} alt="" />
-      <p>
-        <b>Looks like {nameOf(model)}</b>
-        <span class="small mute">{cameras.get(model.camera)?.title ?? model.camera}, {moment(model.start_ms, now)}</span>
-      </p>
-    {:else}
-      <p class="mute">Similar events</p>
-    {/if}
-    <button class="button icon" type="button" aria-label="End the comparison" title="End the comparison" onclick={() => question(undefined)}><Icon name="close" size={18} /></button>
-  </section>
+{#if comparing}
+  <Trail
+    events={trail}
+    {spot}
+    others={choice.unlike?.length ?? 0}
+    {cameras}
+    {now}
+    link={(e) => eventLink(e, choice)}
+    onremove={(id) => location.replace(`#events${choiceAddress(exemplify(choice, id))}`)}
+    onforget={() => location.replace(`#events${choiceAddress({ ...choice, unlike: undefined })}`)}
+    onclose={() => question(undefined)}
+  />
 {/if}
 
 <Filters {overview} {choice} />
@@ -311,8 +364,10 @@
 {#if loaded !== query && !failed && !searching}
   <p class="hidden" role="status">Loading…</p>
   <div class="grid ghosts" aria-hidden="true">{#each { length: 12 } as _, i (i)}<div class="card ghost"></div>{/each}</div>
-{:else if loaded !== query && !failed}
+{:else if loaded !== query && !failed && !(comparing && groups.length)}
   <p class="mute empty">Searching…</p>
+{:else if comparing && spot && !spot.url}
+  <p class="mute empty">Only the browser in which it was drawn knows this picture. <a class="link" href="#camera/{spot.camera}/{spot.ms}">Draw around it again</a></p>
 {:else if failed && (loaded !== query || !events.length)}
   <p class="mute empty">
     {unknown
@@ -364,7 +419,12 @@
                 {cameras.has(first.camera) ? "The recording has been deleted" : "This camera has been removed"}
               </span>
             {/if}
-            {#if overview.analyzer?.search}
+            {#if comparing}
+              <div class="answers">
+                <button class="button" type="button" onclick={() => answer(visit.best, true)}>Same</button>
+                <button class="button" type="button" onclick={() => answer(visit.best, false)}>Different</button>
+              </div>
+            {:else if overview.analyzer?.search}
               <a class="like" href={similarLink(visit.best)} title="Events that look like this one" aria-label="Similar events"
                 ><Icon name="similar" size={18} /></a
               >
@@ -490,26 +550,15 @@
       display: none;
     }
   }
-  .model {
-    display: flex;
-    align-items: center;
-    gap: 14px;
-    padding: 10px 14px 10px 10px;
-  }
-  .model img {
-    width: 88px;
-    aspect-ratio: 4 / 3;
-    border-radius: 8px;
-    object-fit: cover;
-  }
-  .model p {
+  .answers {
     display: grid;
-    flex: 1;
-    min-width: 0;
-    margin: 0;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+    padding: 0 12px 12px;
   }
-  .model b {
-    font-weight: 500;
+  .answers .button {
+    height: 38px;
+    padding: 0 6px;
   }
   .gone {
     display: block;
