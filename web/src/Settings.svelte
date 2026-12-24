@@ -7,7 +7,7 @@
   import { missesTrucks, type ObjectName, OBJECTS } from "./events.ts";
   import CameraChoice from "./CameraChoice.svelte";
   import Header from "./Header.svelte";
-  import { KEYS } from "./keys.ts";
+  import KeyList from "./KeyList.svelte";
   import HomeAway from "./HomeAway.svelte";
   import Messages from "./Messages.svelte";
   import { mayLeave, menu, nothing } from "./menu.svelte.ts";
@@ -213,12 +213,7 @@
   </section>
   <section class="card desk">
     <h2>Keyboard shortcuts</h2>
-    <dl>
-      {#each KEYS.flatMap(([, keys]) => keys) as [name, what] (name)}
-        <dt>{name}</dt>
-        <dd>{what}</dd>
-      {/each}
-    </dl>
+    <KeyList />
   </section>
 {:else if !form || !general}
   <p class="mute empty">{problem || "Loading…"}</p>
