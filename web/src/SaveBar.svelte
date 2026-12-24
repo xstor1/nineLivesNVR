@@ -3,7 +3,7 @@
   import { clipUrl, createExport, setExportPicture } from "./api.ts";
   import { copyText } from "./copy.ts";
   import Icon from "./Icon.svelte";
-  import { fileName, lasts, moveEnd, moveStart, refused, SPEEDS } from "./save.ts";
+  import { damagedFor, fileName, lasts, moveEnd, moveStart, refused, SPEEDS } from "./save.ts";
   import { clock, dayName, parseClock, type Range, startOfDay, withClock } from "./time.ts";
 
   interface Props {
@@ -15,6 +15,8 @@
     chosen: Range;
     /** Something was recorded in it, as far as it is known. */
     recorded: boolean;
+    /** Where packets were lost. */
+    damaged: Range[];
     /** The picture on the screen, if there is one. */
     picture: () => Promise<Blob | undefined>;
     /** Exports are possible on this server. */
@@ -27,7 +29,7 @@
     onwhole: (part: Range) => void;
     onclose: () => void;
   }
-  let { camera, title, at, now, chosen = $bindable(), recorded, picture, keeps, repeat, onrepeat, whole, onwhole, onclose }: Props = $props();
+  let { camera, title, at, now, chosen = $bindable(), recorded, damaged, picture, keeps, repeat, onrepeat, whole, onwhole, onclose }: Props = $props();
 
   let note = $state("");
   /** The export that was made last. */
@@ -37,6 +39,7 @@
   let speed = $state(1);
   const length = $derived(chosen[1] - chosen[0]);
   const days = $derived(startOfDay(chosen[0]) !== startOfDay(now) || startOfDay(chosen[1]) !== startOfDay(now));
+  const harm = $derived(damagedFor(damaged, chosen));
   const cannot = $derived(refused(length, recorded, keeps));
   const speeds = $derived(SPEEDS.filter((s) => length / s >= 2000));
   const problem = $derived((keeps && cannot.keep) || (speed === 1 && cannot.download));
@@ -137,7 +140,7 @@
   </div>
   <div class="ends">
     <span class={["small", !kept && (note || problem) ? "red" : "mute"]} role="status">
-      {#if kept}Being kept. <a href="#exports">Show exports</a>{:else}{note || problem || (speed > 1 ? `${lasts(length)} in ${lasts(length / speed)}` : lasts(length))}{/if}
+      {#if kept}Being kept. <a href="#exports">Show exports</a>{:else}{note || problem || (speed > 1 ? `${lasts(length)} in ${lasts(length / speed)}` : lasts(length)) + (harm ? `, picture damaged for ${lasts(harm)}` : "")}{/if}
     </span>
     <button class="button" type="button" title="For somebody who can open this page, too" onclick={copyLink}>{copied ? "Link copied" : "Copy link"}</button>
     <button class="button" type="button" onclick={savePicture}>Save picture</button>

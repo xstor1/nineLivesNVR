@@ -74,6 +74,10 @@ export function refused(ms: number, recorded: boolean, keeps: boolean): { downlo
   };
 }
 
+/** How long the picture is damaged within a part. */
+export const damagedFor = (damaged: Range[], [from, to]: Range): number =>
+  damaged.reduce((sum, [a, b]) => sum + Math.max(Math.min(b, to) - Math.max(a, from), 0), 0);
+
 export function lasts(ms: number): string {
   const seconds = Math.max(Math.round(ms / SECOND), 1);
   if (seconds < 60) return `${seconds} s`;

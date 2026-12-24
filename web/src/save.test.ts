@@ -1,12 +1,18 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { around, aroundEvent, drag, fileName, fitting, lasts, LONGEST, moveEnd, moveStart, refused, snap } from "./save.ts";
+import { around, aroundEvent, damagedFor, drag, fileName, fitting, lasts, LONGEST, moveEnd, moveStart, refused, snap } from "./save.ts";
 
 const now = 10_000_000;
 
 test("a minute around the moment, nothing from the future", () => {
   assert.deepEqual(around(5_000_000, now), [4_970_000, 5_030_000]);
   assert.deepEqual(around(now, now), [now - 60_000, now]);
+});
+
+test("only the damage within the part counts", () => {
+  const damaged: [number, number][] = [[1000, 3000], [5000, 6000], [9000, 9500]];
+  assert.equal(damagedFor(damaged, [2000, 9200]), 1000 + 1000 + 200);
+  assert.equal(damagedFor(damaged, [3000, 5000]), 0);
 });
 
 test("an event is saved with its surroundings", () => {

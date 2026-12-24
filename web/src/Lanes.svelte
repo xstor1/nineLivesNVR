@@ -8,6 +8,8 @@
     camera: string;
     title: string;
     ranges: Range[];
+    /** Recorded, but with something missing in the picture. */
+    damaged: Range[];
     marks: Mark[];
   }
   interface Props {
@@ -36,6 +38,9 @@
     <button type="button" aria-label="{lane.title}, {lane.marks.length} events" onclick={(e) => pick(e, lane.camera)}>
       {#each lane.ranges.filter(seen) as [a, b] (a)}
         <i style:left="{place(a)}%" style:width="{place(b) - place(a)}%"></i>
+      {/each}
+      {#each lane.damaged.filter(seen) as [a, b] (a)}
+        <i class="broken" style:left="{place(a)}%" style:width="{place(b) - place(a)}%" title="Video damaged, {clock(a)}"></i>
       {/each}
       {#each lane.marks.filter((m) => seen([m.from_ms, m.to_ms])) as m (m.from_ms)}
         <b style:left="{place(m.from_ms)}%" style:width="{place(m.to_ms) - place(m.from_ms)}%" title="{markTitle(m)}, {clock(m.from_ms)}"></b>
@@ -78,6 +83,11 @@
   i {
     height: 2px;
     background: var(--rec);
+  }
+  .broken {
+    height: 10px;
+    min-width: 6px;
+    background: repeating-linear-gradient(135deg, var(--rec) 0 1.5px, transparent 1.5px 4px);
   }
   b {
     top: 5px;

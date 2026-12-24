@@ -22,6 +22,7 @@ export function detailsOf(e: Export, now: number): string {
     e.bytes ? size(e.bytes) : "",
     // Clocks are never quite exact, so less is no news.
     e.missing_ms >= 1000 ? `${lasts(e.missing_ms)} of it could not be saved` : "",
+    e.damaged_ms ? `picture damaged for ${lasts(e.damaged_ms)}` : "",
   ];
   return parts.filter(Boolean).join(" · ");
 }

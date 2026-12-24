@@ -83,6 +83,10 @@ pub struct Writer {
     key_distance: i64,
     fragments: u32,
     lost_packets: i64,
+    /// Packets were lost at this media time and no keyframe came since then.
+    broken_since: Option<i64>,
+    /// Such a time that is over, but not written yet.
+    broken: Option<(i64, i64)>,
     sound: Track,
     /// Times of a clock that nobody sets, for cameras whose own one stands still:
     /// now, and when the current fragment and segment began.
@@ -110,6 +114,8 @@ impl Writer {
             key_distance: 0,
             fragments: 0,
             lost_packets: 0,
+            broken_since: None,
+            broken: None,
             sound: Track::default(),
             now_ms: 0,
             fragment_ms: 0,
@@ -159,6 +165,18 @@ impl Writer {
             .timeline
             .get_or_insert_with(|| Timeline::start(frame.arrival));
         let (decode, display) = timeline.add(frame.arrival);
+        let lost = i64::from(std::mem::take(&mut frame.lost_packets));
+        if lost > 0 {
+            // They were sent after the last picture, which stands still from there on.
+            self.lost_packets += lost;
+            let last = self.pending.as_ref().map_or(decode, |p| p.decode);
+            self.broken_since.get_or_insert(last);
+        }
+        if frame.key
+            && let Some(since) = self.broken_since.take()
+        {
+            self.broken = Some(joined(self.broken, (since, decode)));
+        }
         self.complete_pending(decode);
 
         let started = self.segment_start();
@@ -188,7 +206,6 @@ impl Writer {
             self.samples_start = decode;
             self.fragment_ms = self.now_ms;
         }
-        self.lost_packets += i64::from(frame.lost_packets);
         self.pending = Some(Pending {
             decode,
             display,
@@ -255,6 +272,7 @@ impl Writer {
         }
         self.recent.clear();
         self.sound = Track::default();
+        (self.broken_since, self.broken) = (None, None);
         self.last_key = None;
         self.key_distance = 0;
     }
@@ -372,6 +390,19 @@ impl Writer {
         s.media_duration += duration;
         s.duration_ms = to_ms(s.media_duration);
         s.lost_packets += std::mem::take(&mut self.lost_packets);
+        let end = s.media_start + s.media_duration;
+        let goes_on = self.broken_since.map(|since| (since, end));
+        for (from, to) in self.broken.take().into_iter().chain(goes_on) {
+            // It may have begun or ended in another file.
+            let (from, to) = (from.max(s.media_start), to.min(end));
+            if from < to {
+                let place = |t| to_ms(t - s.media_start);
+                s.damage = Some(joined(s.damage, (place(from), place(to))));
+            }
+        }
+        if s.lost_packets > 0 {
+            s.damage.get_or_insert((0, 0));
+        }
         self.shared.change(s.clone());
         self.shared.wrote(true);
         self.camera.update(|c| c.bytes += data.len() as u64);
@@ -430,6 +461,12 @@ impl Writer {
             },
         })
     }
+}
+
+/// The shortest time that contains both. An empty one does not count.
+fn joined(a: Option<(i64, i64)>, b: (i64, i64)) -> (i64, i64) {
+    a.filter(|a| a.0 < a.1)
+        .map_or(b, |a| (a.0.min(b.0), a.1.max(b.1)))
 }
 
 /// Gives a segment an earlier start. The time is a part of the file name, so that
@@ -556,6 +593,53 @@ pub(crate) mod tests {
         list.iter()
             .map(|s| (s.start_ms - T0, s.duration_ms))
             .collect()
+    }
+
+    /// Plays ten pictures per second with a keyframe every two seconds. Packets are
+    /// lost before the pictures with these numbers.
+    fn with_losses(f: &mut Fixture, frames: usize, gop: usize, lost: &[usize]) -> Vec<Segment> {
+        for i in 0..frames {
+            let mut frame = f.message(i % gop == 0);
+            frame.lost_packets = if lost.contains(&i) { 7 } else { 0 };
+            f.writer.frame(frame);
+            f.pts_ms += 100;
+            f.wait(100);
+        }
+        f.writer.end_run();
+        f.segments()
+    }
+
+    #[test]
+    fn damage_lasts_from_the_last_picture_to_the_next_keyframe() {
+        let told = |lost: &[usize]| {
+            let list = with_losses(&mut Fixture::new(), 200, 20, lost);
+            assert_eq!(times(&list), [(0, 10_000), (10_000, 10_000)]);
+            let told: Vec<_> = list.iter().map(|s| (s.lost_packets, s.damage)).collect();
+            (told[0], told[1])
+        };
+        let whole = (0, None);
+        assert_eq!(told(&[]), (whole, whole));
+        assert_eq!(told(&[25]), ((7, Some((2400, 4000))), whole));
+        assert_eq!(told(&[25, 27, 65]), ((21, Some((2400, 8000))), whole));
+        // Lost just before a keyframe, so only the picture before it stands still.
+        assert_eq!(told(&[40]), ((7, Some((3900, 4000))), whole));
+        // The same, and the keyframe begins the next file.
+        assert_eq!(told(&[100]), ((7, Some((9900, 10_000))), whole));
+        assert_eq!(told(&[101]), (whole, (7, Some((0, 2000)))));
+        // Nothing was there that could be damaged.
+        assert_eq!(told(&[0]), ((7, Some((0, 0))), whole));
+        assert_eq!(told(&[0, 25]), ((14, Some((2400, 4000))), whole));
+    }
+
+    #[test]
+    fn damage_goes_on_in_the_next_file_without_a_keyframe() {
+        let list = with_losses(&mut Fixture::new(), 3500, 100_000, &[2990]);
+        assert_eq!(times(&list), [(0, 300_000), (300_000, 50_000)]);
+        assert_eq!(list[0].damage, Some((298_900, 300_000)));
+        assert_eq!(
+            (list[1].lost_packets, list[1].damage),
+            (0, Some((0, 50_000)))
+        );
     }
 
     #[test]

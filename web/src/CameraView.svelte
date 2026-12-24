@@ -892,6 +892,7 @@
               {now}
               bind:chosen
               recorded={hasVideo(chosen)}
+              damaged={known?.camera === name ? damaged : []}
               {picture}
               {repeat}
               onrepeat={toggleRepeat}

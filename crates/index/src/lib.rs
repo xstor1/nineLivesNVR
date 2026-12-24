@@ -18,7 +18,8 @@ pub const TICKS_PER_S: i64 = 90_000;
 pub const MAX_SEGMENT_MS: i64 = 300_000;
 
 /// Each entry upgrades the database by one version. Never change an old one.
-const MIGRATIONS: &[&str] = &["
+const MIGRATIONS: &[&str] = &[
+    "
     CREATE TABLE segment (
         camera         TEXT    NOT NULL,
         start_ms       INTEGER NOT NULL,
@@ -41,7 +42,12 @@ const MIGRATIONS: &[&str] = &["
         name TEXT PRIMARY KEY,
         json TEXT NOT NULL
     ) WITHOUT ROWID;
-"];
+",
+    "
+    ALTER TABLE segment ADD COLUMN damaged_from_ms INTEGER;
+    ALTER TABLE segment ADD COLUMN damaged_to_ms INTEGER;
+",
+];
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Segment {
@@ -63,6 +69,11 @@ pub struct Segment {
     /// Will not grow any more.
     pub done: bool,
     pub lost_packets: i64,
+    /// Where the picture stands still or falls apart because of that: from the last
+    /// picture before to the next keyframe, in milliseconds since the start. One
+    /// period for all of the file, empty if only a gap before it came of it. Older
+    /// versions did not store it.
+    pub damage: Option<(i64, i64)>,
     pub codec: String,
     pub width: i64,
     pub height: i64,
@@ -75,6 +86,14 @@ impl Segment {
 
     pub fn path(&self, root: &Path) -> PathBuf {
         path(root, &self.camera, self.start_ms)
+    }
+
+    /// The time of the damage. All of the file if nothing more is known.
+    pub fn damaged(&self) -> Option<(i64, i64)> {
+        match self.damage {
+            Some((from, to)) => (from < to).then(|| (self.start_ms + from, self.start_ms + to)),
+            None => (self.lost_packets > 0).then(|| (self.start_ms, self.end_ms())),
+        }
     }
 
     /// Whether playback runs from this segment into `next` without a break.
@@ -181,11 +200,12 @@ fn segment(row: &Row<'_>) -> Result<Segment> {
         codec: row.get(10)?,
         width: row.get(11)?,
         height: row.get(12)?,
+        damage: row.get::<_, Option<i64>>(13)?.zip(row.get(14)?),
     })
 }
 
 const COLUMNS: &str = "camera, start_ms, duration_ms, media_start, media_duration, bytes, \
-    init_len, key, done, lost_packets, codec, width, height";
+    init_len, key, done, lost_packets, codec, width, height, damaged_from_ms, damaged_to_ms";
 
 /// Opens a database of this program for its only writer and upgrades it. Each
 /// migration raises the version by one.
@@ -247,7 +267,7 @@ impl Index {
         let tx = self.conn.transaction()?;
         {
             let mut insert = tx.prepare_cached(&format!(
-                "INSERT OR REPLACE INTO segment ({COLUMNS}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)"
+                "INSERT OR REPLACE INTO segment ({COLUMNS}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
             ))?;
             for s in segments {
                 insert.execute(params![
@@ -264,6 +284,8 @@ impl Index {
                     s.codec,
                     s.width,
                     s.height,
+                    s.damage.map(|d| d.0),
+                    s.damage.map(|d| d.1),
                 ])?;
             }
         }
@@ -571,6 +593,32 @@ mod tests {
         let (_dir, i) = index(&[lost(100, 7), lost(110, 20), lost(120, 3)]);
         assert_eq!(i.lost("a", 110_000).unwrap(), 23);
         assert_eq!(i.lost("b", 0).unwrap(), 0);
+    }
+
+    #[test]
+    fn an_older_index_does_not_know_when_something_was_lost() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("i.db");
+        let old = open(&path, &MIGRATIONS[..1]).unwrap();
+        old.execute_batch(
+            "INSERT INTO segment VALUES ('a', 1000, 500, 0, 9, 9, 1, 1, 1, 7, 'avc1', 2, 2);
+             INSERT INTO segment VALUES ('a', 1500, 500, 0, 9, 9, 1, 1, 1, 0, 'avc1', 2, 2);",
+        )
+        .unwrap();
+        drop(old);
+        let mut i = Index::open(&path).unwrap();
+        let damaged = |i: &Index| -> Vec<_> {
+            let list = i.between("a", 0, 9000).unwrap();
+            list.iter().map(Segment::damaged).collect()
+        };
+        assert_eq!(damaged(&i), [Some((1000, 1500)), None]);
+        let mut known = i.get("a", 1000).unwrap().unwrap();
+        known.damage = Some((100, 300));
+        i.save([&known]).unwrap();
+        assert_eq!(damaged(&i), [Some((1100, 1300)), None]);
+        known.damage = Some((0, 0));
+        i.save([&known]).unwrap();
+        assert_eq!(damaged(&i), [None, None]);
     }
 
     #[test]
