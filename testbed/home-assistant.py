@@ -85,6 +85,8 @@ def add_broker(token):
         step = ask(f"{flows}/{step['flow_id']}", {"next_step_id": "broker"}, token)
     # What has to be there differs from version to version.
     fields = {f["name"]: f.get("default", {}) for f in step["data_schema"] if f.get("required")}
+    if "other_settings" in fields:
+        fields["other_settings"] = {"set_client_cert": False, "set_ca_cert": "off"}
     step = ask(f"{flows}/{step['flow_id']}", fields | {"broker": "127.0.0.1", "port": 1883}, token)
     assert step["type"] == "create_entry", step
 
