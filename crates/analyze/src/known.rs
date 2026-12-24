@@ -41,6 +41,10 @@ const PAST_MS: i64 = 7 * 86_400_000;
 const FIGURE_MOMENTS: usize = 4;
 /// Pictures in one look at an event.
 const MOST_MOMENTS: usize = 6;
+/// Further ones once an event has ended and its face still has no name. With them 33
+/// instead of 22 of 52 people were recognised, see
+/// `docs/reports/2026-12-24-names-for-faces.md`.
+const MORE_MOMENTS: usize = 11;
 /// Closer to each other nothing changes.
 const MOMENT_MS: i64 = 500;
 /// How often it is counted how many events wait.
@@ -204,7 +208,7 @@ fn shared(a: &Area, b: &Area) -> f32 {
 
 /// The moments that promise most: large, whole, and spread over the event. Those that
 /// were looked at before are left out, as the same picture proves nothing new.
-fn moments(event: &Event, points: &[Point], before: &[i64]) -> Vec<(i64, Area)> {
+fn moments(event: &Event, points: &[Point], before: &[i64], most: usize) -> Vec<(i64, Area)> {
     let promise = |a: &Area| {
         let edge = |start: f32, size: f32| start < 0.005 || start + size > 0.995;
         let cut = edge(a.x, a.w) || edge(a.y, a.h);
@@ -216,7 +220,7 @@ fn moments(event: &Event, points: &[Point], before: &[i64]) -> Vec<(i64, Area)> 
     if new(event.best_ms) {
         found.push((event.best_ms, event.area));
     }
-    let parts = MOST_MOMENTS - 1;
+    let parts = most - 1;
     for part in 0..parts {
         let of = |n: usize| n * points.len() / parts;
         let part = &points[of(part)..of(part + 1)];
@@ -274,9 +278,11 @@ struct Ask<P, L, F> {
 }
 
 /// What is known about an event after looking at some more moments. One that cannot
-/// be looked at does not spoil the others.
+/// be looked at does not spoil the others. `more` are only for a face without a name,
+/// and only until it has one.
 fn examine(
     moments: &[(i64, Area)],
+    more: &[(i64, Area)],
     named: &Named,
     before: Look,
     mut ask: Ask<
@@ -293,7 +299,12 @@ fn examine(
     let mut problem = None;
     // Moments with a reading, which count only if the readings are kept.
     let mut read = Vec::new();
-    for (ms, area) in moments {
+    let first = moments.iter().map(|m| (m, false));
+    for ((ms, area), further) in first.chain(more.iter().map(|m| (m, true))) {
+        let nameless = |f: &FaceSeen| f.person.is_none() && f.quality >= MIXED;
+        if further && !faces.best.as_ref().is_some_and(nameless) {
+            break;
+        }
         if votes.settled()
             || faces
                 .best
@@ -624,7 +635,10 @@ impl Observer {
         if self.cameras.contains(&event.camera) {
             self.figuring.store(event.id, Ordering::Relaxed);
             let points = events.points(event.id)?;
-            for (ms, area) in moments(&event, &points, &[]).iter().take(FIGURE_MOMENTS) {
+            for (ms, area) in moments(&event, &points, &[], MOST_MOMENTS)
+                .iter()
+                .take(FIGURE_MOMENTS)
+            {
                 if self.stopping() {
                     // It is seen after the start.
                     return Ok(None);
@@ -693,8 +707,14 @@ impl Observer {
                 _ => Ok(None),
             },
         };
-        let moments = moments(event, &points, &before.moments);
-        examine(&moments, &album.named, before, ask)
+        let first = moments(event, &points, &before.moments, MOST_MOMENTS);
+        let mut more = Vec::new();
+        if person && event.end_ms.is_some() {
+            let mut seen = before.moments.clone();
+            seen.extend(first.iter().map(|(ms, _)| *ms));
+            more = moments(event, &points, &seen, MORE_MOMENTS);
+        }
+        examine(&first, &more, &album.named, before, ask)
     }
 }
 
@@ -741,7 +761,7 @@ mod tests {
                 point(i * 500, 0.8 - i as f32 * 0.02, 0.1 + i as f32 * 0.005)
             })
             .collect();
-        let found = moments(&event(Object::Car), &points, &[]);
+        let found = moments(&event(Object::Car), &points, &[], MOST_MOMENTS);
         assert!(found.len() <= MOST_MOMENTS && found.len() >= 4, "{found:?}");
         // Large and still whole.
         assert_eq!(found[0].0, 19_500);
@@ -749,15 +769,21 @@ mod tests {
         let mut times: Vec<_> = found.iter().map(|(ms, _)| *ms).collect();
         times.sort_unstable();
         assert!(times.windows(2).all(|t| t[1] - t[0] > 500), "{times:?}");
-        assert_eq!(moments(&event(Object::Car), &[], &[]).len(), 1);
+        assert_eq!(
+            moments(&event(Object::Car), &[], &[], MOST_MOMENTS).len(),
+            1
+        );
         let cut = [point(9_000, 0.0, 0.25), point(9_100, 0.4, 0.22)];
-        assert_eq!(moments(&event(Object::Car), &cut, &[])[0].0, 9_100);
+        assert_eq!(
+            moments(&event(Object::Car), &cut, &[], MOST_MOMENTS)[0].0,
+            9_100
+        );
         // The second time only pictures that are new.
-        let again = moments(&event(Object::Car), &points, &times);
+        let again = moments(&event(Object::Car), &points, &times, MOST_MOMENTS);
         assert!(!again.is_empty());
         let near = |ms: i64| times.iter().any(|t| (t - ms).abs() <= 500);
         assert!(again.iter().all(|(ms, _)| !near(*ms)), "{again:?}");
-        assert!(moments(&event(Object::Car), &cut, &[4_100, 9_050]).is_empty());
+        assert!(moments(&event(Object::Car), &cut, &[4_100, 9_050], MOST_MOMENTS).is_empty());
     }
 
     #[test]
@@ -869,7 +895,7 @@ mod tests {
             plate: read,
             face: |_: &Scene| Ok(None),
         };
-        let (first, problem) = examine(&moments, &Named::default(), Look::default(), ask);
+        let (first, problem) = examine(&moments, &[], &Named::default(), Look::default(), ask);
         assert!(problem.is_none());
         assert_eq!((pictures, &first.face), (3, &None));
         assert_eq!(first.moments, [1000, 2000]);
@@ -887,7 +913,7 @@ mod tests {
             plate: read,
             face: |_: &Scene| Ok(None),
         };
-        let (second, _) = examine(&moments[1..], &Named::default(), old, ask);
+        let (second, _) = examine(&moments[1..], &[], &Named::default(), old, ask);
         assert_eq!((pictures, second.moments), (1, vec![500, 1000]));
         // Everything that was read counts, also the next time.
         assert!((second.plate.unwrap().votes - 1.85).abs() < 1e-6);
@@ -911,7 +937,7 @@ mod tests {
                 },
                 face: |_: &Scene| Ok(None),
             };
-            examine(&moments, &Named::default(), Look::default(), ask)
+            examine(&moments, &[], &Named::default(), Look::default(), ask)
         };
         let (found, problem) = look(0.9);
         assert!(problem.is_some());
@@ -991,6 +1017,38 @@ mod tests {
     }
 
     #[test]
+    fn a_face_without_a_name_is_looked_at_more_often() {
+        let at = |ms: i64| (ms, Area::default());
+        let looks = |before: Option<FaceSeen>| {
+            let before = Look {
+                face: before,
+                ..Look::default()
+            };
+            let ask = Ask {
+                picture: |_, _: &Area| Ok(Some(scene())),
+                plate: |_: &Scene| Ok(None),
+                face: |_: &Scene| Ok(None),
+            };
+            let more = [at(2000), at(3000)];
+            let (look, problem) = examine(&[at(1000)], &more, &Named::default(), before, ask);
+            assert!(problem.is_none());
+            look.moments
+        };
+        let nameless = face([1.0, 0.0, 0.0], 0.8);
+        assert_eq!(looks(Some(nameless.clone())), [1000, 2000, 3000]);
+        // It has a name, though not a certain one.
+        let named = FaceSeen {
+            person: Some(1),
+            likeness: 0.3,
+            ..nameless
+        };
+        assert_eq!(looks(Some(named)), [1000]);
+        // Nobody showed a face, or hardly one.
+        assert_eq!(looks(None), [1000]);
+        assert_eq!(looks(Some(face([1.0, 0.0, 0.0], 0.1))), [1000]);
+    }
+
+    #[test]
     fn a_name_given_by_people_is_final() {
         let known = FaceSeen {
             person: Some(1),
@@ -1007,7 +1065,7 @@ mod tests {
             face: |_: &Scene| Ok(None),
         };
         let moments = [(1000, Area::default())];
-        let (look, problem) = examine(&moments, &Named::default(), before, ask);
+        let (look, problem) = examine(&moments, &[], &Named::default(), before, ask);
         assert!(problem.is_none());
         assert_eq!(look.face, Some(known));
     }

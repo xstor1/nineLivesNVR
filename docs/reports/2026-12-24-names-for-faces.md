@@ -69,6 +69,29 @@ copy while the analysis ran were gone within a second, their events stayed, and 
 Whether the 204 names were right is **not known**, nobody has looked. An attempt to tell from other faces of the same minutes
 failed: both people are often there together. New events with several faces were not measured with the new limit.
 
+## More looks for a face without a name
+
+Until now up to six moments of an event were looked at, and that was all, even if the face had no name and was clearer at
+another moment. Now up to 11 more follow once the event has ended, but only if there is a face, it has no name yet, and it
+is not one of the poorest. They stop as soon as it has one.
+
+Measured on the recordings of the home, with the limit of 0.25: the 52 events named by hand, compared only with faces from
+other times, and 130 others taken by chance from those without a name.
+
+| | 52 named by hand: right | wrong | 130 without a name: got one | pictures looked at |
+|---|---|---|---|---|
+| six moments | 22 | 3 | 62 | 895 |
+| **and up to 11 more** | **33** | **4** | **78** | **1309** |
+
+A picture took 0.38 s, mostly to decode it.
+
+Then the finished program and the one before looked again at the same 74 events with people from the last hour, on a private
+copy of the databases. Both found 41 faces. **31 instead of 22 got a name**, none lost it and none got another person's. It took
+184 instead of 165 s.
+
+Not known is how many of the names that people did not give are right, and whether strangers get a name more often: with every
+further look there is one more chance for it. The strangers above are single photographs, so they cannot show that.
+
 ## What this does not show
 
 - Two people, one home and 52 events are few. The limit was chosen on the same faces. The share of strangers was checked
@@ -76,7 +99,8 @@ failed: both people are often there together. New events with several faces were
 - The names were given by the owner and not checked. A wrong one among them would look like a mistake of the program.
 - The strangers are on photographs, not on pictures of security cameras. On those, more strangers got a name
   [before](2026-12-23-plates-and-faces.md), and this was not measured again.
-- **30 of 52 events still have no name.** Up to 16 moments of each event instead of 6 gave 28 right and 1 wrong name when both
-  sides had them. It takes about three times the work and was not built.
+- **15 of 52 events still have no name**, with the limit of 0.25 and more looks. Up to 16 moments for every event were tried
+  before, on both sides, which would have taken about three times the work. Looking more often only where it is needed takes
+  half as much again at most.
 
 The faces are private, so they and the scripts are not in the repository.
