@@ -498,6 +498,8 @@ fn move_back(shared: &Shared, segment: &mut Segment, ms: i64) -> io::Result<()> 
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::time::Instant;
+
     use super::*;
 
     pub(crate) fn info() -> StreamInfo {
