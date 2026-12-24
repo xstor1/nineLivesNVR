@@ -274,7 +274,7 @@ fn words(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use std::io::{Read, Write};
-    use std::net::TcpListener;
+    use std::net::{TcpListener, TcpStream};
 
     use super::*;
 
@@ -295,6 +295,35 @@ mod tests {
             .remove(0)
     }
 
+    fn request(stream: &mut TcpStream) -> Vec<u8> {
+        let mut request = Vec::new();
+        loop {
+            let mut some = [0; 4096];
+            let n = stream.read(&mut some).unwrap();
+            request.extend(&some[..n]);
+            let text = String::from_utf8_lossy(&request).to_lowercase();
+            let Some(end) = request.windows(4).position(|w| w == b"\r\n\r\n") else {
+                assert!(n > 0, "it ended in the middle");
+                continue;
+            };
+            let length = text
+                .lines()
+                .find_map(|l| l.strip_prefix("content-length: "))
+                .map_or(0, |l| l.parse().unwrap());
+            if n == 0 || request.len() >= end + 4 + length {
+                return request;
+            }
+        }
+    }
+
+    fn answer(stream: &mut TcpStream, status: &str) {
+        write!(
+            stream,
+            "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+    }
+
     /// Answers each request with the next status and returns what it got.
     fn server(answers: &'static [&'static str]) -> (u16, std::thread::JoinHandle<Vec<Vec<u8>>>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -302,28 +331,8 @@ mod tests {
         let serve = move || {
             let one = |status: &&str| {
                 let (mut stream, _) = listener.accept().unwrap();
-                let mut request = Vec::new();
-                loop {
-                    let mut some = [0; 4096];
-                    let n = stream.read(&mut some).unwrap();
-                    request.extend(&some[..n]);
-                    let text = String::from_utf8_lossy(&request).to_lowercase();
-                    let Some(end) = request.windows(4).position(|w| w == b"\r\n\r\n") else {
-                        continue;
-                    };
-                    let length = text
-                        .lines()
-                        .find_map(|l| l.strip_prefix("content-length: "))
-                        .map_or(0, |l| l.parse().unwrap());
-                    if n == 0 || request.len() >= end + 4 + length {
-                        break;
-                    }
-                }
-                write!(
-                    stream,
-                    "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                )
-                .unwrap();
+                let request = request(&mut stream);
+                answer(&mut stream, status);
                 request
             };
             answers.iter().map(one).collect()
@@ -429,5 +438,54 @@ mod tests {
         sender.keep(&[]);
         waits.join().unwrap();
         assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn a_message_the_server_cannot_digest_does_not_hold_up_the_others() {
+        const SHORT: Patience = Patience {
+            first: &[Duration::ZERO],
+            then: Duration::from_millis(100),
+            longest: Duration::from_secs(3),
+        };
+        let (port, server) = server(&["500 Broken", "500 Broken"]);
+        let sender = Sender::default();
+        sender.deliver(&message(rule(port, "")), Instant::now(), &SHORT, || 5);
+        server.join().unwrap();
+        // With another attempt nobody would have answered any more.
+        let error = sender.fates()["phone"]["error"].to_string();
+        assert!(error.contains("500"), "{error}");
+    }
+
+    #[test]
+    fn the_newest_and_the_urgent_ones_outlive_a_long_outage() {
+        // It takes connections, but answers only after all messages are there.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let rule = rule(listener.local_addr().unwrap().port(), "");
+        let sender = Sender::default();
+        for number in 0..WAITING + 10 {
+            let message = Message {
+                title: format!("number {number}."),
+                urgent: number == 3,
+                picture: None,
+                ..message(rule.clone())
+            };
+            sender.queue(message, || 5);
+        }
+        let last = format!("number {}.", WAITING + 9);
+        let (mut got, started) = (String::new(), Instant::now());
+        while !got.contains(&last) && started.elapsed() < Duration::from_secs(10) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    stream.set_nonblocking(false).unwrap();
+                    got += &String::from_utf8_lossy(&request(&mut stream));
+                    answer(&mut stream, "200 OK");
+                }
+                Err(_) => std::thread::sleep(Duration::from_millis(10)),
+            }
+        }
+        assert!(got.contains(&last), "the newest is missing");
+        assert!(got.contains("number 3."), "the urgent one is missing");
+        assert!(!got.contains("number 5."), "more waited than may");
     }
 }
