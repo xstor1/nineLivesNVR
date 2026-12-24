@@ -166,7 +166,9 @@ It can also switch **by itself**, under *Home and away* on the same page of sett
 - *By phones*: open this page on each phone in the Wi-Fi at home, enter whose it is and press *Add this device*. Away begins
   when none of them has been in the network for ten minutes, and home within about half a minute after the first one is back.
   There is no app, nothing leaves your network, and it does not matter whether the phone knows where it is. The list tells
-  who is at home, so you see what it is based on.
+  who is at home, so you see what it is based on. If you cannot open the page on a phone, press *Add another phone by its IP
+  address*: on an iPhone it is under *Settings, Wi-Fi*, behind the *i* next to your network, on Android under *Settings,
+  Wi-Fi*, your network.
 - *By a plan*: days and times at which nobody is at home.
 
 If you switch by hand, that holds until somebody comes or the last one leaves, or until the next time in the plan. Whoever

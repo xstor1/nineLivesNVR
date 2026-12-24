@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Found, Overview } from "./api.ts";
-import { alone, countText, rehearsalText, wrongInWeek } from "./home.ts";
+import { alone, countText, isAddress, rehearsalText, wrongInWeek } from "./home.ts";
 import { DAY, HOUR, MINUTE } from "./time.ts";
 
 const NOW = new Date(2026, 11, 23, 17).getTime();
@@ -58,4 +58,9 @@ test("a plan needs days and two times", () => {
   assert.ok(wrongInWeek([{ days: [], from: "22:00", to: "06:00" }]));
   assert.ok(wrongInWeek([{ days: [1], from: "", to: "06:00" }]));
   assert.ok(wrongInWeek([{ days: [1], from: "06:00", to: "06:00" }]));
+});
+
+test("the address of a phone is four numbers with dots", () => {
+  assert.ok([" 192.168.1.20 ", "10.0.0.1"].every(isAddress));
+  assert.ok(!["", "Anna", "192.168.1", "192.168.1.", "192.168.1.256", "fe80::1", "aa:bb:cc:dd:ee:ff", "192.168.1.20:80"].some(isAddress));
 });

@@ -39,6 +39,12 @@ export const DAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 /** The working week, which is what most people begin with. */
 export const FIRST_SPAN: Span = { days: [0, 1, 2, 3, 4], from: "08:00", to: "16:00" };
 
+/** Whether this is an address such as 192.168.1.20. */
+export function isAddress(text: string): boolean {
+  const parts = text.trim().split(".");
+  return parts.length === 4 && parts.every((p) => /^\d{1,3}$/.test(p) && Number(p) <= 255);
+}
+
 /** What would not be accepted. */
 export function wrongInWeek(week: Span[]): string | undefined {
   if (week.some((s) => !s.days.length)) return "Choose at least one day for each time.";
