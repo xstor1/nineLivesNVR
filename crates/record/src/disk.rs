@@ -962,6 +962,38 @@ mod tests {
     }
 
     #[test]
+    fn a_new_index_does_not_cost_what_was_just_recorded() {
+        let mut f = Fixture::new();
+        f.file("a", T0 + 3_600_000, b"");
+        f.file("b", T0, b"");
+        // The index was lost, and only what was recorded since then is in it.
+        let new = T0 + 2 * DAY_S * 1000;
+        f.file("a", new, b"");
+        let row = recover(&f.shared.root, "a", new, None).unwrap().unwrap();
+        f.index.save([&row]).unwrap();
+        f.shared.compare_anew();
+
+        let mut r = f.retention("min_free_gb=1");
+        let checks = Cell::new(0);
+        let full = || {
+            checks.set(checks.get() + 1);
+            Ok(Space {
+                free: if checks.get() > 2 { 2_000_000_000 } else { 0 },
+                all: 9_000_000_000,
+            })
+        };
+        assert_eq!(r.by_free_space(&mut f.index, new, full).unwrap(), None);
+        assert_eq!(f.starts("a"), [2 * DAY_S]);
+
+        // Later the disk has been compared, and there is something older to go.
+        reconcile(&f.shared, &mut f.index, &[]).unwrap();
+        assert_eq!(f.starts("a"), [3600, 2 * DAY_S]);
+        let mut r = f.retention(&format!("max_gb={}", 2.0 * row.bytes as f64 / GB));
+        r.by_size(&mut f.index, new).unwrap();
+        assert_eq!((f.starts("a"), f.starts("b")), (vec![3600, 2 * DAY_S], vec![]));
+    }
+
+    #[test]
     fn oldest_recordings_of_all_cameras_go_first() {
         let mut f = Fixture::new();
         for (camera, s) in [("a", 0), ("b", 5), ("a", 10), ("b", 15)] {

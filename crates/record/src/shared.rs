@@ -158,6 +158,11 @@ impl Shared {
         self.stop.store(true, Ordering::SeqCst);
         self.need_space.raise();
     }
+    /// The index has to be filled from the disk.
+    pub fn compare_anew(&self) {
+        let _ = &self.root;
+    }
+
     pub fn stopping(&self) -> bool {
         self.stop.load(Ordering::SeqCst)
     }
