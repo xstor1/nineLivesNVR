@@ -962,6 +962,48 @@ mod tests {
     }
 
     #[test]
+    fn events_that_cannot_be_read_once_are_not_forgotten() {
+        let mut f = Fixture::new();
+        // Four older than a day, events in the first two.
+        let old = |s: i64| s - 3 * DAY_S;
+        for s in [0, 10, 20, 30] {
+            f.file("a", T0 + old(s) * 1000, b"");
+        }
+        reconcile(&f.shared, &mut f.index, &[]).unwrap();
+        f.analysed(&[old(4), old(14)]);
+        let one = f.index.total_bytes().unwrap() / 4;
+        let now = T0 + 60_000;
+        let limit = |n: i64| {
+            let max = (n * one) as f64 / GB;
+            format!("keep_events_days=30\nbefore_event_s=0\nafter_event_s=0\nmax_gb={max}")
+        };
+        let mut r = f.retention(&limit(3));
+        let (db, aside) = (f.dir.path().join("events.db"), f.dir.path().join("aside"));
+        fs::rename(&db, &aside).unwrap();
+        fs::write(&db, vec![0x55; 8192]).unwrap();
+        r.by_size(&mut f.index, now).unwrap();
+        assert!(r.unknown);
+        // Room is needed all the same.
+        assert_eq!(f.starts("a"), [old(10), old(20), old(30)]);
+
+        fs::rename(&aside, &db).unwrap();
+        r.rules = f.retention(&limit(2)).rules;
+        r.by_size(&mut f.index, now).unwrap();
+        assert_eq!(f.starts("a"), [old(10), old(30)]);
+    }
+
+    #[test]
+    fn nothing_is_chosen_in_a_hurry_at_the_end() {
+        let mut f = Fixture::new();
+        f.file("a", T0 - 3 * DAY_S * 1000, b"");
+        reconcile(&f.shared, &mut f.index, &[]).unwrap();
+        f.analysed(&[4 - 3 * DAY_S]);
+        let mut r = f.retention("keep_events_days=30");
+        f.shared.stop();
+        assert!(r.least(&f.index, T0).unwrap().is_empty());
+    }
+
+    #[test]
     fn oldest_recordings_of_all_cameras_go_first() {
         let mut f = Fixture::new();
         for (camera, s) in [("a", 0), ("b", 5), ("a", 10), ("b", 15)] {
