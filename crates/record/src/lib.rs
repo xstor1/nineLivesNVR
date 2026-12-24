@@ -250,7 +250,6 @@ fn commit_loop(shared: &Arc<Shared>, index: &mut Index, path: &Path) {
         if renewed.is_none_or(|t| t.elapsed() > RENEW_EVERY) && shared.index_was_damaged() {
             renewed = Some(Instant::now());
             if let Err(e) = renew(shared, index, path) {
-                shared.compared();
                 error!("cannot rebuild the index: {e:#}");
             }
         }
@@ -265,23 +264,34 @@ fn commit_loop(shared: &Arc<Shared>, index: &mut Index, path: &Path) {
 /// of its own, because what is recorded now has to be saved meanwhile.
 fn renew(shared: &Arc<Shared>, index: &mut Index, path: &Path) -> Result<()> {
     error!("the index is damaged and will be rebuilt from the recordings");
-    shared.compare_anew();
     disk::put_aside(path)?;
-    *index = Index::open(path)?;
-    let (shared, path): (_, PathBuf) = (shared.clone(), path.to_owned());
-    thread("repair", move || repair(&shared, &path, &[]))?;
-    Ok(())
+    // What a thread says that still has the old one open does not count any more.
+    let comparison = shared.compare_anew();
+    let begin = || {
+        *index = Index::open(path)?;
+        let (shared, path): (_, PathBuf) = (shared.clone(), path.to_owned());
+        thread("repair", move || repair(&shared, &path, &[]))?;
+        Ok(())
+    };
+    let begun = begin();
+    if begun.is_err() {
+        // Nobody compares it now, and a disk without space is worse.
+        shared.compared(comparison);
+    }
+    begun
 }
 
 /// Compares the index with the disk, again after a while if something could not
 /// be read.
 fn repair(shared: &Shared, path: &Path, suspects: &[Segment]) {
     loop {
+        // Before it is opened, so that this never counts for a newer one.
+        let comparison = shared.comparison();
         let result = Index::open(path)
             .map_err(anyhow::Error::from)
-            .and_then(|mut index| disk::reconcile(shared, &mut index, suspects));
+            .and_then(|mut index| disk::reconcile(shared, comparison, &mut index, suspects));
         // Even if it failed: a disk without space is worse than a wrong order.
-        shared.compared();
+        shared.compared(comparison);
         match result {
             Ok(0) => return,
             Ok(unread) => warn!("{unread} recordings could not be read"),

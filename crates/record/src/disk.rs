@@ -131,7 +131,12 @@ fn suspects(index: &Index, root: &Path) -> Result<Vec<Segment>> {
 
 /// Makes the index agree with the files. Runs while recording goes on. Returns
 /// how many files or directories could not be read.
-pub fn reconcile(shared: &Shared, index: &mut Index, suspects: &[Segment]) -> Result<usize> {
+pub fn reconcile(
+    shared: &Shared,
+    comparison: u64,
+    index: &mut Index,
+    suspects: &[Segment],
+) -> Result<usize> {
     let started = Instant::now();
     let (mut added, mut removed, mut unread) = (0, 0, 0);
     for s in suspects {
@@ -202,7 +207,7 @@ pub fn reconcile(shared: &Shared, index: &mut Index, suspects: &[Segment]) -> Re
     let (mut last_hour, mut latest_ms) = (None, i64::MIN);
     for (hour, camera, dir) in hours {
         if last_hour.as_ref() != Some(&hour) {
-            shared.compared_until(latest_ms);
+            shared.compared_until(comparison, latest_ms);
             last_hour = Some(hour);
         }
         let found = adopt(shared, index, camera, &dir)?;
@@ -660,6 +665,10 @@ mod tests {
 
     const T0: i64 = 1_700_000_000_000;
 
+    fn reconcile(shared: &Shared, index: &mut Index, suspects: &[Segment]) -> Result<usize> {
+        super::reconcile(shared, shared.comparison(), index, suspects)
+    }
+
     struct Fixture {
         dir: tempfile::TempDir,
         shared: Arc<Shared>,
@@ -1043,7 +1052,7 @@ mod tests {
         // As far as the disk has been compared, the oldest go as always.
         reconcile(&f.shared, &mut f.index, &[]).unwrap();
         assert_eq!(f.shared.complete_until_ms(), T0 + 3_600_000);
-        f.shared.compared();
+        f.shared.compared(f.shared.comparison());
         assert_eq!(f.starts("a"), [3600, 2 * DAY_S]);
         let mut r = f.retention(&format!("max_gb={}", 2.0 * row.bytes as f64 / GB));
         r.by_size(&mut f.index, new).unwrap();
@@ -1051,6 +1060,24 @@ mod tests {
             (f.starts("a"), f.starts("b")),
             (vec![3600, 2 * DAY_S], vec![])
         );
+    }
+
+    #[test]
+    fn an_older_comparison_says_nothing_about_a_new_index() {
+        let f = Fixture::new();
+        f.file("a", T0, b"");
+        f.file("a", T0 + 3_600_000, b"");
+        let path = f.dir.path().join("recorder.db");
+        let (old, mut old_index) = (f.shared.comparison(), Index::open(&path).unwrap());
+        // It is damaged and replaced while somebody still compares it.
+        put_aside(&path).unwrap();
+        let new = f.shared.compare_anew();
+        super::reconcile(&f.shared, old, &mut old_index, &[]).unwrap();
+        f.shared.compared(old);
+        assert_eq!(f.shared.complete_until_ms(), i64::MIN);
+
+        f.shared.compared(new);
+        assert_eq!(f.shared.complete_until_ms(), i64::MAX);
     }
 
     #[test]

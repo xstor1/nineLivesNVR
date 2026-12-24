@@ -163,16 +163,21 @@ impl Shared {
         self.need_space.raise();
     }
     /// The index is empty and has to be filled from the disk. Until then nobody
-    /// knows what is the oldest.
-    pub fn compare_anew(&self) {
+    /// knows what is the oldest. Returns the number of this comparison.
+    pub fn compare_anew(&self) -> u64 {
         self.complete_until_ms.store(i64::MIN, Ordering::SeqCst);
+        0
     }
-    pub fn compared_until(&self, ms: i64) {
+    /// The number of the comparison that counts.
+    pub fn comparison(&self) -> u64 {
+        0
+    }
+    pub fn compared_until(&self, _comparison: u64, ms: i64) {
         // A comparison of an index that was complete before changes nothing.
         self.complete_until_ms.fetch_max(ms, Ordering::SeqCst);
     }
-    pub fn compared(&self) {
-        self.compared_until(i64::MAX);
+    pub fn compared(&self, comparison: u64) {
+        self.compared_until(comparison, i64::MAX);
     }
     pub fn complete_until_ms(&self) -> i64 {
         self.complete_until_ms.load(Ordering::SeqCst)
