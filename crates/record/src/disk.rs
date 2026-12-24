@@ -1005,6 +1005,108 @@ mod tests {
         assert_eq!(f.starts("a"), [wrong + 11]);
     }
 
+    /// Files of camera a on the disk, whatever the index says.
+    fn on_disk(f: &Fixture, seconds: i64) -> usize {
+        let there = |s: &i64| index::path(&f.shared.root, "a", T0 + s * 1000).exists();
+        (0..seconds).step_by(10).filter(there).count()
+    }
+
+    #[test]
+    fn an_index_that_cannot_be_changed_does_not_stop_freeing() {
+        let mut f = Fixture::new();
+        for s in 0..60 {
+            f.file("a", T0 + s * 10_000, b"");
+        }
+        reconcile(&f.shared, &mut f.index, &[]).unwrap();
+        // Like on a disk that has become read-only.
+        let mut broken = Index::open_read_only(&f.dir.path().join("recorder.db")).unwrap();
+        let mut r = f.retention("min_free_gb=1");
+        let checks = Cell::new(0);
+        let recovers = || {
+            checks.set(checks.get() + 1);
+            Ok(Space {
+                free: if checks.get() % 4 == 0 {
+                    2_000_000_000
+                } else {
+                    0
+                },
+                all: 9_000_000_000,
+            })
+        };
+        assert_eq!(r.by_free_space(&mut broken, T0, recovers).unwrap(), None);
+        assert_eq!(on_disk(&f, 600), 20, "two times 20 are gone");
+        assert_eq!(f.starts("a").len(), 60);
+        // They do not count again when there is a limit for the size.
+        let one = f.index.total_bytes().unwrap() / 60;
+        r.rules = f
+            .retention(&format!("max_gb={}", (21 * one) as f64 / GB))
+            .rules;
+        r.by_size(&mut broken, T0).unwrap();
+        assert_eq!(on_disk(&f, 600), 20);
+        // As soon as the index can be written, they are gone there as well.
+        r.by_size(&mut f.index, T0).unwrap();
+        assert_eq!(f.starts("a").len(), 20);
+    }
+
+    #[test]
+    fn a_disk_that_shows_free_space_later_does_not_lose_more() {
+        let mut f = Fixture::new();
+        for s in 0..90 {
+            f.file("a", T0 + s * 10_000, b"");
+        }
+        reconcile(&f.shared, &mut f.index, &[]).unwrap();
+        let one = f.index.total_bytes().unwrap() / 90;
+        // Btrfs and ZFS show it only after some seconds.
+        let late = || {
+            Ok(Space {
+                free: 0,
+                all: 9_000_000_000,
+            })
+        };
+        let mut r = f.retention(&format!("min_free_gb={}", (30 * one) as f64 / GB));
+        assert_eq!(r.by_free_space(&mut f.index, T0, late).unwrap(), None);
+        assert_eq!(f.starts("a").len(), 50, "two times 20 are enough");
+        assert_eq!(r.by_free_space(&mut f.index, T0, late).unwrap(), None);
+        assert_eq!(f.starts("a").len(), 50, "the same a moment later");
+    }
+
+    #[test]
+    fn a_clock_that_ran_ahead_is_not_forgotten_at_a_start() {
+        let mut f = Fixture::new();
+        let later = 3000 * DAY_S;
+        for s in [0, 10, later, later + 10] {
+            f.file("a", T0 + s * 1000, b"");
+        }
+        reconcile(&f.shared, &mut f.index, &[]).unwrap();
+        f.retention("keep_days=1");
+        // The last recording was already made with the wrong time.
+        let last = T0 + (later + 20) * 1000;
+        let mut r = Retention::new(f.shared.clone(), Some(last));
+        r.by_age(&mut f.index, last + 60_000).unwrap();
+        assert_eq!(f.starts("a"), [0, 10, later, later + 10]);
+        // A day after the jump it is taken for the truth.
+        let now = last + DAY_S * 1000 - 5000;
+        let mut r = Retention::new(f.shared.clone(), Some(now));
+        r.by_age(&mut f.index, now).unwrap();
+        assert_eq!(f.starts("a"), [later + 10]);
+    }
+
+    #[test]
+    fn recordings_of_a_camera_without_a_directory_are_forgotten() {
+        let mut f = Fixture::new();
+        f.file("a", T0, b"");
+        let of = |camera: &str| Segment {
+            camera: camera.into(),
+            start_ms: T0,
+            done: true,
+            ..Segment::default()
+        };
+        f.index.save([&of("b"), &of("z")]).unwrap();
+        reconcile(&f.shared, &mut f.index, &[]).unwrap();
+        assert_eq!(f.starts("a"), [0]);
+        assert_eq!((f.starts("b").len(), f.starts("z").len()), (0, 0));
+    }
+
     #[test]
     fn age_limit_can_differ_between_cameras() {
         let mut f = Fixture::new();
