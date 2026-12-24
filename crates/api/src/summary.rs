@@ -52,9 +52,12 @@ struct Chosen {
     text: String,
 }
 
-/// Question and answer. Locked while the model is asked, one question at a time.
+/// Question and answer.
+type Known = VecDeque<(String, Vec<Chosen>)>;
+
+/// Locked while the model is asked, one question at a time.
 #[derive(Default)]
-pub struct Summaries(Arc<tokio::sync::Mutex<VecDeque<(String, Vec<Chosen>)>>>);
+pub struct Summaries(Arc<tokio::sync::Mutex<Known>>);
 
 /// Events of one kind that follow each other on a camera.
 struct Visit<'a> {
