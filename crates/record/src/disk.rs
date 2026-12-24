@@ -452,14 +452,30 @@ impl Retention {
                 let Some(last) = page.last().map(|s| s.start_ms) else {
                     break;
                 };
-                let mut found = self.unprotected(page, now);
+                let mut found = self.unprotected(page.clone(), now);
                 self.leave_stuck(&mut found);
+                if self.unknown {
+                    // Room is needed now, but the next time may know better, so
+                    // nothing is passed over. Everything before was protected.
+                    if found.is_empty() {
+                        found = page;
+                        self.leave_stuck(&mut found);
+                    }
+                    if found.is_empty() {
+                        break;
+                    }
+                    found.truncate(20);
+                    return Ok(found);
+                }
                 if let Some(first) = found.first() {
                     self.passed.0 = first.start_ms;
                     found.truncate(20);
                     return Ok(found);
                 }
                 self.passed.0 = last + 1;
+            }
+            if self.shared.stopping() {
+                return Ok(Vec::new());
             }
         }
         let mut from = i64::MIN;
@@ -593,6 +609,9 @@ impl Retention {
                 return Ok(None);
             }
             let old = self.least(index, now)?;
+            if old.is_empty() && self.shared.stopping() {
+                return Ok(None);
+            }
             if old.is_empty() {
                 return Ok(Some(format!(
                     "only {:.1} GB free on the recording disk and there are no recordings left to delete",
@@ -986,10 +1005,16 @@ mod tests {
         // Room is needed all the same.
         assert_eq!(f.starts("a"), [old(10), old(20), old(30)]);
 
-        fs::rename(&aside, &db).unwrap();
+        fs::copy(&aside, &db).unwrap();
         r.rules = f.retention(&limit(2)).rules;
         r.by_size(&mut f.index, now).unwrap();
         assert_eq!(f.starts("a"), [old(10), old(30)]);
+
+        // What was found to be protected before is not the first to go.
+        fs::write(&db, vec![0x55; 8192]).unwrap();
+        r.rules = f.retention(&limit(1)).rules;
+        r.by_size(&mut f.index, now).unwrap();
+        assert_eq!(f.starts("a"), [old(10)]);
     }
 
     #[test]
