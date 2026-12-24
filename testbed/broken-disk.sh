@@ -26,6 +26,7 @@ remove_recorder() {
 }
 cleanup() {
   ids="$(docker ps -aq --filter "label=$label")"
+  # shellcheck disable=SC2086 # one word for each container
   [ -z "$ids" ] || docker rm -f $ids >/dev/null
   docker network rm "$id" >/dev/null 2>&1 || true
   for d in "$work"/*.mounted; do umount "$d" 2>/dev/null || true; done
@@ -169,4 +170,5 @@ sleep 30
 check "it records when the disk is back" recording "$root"
 check "the index has every file, with a pause for each of the two starts" complete "$root" "$data" 2
 docker logs "$recorder" 2>&1 | cut -c1-220 | tail -40
-[ "$failures" -eq 0 ] && echo "Result: PASS" || { echo "Result: FAIL ($failures)"; exit 1; }
+[ "$failures" -eq 0 ] || { echo "Result: FAIL ($failures)"; exit 1; }
+echo "Result: PASS"

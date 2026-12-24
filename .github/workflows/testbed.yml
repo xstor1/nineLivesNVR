@@ -24,7 +24,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: shellcheck testbed/broken-disk.sh
-      - run: sudo apt-get install -y -qq btrfs-progs "linux-modules-extra-$(uname -r)"
+      - name: Prepare the kernel
+        run: &kernel |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq btrfs-progs
+          # Slows down the network of a camera. Some kernels have it in a package of its own.
+          sudo modprobe sch_netem || { sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)" && sudo modprobe sch_netem; }
       - run: sudo testbed/broken-disk.sh
   cameras:
     name: Broken cameras
@@ -34,7 +39,8 @@ jobs:
       TESTBED_DATA: /mnt/testbed
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)"
+      - name: Prepare the kernel
+        run: *kernel
       - run: sudo mkdir -p /mnt/testbed && sudo chown "$(id -u)" /mnt/testbed && df -h / /mnt
       - uses: actions/cache@v4
         with:
