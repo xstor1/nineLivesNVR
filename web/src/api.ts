@@ -3,6 +3,7 @@ import type { Part as Place } from "./motion.ts";
 import type { Range } from "./time.ts";
 import type { By } from "./home.ts";
 import { bytesOf, spotPicture } from "./spot.ts";
+import { extended } from "./together.ts";
 
 export interface Session {
   app: string;
@@ -182,6 +183,13 @@ export interface Recorded {
 
 export async function getRecorded(camera: string, from: number, to: number): Promise<Recorded> {
   return (await request(rangesUrl(camera, from, to))).json();
+}
+/** A file that is being written still grows, and its index may be late. */
+const GROWS = 3 * 60_000;
+/** What was recorded in this time, if it is known already how it was at the moment `asked`. */
+export async function getNewer(known: Recorded, camera: string, asked: number, [from, to]: Range): Promise<Recorded> {
+  const since = Math.max(from, asked - GROWS);
+  return since < to ? extended(known, await getRecorded(camera, since, to), since) : known;
 }
 export const getRanges = async (camera: string, from: number, to: number): Promise<Range[]> =>
   (await getRecorded(camera, from, to)).ranges;

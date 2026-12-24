@@ -2,20 +2,37 @@
   /** A small picture of a camera at some moment of the past, following it without haste. */
   import Cat from "./Cat.svelte";
   import { glimpse } from "./Glimpse.svelte";
-  import { inTurn } from "./glimpses.ts";
+  import { untrack } from "svelte";
+  import { due, inTurn } from "./glimpses.ts";
 
   /** With `contain` nothing of the picture is cut off. */
   let { camera, at, contain = false }: { camera: string; at: number; contain?: boolean } = $props();
 
-  /** One picture is large, so a playing recording asks only so often. */
-  const EVERY = 5000;
+  /** Pictures of the same few seconds are the same. */
+  const SAME = 5000;
   /** Whoever drags the time bar wants to see where it stops. */
   const REST = 250;
+  /** A recording that plays is somewhere else before that. */
+  const STANDS = 1500;
 
   let seen = $state(false);
   let url = $state<string>();
   let missing = $state(false);
-  const wanted = $derived(Math.floor(at / EVERY) * EVERY);
+  const round = (ms: number) => Math.floor(ms / SAME) * SAME;
+  let wanted = $state(untrack(() => round(at)));
+  let kept = untrack(() => ({ ms: at, last: at, since: performance.now() }));
+  $effect(() => {
+    const ms = at;
+    const show = () => {
+      kept = { ms, last: ms, since: performance.now() };
+      wanted = round(ms);
+    };
+    if (due(kept, ms, performance.now())) show();
+    kept.last = ms;
+    // Where it stands still, the picture has to be right.
+    const timer = setTimeout(show, STANDS);
+    return () => clearTimeout(timer);
+  });
 
   /** Pictures outside of the list are not loaded. */
   const visible = (node: HTMLElement) => {
@@ -24,9 +41,11 @@
     return () => watch.disconnect();
   };
 
+  /** The overview comes every few seconds, mostly with the same name. */
+  const same = $derived(camera);
   $effect(() => {
     if (!seen) return;
-    const [name, ms] = [camera, wanted];
+    const [name, ms] = [same, wanted];
     let active = true;
     const timer = setTimeout(async () => {
       const found = await inTurn(() => (active ? glimpse(name, ms) : Promise.resolve(undefined))).catch(() => undefined);

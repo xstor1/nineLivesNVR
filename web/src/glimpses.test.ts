@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Glimpses, inTurn, MOST } from "./glimpses.ts";
+import { due, Glimpses, inTurn, MOST } from "./glimpses.ts";
 
 test("a picture stands for its whole part of the recording", () => {
   const all = new Glimpses(() => {});
@@ -55,4 +55,25 @@ test("only two pictures are loaded at once, in the order they were asked for", a
     await all[i];
   }
   assert.deepEqual(started, [0, 1, 2, 3]);
+});
+
+test("small pictures follow a recording that plays without haste, but every jump at once", () => {
+  const loads = (speed: number) => {
+    let kept = { ms: 0, last: 0, since: 0 };
+    let count = 0;
+    for (let now = 250; now <= 60_000; now += 250) {
+      const at = now * speed;
+      if (due(kept, at, now)) {
+        kept = { ms: at, last: at, since: now };
+        count++;
+      } else kept.last = at;
+    }
+    return count;
+  };
+  assert.equal(loads(1), 2);
+  assert.equal(loads(8), 2);
+  const kept = { ms: 100_000, last: 110_000, since: 0 };
+  assert.ok(due(kept, 105_000, 100), "back");
+  assert.ok(due(kept, 200_000, 100), "far ahead");
+  assert.ok(!due(kept, 110_250, 100));
 });
