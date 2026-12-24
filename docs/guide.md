@@ -233,6 +233,7 @@ The page *System* shows processor, memory, disks, graphics card and every camera
 | | |
 |---|---|
 | The page says a camera is not recorded | *Camera setup*, the camera, *Try*. The message says whether the address, the login or the video is wrong |
+| Parts of the time bar are hatched, the picture stands still | Something the camera sent did not arrive. *System* counts lost packets for each camera. Look at its cable, wireless link or switch, or try a lower bitrate in the camera |
 | Recordings have gaps | *System* counts lost packets for each camera. If there are many, the network is at fault, or the camera sends more than it can. Try a lower bit rate, another cable or another port. `left out a broken packet` in the log means that the camera itself sent nonsense |
 | Nothing is detected | Does the camera have a small stream? Is detection on? *System* tells whether the analysis runs |
 | No picture in the live view | Some browsers cannot show H.265. Let the small stream be H.264 |

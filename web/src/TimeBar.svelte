@@ -27,6 +27,8 @@
     /** Live video is on the screen. */
     live?: boolean;
     ranges: Range[];
+    /** Recorded, but with something missing in the picture. */
+    damaged?: Range[];
     /** The ranges are known, so what is missing was not recorded. */
     known: boolean;
     /** The moment under the finger while the bar is being moved. */
@@ -42,7 +44,7 @@
     ontrim?: (grip: Grip) => void;
     onpick: (ms: number) => void;
   }
-  let { camera, ratio = 16 / 9, at, now, span = $bindable(), live = false, ranges, known, preview = $bindable(), marks = [], chosen = $bindable(), centre = $bindable(), trimming = $bindable(), ontrim, onpick }: Props = $props();
+  let { camera, ratio = 16 / 9, at, now, span = $bindable(), live = false, ranges, damaged = [], known, preview = $bindable(), marks = [], chosen = $bindable(), centre = $bindable(), trimming = $bindable(), ontrim, onpick }: Props = $props();
 
   const SHORTEST = 2 * MINUTE;
   /** Width of the small picture above the bar. */
@@ -62,6 +64,7 @@
   const pixels = ([a, b]: Range) => ((place(b) - place(a)) / 100) * width;
   const cut = ([a, b]: Range): Range => [Math.max(a, range[0]), Math.min(b, range[1])];
   const visible = $derived(ranges.filter(([a, b]) => b > range[0] && a < range[1]).map(cut));
+  const broken = $derived(damaged.filter(([a, b]) => b > range[0] && a < range[1]).map(cut));
   const missing = $derived(known ? gaps(ranges, [range[0], Math.min(range[1], now)]) : []);
   const marked = $derived(marks.filter((m) => m.to > range[0] && m.from < range[1]));
   /** What the mouse points at. */
@@ -238,6 +241,9 @@
     {#each visible as part (part[0])}
       <span class="recorded" style:left="{place(part[0])}%" style:width="{place(part[1]) - place(part[0])}%"></span>
     {/each}
+    {#each broken as part (part[0])}
+      <span class="broken" style:left="{place(part[0])}%" style:width="{place(part[1]) - place(part[0])}%"></span>
+    {/each}
     {#if chosen && chosen[1] > range[0] && chosen[0] < range[1]}
       <span class="outside" style:left="0" style:width="{place(chosen[0])}%"></span>
       <span class="outside" style:left="{place(chosen[1])}%" style:right="0"></span>
@@ -306,7 +312,7 @@
     {const nothing = $derived(known && !recordedAt(ranges, hover))}
     <div class="hover" style:left="clamp({BOX / 2}px, {place(hover)}%, 100% - {BOX / 2}px)" style:width="{BOX}px">
       {#if !nothing}<div class="glimpse" style:aspect-ratio={ratio}><Glimpse {camera} at={hover} /></div>{/if}
-      <span>{pointed && `${pointed}, `}{clock(hover, span < 2 * 60 * MINUTE)}{nothing ? ", not recorded" : ""}</span>
+      <span>{pointed && `${pointed}, `}{clock(hover, span < 2 * 60 * MINUTE)}{nothing ? ", not recorded" : recordedAt(damaged, hover) ? ", video damaged" : ""}</span>
     </div>
   {/if}
 </div>
@@ -344,6 +350,12 @@
     min-width: 1px;
     border-radius: 4px;
     background: var(--rec);
+  }
+  .broken {
+    top: 30px;
+    height: 32px;
+    min-width: 4px;
+    background: repeating-linear-gradient(135deg, var(--card) 0 2px, transparent 2px 6px);
   }
   .gap {
     top: 45px;
