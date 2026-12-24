@@ -57,6 +57,7 @@ pub async fn run(app: Shared) {
         every.tick().await;
         turn = turn.wrapping_add(1);
         let config = app.config();
+        app.notices.sender.keep(&config.notify);
         match &config.mqtt {
             Some(settings) if link.as_ref().is_some_and(|l| l.is_for(settings)) => {}
             settings => {
