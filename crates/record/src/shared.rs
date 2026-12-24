@@ -14,6 +14,9 @@ use receive::now_ms;
 
 use crate::rules::Rules;
 
+/// Each one keeps a file open.
+const MOST_CLOSED: usize = 256;
+
 /// What has to be done in the index.
 #[derive(Default)]
 pub struct Changes {
@@ -104,6 +107,8 @@ pub struct Shared {
     owned: Mutex<HashSet<PathBuf>>,
     /// The file each camera is writing, to be synced regularly.
     pub open_files: Mutex<HashMap<String, Arc<File>>>,
+    /// Finished files whose last seconds were not synced yet.
+    closed_files: Mutex<Vec<Arc<File>>>,
     /// Those that are being recorded; they can change at any time.
     pub cameras: Mutex<Vec<Arc<CameraState>>>,
     /// What to keep and for how long. Can change at any time.
@@ -131,6 +136,7 @@ impl Shared {
             changes: Mutex::default(),
             owned: Mutex::default(),
             open_files: Mutex::default(),
+            closed_files: Mutex::default(),
             cameras: Mutex::default(),
             rules: Mutex::new(Arc::new(rules)),
             disk_error: Mutex::default(),
@@ -191,6 +197,22 @@ impl Shared {
     }
     pub fn index_may_finish(&self) -> bool {
         self.index_may_finish.load(Ordering::SeqCst)
+    }
+
+    /// Files that may hold video that is not on the disk yet.
+    pub fn to_sync(&self) -> Vec<Arc<File>> {
+        let mut files = std::mem::take(&mut *lock(&self.closed_files));
+        files.extend(lock(&self.open_files).values().cloned());
+        files
+    }
+    /// Has what was written last synced once more. The kernel alone may take half
+    /// a minute, and a power failure would take all of that.
+    pub fn closed(&self, file: Arc<File>) {
+        let mut files = lock(&self.closed_files);
+        // If the disk is too slow for this, the kernel has to do it.
+        if files.len() < MOST_CLOSED {
+            files.push(file);
+        }
     }
 
     pub fn own(&self, path: PathBuf) {
