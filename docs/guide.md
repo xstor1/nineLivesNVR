@@ -14,7 +14,8 @@ settings for those who prefer a file. What the page saves replaces the same part
 - **Find** in the menu, or `Ctrl K` or `/`, leads anywhere from one field: the name of a camera, a page, `14:30` or
   `gate yesterday 9:05` for a recording, `people last night` for events. Anything else is searched in the pictures.
 - **Look closer:** turn the wheel over the picture of a camera, spread two fingers or press twice. Drag to move. It works
-  live and in recordings; a saved picture is always the whole one.
+  live and in recordings; a saved picture is always the whole one. The wheel and two fingers also work with several cameras,
+  in *Pictures only* and *Side by side*, where pressing a picture opens its camera.
 - **Since you looked last** on the first page shows what is new. Rest the mouse on an event, there or in the list, and its
   recording plays in place. That needs a format your browser can play, as the recording itself does.
 - **Side by side:** the button with four squares, beside the name of a camera, plays the same moment on up to 16 cameras

@@ -8,6 +8,7 @@
   import { numberKeys } from "./numbers.ts";
   import { inGroups, isOffline, present, summary, trouble } from "./status.ts";
   import { clock, wallColumns } from "./time.ts";
+  import Zoomed from "./Zoomed.svelte";
 
   let { overview, groups }: { overview: Overview; groups: string[] } = $props();
   const cameras = $derived(inGroups(overview.cameras, groups));
@@ -64,7 +65,7 @@
   >
     {#each cameras as camera (camera.name)}
       <a class={{ busy: present(camera) }} href="#camera/{camera.name}">
-        <Picture {camera} count={cameras.length} contain />
+        <Zoomed tile><Picture {camera} count={cameras.length} contain /></Zoomed>
         <span class="name">{camera.title}{present(camera) && `: ${present(camera).toLowerCase()}`}</span>
         {#if !isOffline(camera) && trouble(camera, time.now)}<span class="name bad">{trouble(camera, time.now)}</span>{/if}
       </a>
