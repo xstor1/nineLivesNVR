@@ -1,6 +1,6 @@
 <script lang="ts">
   /** What switches between home and away: a hand, the phones in the network, or a plan of the week. */
-  import { type By, BY, DAY_NAMES, FIRST_SPAN, type HomeState, type Span, wrongInWeek } from "./home.ts";
+  import { type By, BY, DAY_NAMES, FIRST_SPAN, type HomeState, isAddress, type Span, wrongInWeek } from "./home.ts";
   import Icon from "./Icon.svelte";
   import { time } from "./now.svelte.ts";
   import { addPhone, changeHome, getHome, removePhone, sentence } from "./setup.ts";
@@ -52,7 +52,7 @@
   function add(e: SubmitEvent) {
     e.preventDefault();
     if (!name.trim()) return void (problem = "Give it a name, such as Anna.");
-    if (other && !address.trim()) return void (problem = "Enter its address in the network.");
+    if (other && !isAddress(address)) return void (problem = "Enter the IP address of the phone: four numbers with dots, such as 192.168.1.20.");
     void run(addPhone({ name: name.trim(), ...(other ? { address: address.trim() } : {}) }), () => {
       [name, address, other] = ["", "", false];
     });
@@ -100,18 +100,32 @@
       {/if}
       {#if (home.here && !mine) || other}
         <form class="row" onsubmit={add}>
-          <input class="input" aria-label="Whose device it is" maxlength="40" placeholder="Whose is it?" bind:value={name} />
+          <label><span class="small mute">Whose phone it is</span><input class="input" maxlength="40" placeholder="Anna" bind:value={name} /></label>
           {#if other}
-            <input class="input" aria-label="Its address" inputmode="decimal" placeholder="192.168.1.20" bind:value={address} />
+            <label
+              ><span class="small mute">IP address of the phone</span><input class="input" inputmode="decimal" placeholder="192.168.1.20" bind:value={address} /></label
+            >
           {/if}
           <button class="button main" type="submit" disabled={busy}>{busy ? "Looking…" : other ? "Add" : "Add this device"}</button>
         </form>
+        {#if other}
+          <div class="small mute where">
+            <p>The phone has to be in the Wi-Fi at home, with its screen on. Its IP address is here:</p>
+            <ul class="plain">
+              <li><b>iPhone:</b> Settings, Wi-Fi, the <i>i</i> next to your network, <i>IP Address</i>.</li>
+              <li><b>Android:</b> Settings, Wi-Fi, your network, <i>IP address</i>. Some phones hide it under <i>Advanced</i> or <i>View more</i>.</li>
+            </ul>
+            <p>It is easier to open this page on the phone itself: then you enter only the name.</p>
+          </div>
+        {:else}
+          <p class="small mute">The name is only for you, to see who is at home. The address of this device is found by itself.</p>
+        {/if}
       {:else if !mine}
-        <p>To add a phone, open this page on it while it is in the Wi-Fi at home.</p>
+        <p>Open this page on each phone that belongs to your home, while it is in the Wi-Fi there. Enter whose it is and press <i>Add this device</i>.</p>
       {:else if home.phones.length === 1}
         <p class="small mute">Add the others as well: open this page on each phone that belongs to your home.</p>
       {/if}
-      <button class="link small" type="button" onclick={() => ([other, problem] = [!other, ""])}>{other ? "Cancel" : "Add another device by its address"}</button>
+      <button class="link small" type="button" onclick={() => ([other, problem] = [!other, ""])}>{other ? "Cancel" : "Add another phone by its IP address"}</button>
     {:else if home.by === "week"}
       {#each week as span, i (i)}
         <div class="row span" role="group" aria-label="Time {i + 1}">
@@ -193,8 +207,24 @@
     min-width: 52px;
     padding: 0 8px;
   }
-  .row > .input {
+  .row label {
+    display: grid;
+    gap: 4px;
+  }
+  .row label .input {
     width: 200px;
+  }
+  form.row {
+    align-items: end;
+  }
+  .where {
+    display: grid;
+    gap: 8px;
+  }
+  .plain li {
+    display: list-item;
+    padding: 2px 0;
+    border: 0;
   }
   .hours .input {
     width: 124px;
@@ -205,6 +235,10 @@
   @media (max-width: 760px) {
     section {
       padding: 16px;
+    }
+    .row label,
+    .row label .input {
+      width: 100%;
     }
     .days {
       display: grid;
