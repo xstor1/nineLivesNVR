@@ -198,3 +198,77 @@ async fn what_came_before_the_connection_broke_is_kept() {
         seen.ended
     );
 }
+
+/// A camera over UDP that goes away right after it was connected to. Returns the
+/// address and how often it was asked for its stream.
+async fn camera_that_goes_away() -> (Stream, Arc<AtomicU32>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let stream = Stream {
+        url: format!("rtsp://{}/main", listener.local_addr().unwrap())
+            .parse()
+            .unwrap(),
+        credentials: None,
+        transport: Transport::Udp,
+        relayed: None,
+    };
+    let asked = Arc::new(AtomicU32::new(0));
+    let count = asked.clone();
+    tokio::spawn(async move {
+        while let Ok((socket, _)) = listener.accept().await {
+            let (from, mut to) = socket.into_split();
+            let mut lines = BufReader::new(from).lines();
+            let (mut method, mut number, mut ports) = <(String, String, String)>::default();
+            while let Ok(Some(line)) = lines.next_line().await {
+                if let Some(n) = line.strip_prefix("CSeq: ") {
+                    number = n.to_owned();
+                } else if let Some((_, p)) = line.split_once("client_port=") {
+                    ports = p.to_owned();
+                } else if line.ends_with("RTSP/1.0") {
+                    method = line.split(' ').next().unwrap_or_default().to_owned();
+                } else if line.is_empty() {
+                    if method == "DESCRIBE" {
+                        count.fetch_add(1, Ordering::Relaxed);
+                    }
+                    if method == "TEARDOWN" || count.load(Ordering::Relaxed) > 1 {
+                        break;
+                    }
+                    let udp = "RTP/AVP/UDP;unicast";
+                    let (more, body) = match method.as_str() {
+                        "DESCRIBE" => ("Content-Type: application/sdp\r\n".to_owned(), SDP),
+                        "SETUP" => (
+                            format!(
+                                "Session: 1\r\nTransport: {udp};client_port={ports};server_port=9000-9001\r\n"
+                            ),
+                            "",
+                        ),
+                        _ => ("Session: 1\r\n".to_owned(), ""),
+                    };
+                    let length = body.len();
+                    let answer = format!(
+                        "RTSP/1.0 200 OK\r\nCSeq: {number}\r\n{more}Content-Length: {length}\r\n\r\n{body}"
+                    );
+                    if to.write_all(answer.as_bytes()).await.is_err() || method == "PLAY" {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    (stream, asked)
+}
+
+#[tokio::test]
+async fn an_old_session_is_waited_for_only_once() {
+    let (stream, asked) = camera_that_goes_away().await;
+    let receiver = Receiver {
+        name: "cam",
+        stream: &stream,
+        format: FrameFormat::MP4,
+        sound: false,
+    };
+    let mut seen = Seen::default();
+    let _ = tokio::time::timeout(Duration::from_secs(10), receiver.run(&mut seen)).await;
+    // Once five seconds for the old session, then an attempt every second.
+    let asked = asked.load(Ordering::Relaxed);
+    assert!(asked >= 4, "asked {asked} times: {:?}", seen.ended);
+}
