@@ -119,6 +119,13 @@ fn question(model: Option<&str>, pictures: &[(&str, &[u8])]) -> Value {
         content.push(json!({ "type": "image_url", "image_url": { "url": url } }));
     }
     let kinds: Vec<_> = Object::ALL.iter().map(|o| o.name()).chain(OTHERS).collect();
+    // The form only cuts off what does not fit. A model that does not know what it may
+    // say calls a dog a person.
+    let instructions = format!(
+        "{} One of: \"{}\".",
+        INSTRUCTIONS.trim_end(),
+        kinds.join("\", \"")
+    );
     let schema = json!({
         "type": "object",
         "properties": {
@@ -130,7 +137,7 @@ fn question(model: Option<&str>, pictures: &[(&str, &[u8])]) -> Value {
     });
     let mut question = json!({
         "messages": [
-            { "role": "system", "content": INSTRUCTIONS },
+            { "role": "system", "content": instructions },
             { "role": "user", "content": content },
         ],
         "temperature": 0,
@@ -559,6 +566,10 @@ mod tests {
         let question = question(Some("small"), &chosen(&sights, None)).to_string();
         assert!(question.contains("data:image/jpeg;base64,AA=="));
         assert!(question.contains(r#""enum":["person","car""#));
+        let told = |kind: &str| question.contains(&format!(r#"\"{kind}\""#));
+        for kind in Object::ALL.iter().map(|o| o.name()).chain(OTHERS) {
+            assert!(told(kind), "the model has to know that it may say {kind}");
+        }
         assert!(
             !question.contains("detector"),
             "it must not be told what to see"
