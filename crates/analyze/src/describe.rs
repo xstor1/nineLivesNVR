@@ -443,8 +443,10 @@ fn is_about(text: &str, word_fits: impl Fn(&str) -> bool) -> bool {
         }
         if word_fits(word) {
             let next = at(place + 1);
+            // "A dog statue", but not "a man without a hat".
+            let image = unreal(next) && !["no", "not", "without"].contains(&next);
             let owns = next == "s" && !BODY.contains(&at(place + 2));
-            if !owns && !THINGS.contains(&next) && !PARTS.contains(&next) && !unreal(next) {
+            if !owns && !THINGS.contains(&next) && !PARTS.contains(&next) && !image {
                 // "A person cannot be seen."
                 let after = &said[place + 1..said.len().min(place + 5)];
                 let not = ["not", "cannot", "t"].iter().any(|w| after.contains(w));
