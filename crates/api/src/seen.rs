@@ -68,7 +68,8 @@ pub async fn new(app: &Shared, headers: &HeaderMap, sight: &Sight) -> Value {
     }
     let until = app.seen.until(&who(app, headers));
     // The page shows no events of cameras that are gone.
-    let names = app.config().cameras.iter().map(|c| c.name.clone());
+    let config = app.config();
+    let names = config.cameras.iter().map(|c| c.name.clone());
     let cameras: Vec<_> = names.filter(|c| sight.sees(c)).collect();
     let count = move |db: &events::Events| db.count_since(until, MOST, Some(&cameras));
     let count = app.events.query(count).await.unwrap_or_default();
