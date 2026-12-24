@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { isWhole, LARGEST, moveBy, toggleAt, wheelFactor, WHOLE, type Zoom, zoomAt, zoomText } from "./zoom.ts";
+import { isWhole, LARGEST, moveBy, toggleAt, Wheel, wheelFactor, WHOLE, type Zoom, zoomAt, zoomText } from "./zoom.ts";
 
 /** Where a point of the picture is on the screen. */
 const seen = (z: Zoom, point: number) => z.x + point * z.scale;
@@ -35,6 +35,21 @@ test("pressing twice goes closer and back", () => {
   const close = toggleAt(WHOLE, [0.2, 0.9]);
   assert.equal(zoomText(close), "2.5×");
   assert.deepEqual(toggleAt(close, [0.5, 0.5]), WHOLE);
+});
+
+test("the wheel enlarges the picture or moves the page, never both", () => {
+  const wheel = new Wheel();
+  // Wherever the page is, a new turn enlarges.
+  assert.ok(wheel.enlarges(1000, -100, true));
+  // Turning back ends at the whole picture and does not run on through the page.
+  assert.ok(wheel.enlarges(2000, 100, false));
+  assert.ok(wheel.enlarges(2100, 100, true));
+  assert.ok(!wheel.enlarges(3000, 100, true));
+  // Moving the page up, over the picture.
+  wheel.elsewhere(5000);
+  assert.ok(!wheel.enlarges(5100, -100, true));
+  assert.ok(!wheel.enlarges(5300, -100, true));
+  assert.ok(wheel.enlarges(6000, -100, true));
 });
 
 test("one turn of any wheel is one comfortable step", () => {

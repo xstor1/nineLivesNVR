@@ -6,6 +6,7 @@
   import Player from "./Player.svelte";
   import type { Range } from "./time.ts";
   import { playsAt, steer } from "./together.ts";
+  import Zoomed from "./Zoomed.svelte";
 
   interface Props {
     camera: string;
@@ -78,22 +79,24 @@
   }
 </script>
 
-{#if video}
-  <Player
-    {camera}
-    target={own}
-    playing={(running || stalled) && until === undefined}
-    speed={speed * factor}
-    sound={false}
-    ontime={heard}
-    onend={() => performance.now() - jumped > REST && go({ ms: clock })}
-    onmissing={() => stall(false)}
-    onstall={stall}
-  />
-{/if}
-{#if recorded && !plays && preview === undefined}<Moment {camera} at={clock} contain />
-{:else if preview !== undefined || (recorded && empty)}<Glimpse {camera} at={preview ?? clock} />
-{:else if !recorded}<p>No recording at this time</p>{/if}
+<Zoomed tile>
+  {#if video}
+    <Player
+      {camera}
+      target={own}
+      playing={(running || stalled) && until === undefined}
+      speed={speed * factor}
+      sound={false}
+      ontime={heard}
+      onend={() => performance.now() - jumped > REST && go({ ms: clock })}
+      onmissing={() => stall(false)}
+      onstall={stall}
+    />
+  {/if}
+  {#if recorded && !plays && preview === undefined}<Moment {camera} at={clock} contain />
+  {:else if preview !== undefined || (recorded && empty)}<Glimpse {camera} at={preview ?? clock} />
+  {:else if !recorded}<p>No recording at this time</p>{/if}
+</Zoomed>
 <span class="name">{title}</span>
 
 <style>

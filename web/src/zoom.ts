@@ -39,4 +39,26 @@ export const toggleAt = (z: Zoom, place: [number, number]): Zoom => (isWhole(z) 
 export const wheelFactor = (delta: number, lines: boolean): number =>
   Math.exp(-Math.min(Math.max(lines ? delta * 20 : delta, -80), 80) / 300);
 
+/** Turns of the wheel that follow each other so quickly belong together. */
+const PAUSE_MS = 250;
+
+/** Decides whether the wheel enlarges the picture under it or moves the page. */
+export class Wheel {
+  #last = -Infinity;
+  #enlarges = false;
+
+  /** The wheel was turned somewhere else. Whoever moves the page may come across the picture. */
+  elsewhere(ms: number): void {
+    this.#last = ms;
+    this.#enlarges = false;
+  }
+
+  /** What was begun goes on, so the page does not stop at the picture, nor start when the picture is whole again. */
+  enlarges(ms: number, delta: number, whole: boolean): boolean {
+    if (ms - this.#last > PAUSE_MS) this.#enlarges = !whole || delta < 0;
+    this.#last = ms;
+    return this.#enlarges;
+  }
+}
+
 export const zoomText = ({ scale }: Zoom): string => `${scale < 9.95 ? scale.toFixed(1) : Math.round(scale)}×`;
