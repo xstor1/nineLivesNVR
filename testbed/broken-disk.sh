@@ -112,23 +112,21 @@ freeing() { # KIND
   start "$root" "$work/data-$1" 0.2
   sleep 10
   first="$(process)"
-  most=0 least=0 lowest=999999
+  before=0 dropped=0 lowest=999999
   for i in $(seq 100); do
     sleep 3
     used="$(du -sm "$root/recordings" 2>/dev/null | cut -f1)"
     free="$(df --output=avail -m "$root" | tail -1 | tr -d ' ')"
     [ $((i % 5)) -ne 0 ] || echo "      after $((i * 3)) s: $used MB of recordings, $free MB free"
     [ "$free" -ge "$lowest" ] || lowest="$free"
-    if [ "$used" -gt "$most" ]; then
-      most="$used"
-      [ "$least" -ne 0 ] || continue
-    fi
-    # What is there after it has begun to delete.
-    if [ "$used" -lt "$most" ] && { [ "$least" -eq 0 ] || [ "$used" -lt "$least" ]; }; then least="$used"; fi
+    files="$(find "$root/recordings" -name '*.mp4' | wc -l)"
+    [ $((before - files)) -le "$dropped" ] || dropped=$((before - files))
+    before="$files"
   done
-  echo "      most $most MB, least after that $least MB, never less than $lowest MB free"
-  check "$1: something was deleted" [ "$least" -gt 0 ]
-  check "$1: at least two thirds were always kept" [ $((least * 3)) -ge $((most * 2)) ]
+  echo "      at most $dropped files deleted at once, never less than $lowest MB free"
+  check "$1: something was deleted" [ "$dropped" -gt 0 ]
+  # It deletes 20 at a time and looks again. One of them is enough here.
+  check "$1: not more than needed was deleted" [ "$dropped" -le 20 ]
   check "$1: the disk was never full" [ "$lowest" -gt 20 ]
   check "$1: still the same process" same_process
   check "$1: all cameras are recorded" recording "$root"
