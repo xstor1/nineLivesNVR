@@ -197,6 +197,166 @@ fn words(object: Object) -> &'static [&'static str] {
     }
 }
 
+/// Further words for the same. They only confirm what was detected, and never make
+/// something else of it. No such list is complete, so a word that is missing here
+/// is not enough for doubt: the kind the model chose has to differ as well.
+fn more_words(object: Object) -> &'static [&'static str] {
+    match object {
+        Object::Person => &[
+            "persons",
+            "somebody",
+            "someone",
+            "human",
+            "humans",
+            "adult",
+            "adults",
+            "boy",
+            "boys",
+            "girl",
+            "girls",
+            "kid",
+            "kids",
+            "baby",
+            "toddler",
+            "teenager",
+            "teenagers",
+            "guy",
+            "lady",
+            "ladies",
+            "gentleman",
+            "individual",
+            "individuals",
+            "couple",
+            "crowd",
+            "pedestrian",
+            "pedestrians",
+            "cyclist",
+            "cyclists",
+            "motorcyclist",
+            "biker",
+            "rider",
+            "riders",
+            "driver",
+            "passenger",
+            "worker",
+            "workers",
+            "courier",
+            "postman",
+            "mailman",
+            "jogger",
+            "runner",
+            "policeman",
+            "officer",
+            "firefighter",
+        ],
+        Object::Car => &[
+            "suvs",
+            "sedans",
+            "minivan",
+            "wagon",
+            "estate",
+            "coupe",
+            "convertible",
+            "jeep",
+            "crossover",
+            "limousine",
+            "taxi",
+            "cab",
+            "automobile",
+            "hatchbacks",
+        ],
+        Object::Bicycle => &["cyclist", "cyclists", "ebike", "tricycle"],
+        Object::Motorcycle => &[
+            "motorbike",
+            "motorbikes",
+            "moped",
+            "mopeds",
+            "scooters",
+            "bike",
+            "bikes",
+            "motorcyclist",
+            "biker",
+        ],
+        Object::Dog => &[
+            "puppies",
+            "pup",
+            "hound",
+            "canine",
+            "labrador",
+            "retriever",
+            "shepherd",
+            "terrier",
+            "poodle",
+            "dachshund",
+            "husky",
+            "bulldog",
+            "beagle",
+            "collie",
+            "spaniel",
+            "chihuahua",
+            "rottweiler",
+        ],
+        Object::Cat => &["feline", "kitty", "tabby", "tomcat"],
+        Object::Truck => &["pickups", "tractor", "trailer"],
+        Object::Bus => &["coaches", "minibuses"],
+        Object::Bird => &[
+            "pigeons",
+            "crows",
+            "magpies",
+            "blackbirds",
+            "sparrows",
+            "ducks",
+            "geese",
+            "swans",
+            "herons",
+            "storks",
+            "owls",
+            "hawks",
+            "gulls",
+            "seagulls",
+            "hens",
+            "dove",
+            "doves",
+            "raven",
+            "robin",
+            "starling",
+            "starlings",
+            "thrush",
+            "woodpecker",
+            "jay",
+            "parrot",
+            "turkey",
+            "pheasant",
+            "peacock",
+            "finch",
+            "swallow",
+            "buzzard",
+            "falcon",
+            "eagle",
+            "kestrel",
+        ],
+        Object::Horse => &["ponies", "foals", "mare", "stallion"],
+        Object::Cow => &["calves", "bulls", "ox", "oxen", "heifer"],
+        Object::Sheep => &["ewe", "ewes", "ram", "rams"],
+        Object::Bear => &["cub", "cubs"],
+    }
+}
+
+/// Whether this is a word for the object, however rare.
+fn is_word_for(object: Object, word: &str) -> bool {
+    words(object).contains(&word) || more_words(object).contains(&word)
+}
+
+/// The same, but a car may be called a truck, a bus or just a vehicle. The detector
+/// confuses them, and none of it is doubt that something is there.
+fn fits(object: Object, word: &str) -> bool {
+    const LARGE: [Object; 3] = [Object::Car, Object::Truck, Object::Bus];
+    const ANY: [&str; 5] = ["vehicle", "vehicles", "ambulance", "camper", "motorhome"];
+    is_word_for(object, word)
+        || LARGE.contains(&object)
+            && (ANY.contains(&word) || LARGE.iter().any(|o| is_word_for(*o, word)))
+}
+
 fn said(text: &str) -> Vec<String> {
     let text = text.to_lowercase();
     text.split(|c: char| !c.is_alphanumeric())
@@ -211,32 +371,101 @@ fn names(text: &str, object: Object) -> bool {
     names_any(text, words(object))
 }
 
+/// "No dog can be seen" and "a statue of a man" name it as well.
+const OTHER: [&str; 12] = [
+    "no",
+    "not",
+    "none",
+    "nobody",
+    "without",
+    "shadow",
+    "reflection",
+    "statue",
+    "poster",
+    "mannequin",
+    "teddy",
+    "stuffed",
+];
+const ARTICLES: [&str; 3] = ["a", "an", "the"];
+/// What comes after these is something else.
+const BETWEEN: [&str; 13] = [
+    "of", "with", "near", "next", "on", "in", "at", "behind", "beside", "by", "like", "under",
+    "above",
+];
+/// "A cat tree" is furniture.
+const THINGS: [&str; 14] = [
+    "tree", "tower", "bed", "house", "toy", "litter", "food", "door", "flap", "bowl", "seat",
+    "carrier", "cage", "figurine",
+];
+
+/// Whether the text is about this, by what comes first in it. More kinds of sentences
+/// count than in `names`, because nothing but doubt depends on it.
+fn is_about(text: &str, word_fits: impl Fn(&str) -> bool) -> bool {
+    /// Not the object, but something made to look like it.
+    const MADE: [&str; 7] = [
+        "scarecrow",
+        "sculpture",
+        "doll",
+        "drawing",
+        "painting",
+        "picture",
+        "photo",
+    ];
+    /// Here the first thing ends and what it does begins.
+    const DOES: [&str; 12] = [
+        "is", "are", "was", "were", "has", "have", "can", "cannot", "looks", "appears", "that",
+        "which",
+    ];
+    const MANY: [&str; 9] = [
+        "group", "herd", "flock", "pack", "pair", "couple", "crowd", "row", "line",
+    ];
+    /// "A man's face" is the man, "a man's coat" is not.
+    const BODY: [&str; 10] = [
+        "face", "head", "body", "back", "arm", "arms", "hand", "hands", "leg", "legs",
+    ];
+    const PARTS: [&str; 4] = ["headlight", "headlights", "light", "lights"];
+    const LONGEST: usize = 14;
+
+    let said = said(text);
+    let said: Vec<&str> = said.iter().map(String::as_str).collect();
+    let start = match said.as_slice() {
+        ["there" | "it" | "this" | "these" | "here", "is" | "are", ..] => 2,
+        ["the", "image" | "picture" | "photo" | "view", "shows", ..] => 3,
+        _ => 0,
+    };
+    let at = |place: usize| said.get(place).copied().unwrap_or_default();
+    let unreal = |w: &str| OTHER.contains(&w) || MADE.contains(&w);
+    for place in start..said.len().min(start + LONGEST) {
+        let word = at(place);
+        let before = if place > start { at(place - 1) } else { "" };
+        if unreal(word) {
+            return false;
+        }
+        if word_fits(word) {
+            let next = at(place + 1);
+            // "A dog statue", but not "a man without a hat".
+            let image = unreal(next) && !["no", "not", "without"].contains(&next);
+            let owns = next == "s" && !BODY.contains(&at(place + 2));
+            if !owns && !THINGS.contains(&next) && !PARTS.contains(&next) && !image {
+                // "A person cannot be seen."
+                let after = &said[place + 1..said.len().min(place + 5)];
+                let not = ["not", "cannot", "t"].iter().any(|w| after.contains(w));
+                return !(not && ["seen", "visible"].iter().any(|w| after.contains(w)));
+            }
+        }
+        // "A man and a dog" are both there.
+        let goes_on = place == start || before == "and";
+        if ARTICLES.contains(&word) && !goes_on
+            || BETWEEN.contains(&word) && !(word == "of" && MANY.contains(&before))
+            || DOES.contains(&word)
+        {
+            return false;
+        }
+    }
+    false
+}
+
 fn names_any(text: &str, words: &[&str]) -> bool {
-    // "No dog can be seen" and "a statue of a man" name it as well.
-    const OTHER: [&str; 12] = [
-        "no",
-        "not",
-        "none",
-        "nobody",
-        "without",
-        "shadow",
-        "reflection",
-        "statue",
-        "poster",
-        "mannequin",
-        "teddy",
-        "stuffed",
-    ];
-    // Another article begins another thing.
-    const BETWEEN: [&str; 16] = [
-        "of", "with", "near", "next", "on", "in", "at", "behind", "beside", "by", "like", "under",
-        "above", "a", "an", "the",
-    ];
-    // "A cat tree" is furniture.
-    const THINGS: [&str; 14] = [
-        "tree", "tower", "bed", "house", "toy", "litter", "food", "door", "flap", "bowl", "seat",
-        "carrier", "cage", "figurine",
-    ];
     let said = said(text);
     let said: Vec<&str> = said.iter().map(String::as_str).collect();
     let thing = |place: usize| said.get(place + 1).is_some_and(|w| THINGS.contains(w));
@@ -245,7 +474,8 @@ fn names_any(text: &str, words: &[&str]) -> bool {
         .is_some_and(|w| ["a", "an", "the", "two", "three"].contains(w))
         && !said.iter().any(|w| OTHER.contains(w))
         && subject
-            .take_while(|(_, w)| !BETWEEN.contains(w))
+            // Another article begins another thing.
+            .take_while(|(_, w)| !BETWEEN.contains(w) && !ARTICLES.contains(w))
             .any(|(place, w)| words.contains(w) && !thing(place))
 }
 
@@ -254,17 +484,15 @@ fn names_any(text: &str, words: &[&str]) -> bool {
 fn instead(kind: &str, text: &str, object: Object) -> Option<Object> {
     let seen = Object::from_name(kind).filter(|k| *k != object)?;
     let animal = track::kind(seen) == track::kind(Object::Cat) && names_any(text, &["animal"]);
-    (!names(text, object) && (names(text, seen) || animal)).then_some(seen)
+    let right = names(text, object) || is_about(text, |w| is_word_for(object, w));
+    (!right && (names(text, seen) || animal)).then_some(seen)
 }
 
 /// "Two cats are on the floor", but the kind is a person: one of them is wrong.
 fn contradicts(text: &str, object: Object) -> bool {
     let others = Object::ALL.into_iter().filter(|o| *o != object);
     let mut others = others.filter(|o| names(text, *o));
-    others.next().is_some()
-        && !said(text)
-            .iter()
-            .any(|w| words(object).contains(&w.as_str()))
+    others.next().is_some() && !said(text).iter().any(|w| fits(object, w))
 }
 
 fn agrees(kind: &str, object: Object) -> bool {
@@ -293,7 +521,7 @@ fn understand(answer: &str, object: Object) -> Result<(Description, Option<Objec
     ensure!(!text.is_empty(), "the description is empty");
     let instead = instead(&said.kind, &text, object);
     let confirmed = instead.is_some()
-        || names(&text, object)
+        || is_about(&text, |w| fits(object, w))
         || agrees(&said.kind, object) && !contradicts(&text, object);
     Ok((Description { text, confirmed }, instead))
 }
@@ -518,6 +746,117 @@ mod tests {
         assert_eq!(person("A man sits at a desk with a cat.", "person"), sure);
         assert_eq!(person("A cat tree and somebody behind it.", "person"), sure);
         assert_eq!(judge("A grey cat is asleep.", "cat", Object::Cat), sure);
+    }
+
+    #[test]
+    fn a_vehicle_is_no_doubt_about_a_car() {
+        let judge = |text, kind, object| {
+            let (d, instead) = understand(&said(text, kind), object).unwrap();
+            (d.confirmed, instead)
+        };
+        let (doubt, sure) = ((false, None), (true, None));
+        let text = "A red vehicle with a bright headlight is crossing a zebra crossing.";
+        for object in [Object::Car, Object::Truck, Object::Bus] {
+            assert_eq!(judge(text, "thing", object), sure, "{object:?}");
+        }
+        // It says nothing about these.
+        assert_eq!(judge(text, "thing", Object::Bicycle), doubt);
+        assert_eq!(judge(text, "thing", Object::Person), doubt);
+        let shadow = "The shadow of a vehicle is on the road.";
+        assert_eq!(judge(shadow, "thing", Object::Car), doubt);
+    }
+
+    #[test]
+    fn a_missing_word_is_no_doubt() {
+        use Object::{Bicycle, Bird, Car, Cat, Cow, Dog, Horse, Motorcycle, Person, Truck};
+        let confirmed = |text, kind, object| {
+            let (d, instead) = understand(&said(text, kind), object).unwrap();
+            d.confirmed && instead.is_none()
+        };
+        // Other words for the same, although the kind that was chosen does not fit.
+        for (text, object) in [
+            ("A cyclist rides along the road.", Person),
+            ("A cyclist rides along the road.", Bicycle),
+            ("A young boy runs.", Person),
+            ("A delivery driver carries a box.", Person),
+            ("A silver hatchback estate is parked.", Car),
+            ("A dark pickup is parked.", Car),
+            ("A yellow taxi waits.", Car),
+            ("An ambulance drives past.", Truck),
+            ("A black motorbike is parked.", Motorcycle),
+            ("A brown labrador lies on grass.", Dog),
+            ("A striped tabby sits on a wall.", Cat),
+            ("Two grey pigeons walk.", Bird),
+            ("A white mare stands in a field.", Horse),
+            ("A herd of cows.", Cow),
+        ] {
+            assert!(confirmed(text, "thing", object), "{text} {object:?}");
+        }
+        // Other ways to say it.
+        for (text, object) in [
+            ("People are walking on the pavement.", Person),
+            ("Someone in a dark jacket walks by.", Person),
+            ("Several cars are parked.", Car),
+            ("Red car driving on a wet road.", Car),
+            ("There is a red car on the road.", Car),
+            ("It is a black dog.", Dog),
+            ("The image shows a man in a coat.", Person),
+            ("A group of people stands at a gate.", Person),
+            ("A man and a dog walk.", Dog),
+            (
+                "A small, orange and white, very long haired cat walks.",
+                Cat,
+            ),
+            ("A silver car is parked, its lights are not on.", Car),
+            ("A man without a hat walks.", Person),
+            (
+                "A white car drives, its reflection is on the wet road.",
+                Car,
+            ),
+        ] {
+            assert!(confirmed(text, "thing", object), "{text} {object:?}");
+        }
+        // The kind is right and the text only names it more exactly.
+        assert!(confirmed("A white truck drives past.", "car", Car));
+        assert!(confirmed("A bike rider waits.", "person", Person));
+        // Somebody on a bicycle was detected, and that is right.
+        assert!(confirmed("A bike rider waits.", "bicycle", Person));
+    }
+
+    #[test]
+    fn real_doubt_stays() {
+        use Object::{Bird, Car, Cat, Dog, Person};
+        for (text, object) in [
+            ("A dark coat hangs on a hook.", Person),
+            ("Something that looks like a person.", Person),
+            ("A scarecrow stands in a field.", Person),
+            ("A man's coat hangs on a hook.", Person),
+            ("A dog statue stands on a step.", Dog),
+            ("Dog food is in a bowl.", Dog),
+            ("Cat tree next to a window.", Cat),
+            ("There is no car on the road.", Car),
+            ("There are no people.", Person),
+            ("Nobody is there.", Person),
+            ("A person cannot be seen.", Person),
+            ("A car is not visible.", Car),
+            ("A car seat stands on the floor.", Car),
+            ("The shadow of a car on a wall.", Car),
+            ("A picture of a man.", Person),
+            ("A bird house hangs in a tree.", Bird),
+            ("A bush moves in front of a car.", Car),
+            ("A bin is blocking cars.", Car),
+            ("Car headlights light up the road.", Car),
+        ] {
+            let (d, instead) = understand(&said(text, "thing"), object).unwrap();
+            assert_eq!((d.confirmed, instead), (false, None), "{text} {object:?}");
+        }
+        // What was wrongly detected still gets its right kind.
+        let instead = |text, kind, object| understand(&said(text, kind), object).unwrap().1;
+        assert_eq!(
+            instead("A white truck drives past.", "truck", Car),
+            Some(Object::Truck)
+        );
+        assert_eq!(instead("A black cat sits.", "cat", Dog), Some(Cat));
     }
 
     fn said(description: &str, kind: &str) -> String {

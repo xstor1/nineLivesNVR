@@ -381,7 +381,11 @@ mod tests {
                 _ => Ok(vec![1.0, 0.0]),
             };
             while !learner.stopping() {
-                learner.learn("model", &mut look).unwrap();
+                // For a moment there is no file while it is replaced. As in `keep`,
+                // the next attempt finds the new one.
+                if learner.learn("model", &mut look).is_err() {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
             }
         });
         let understood = || lock(&state.analyzer).search.understood;
