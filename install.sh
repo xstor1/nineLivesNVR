@@ -477,6 +477,27 @@ answers() {
   case $line in *" 200 "*) return 0 ;; *) return 1 ;; esac
 }
 
+# The images that belong to this installation, as far as they exist.
+images() {
+  local name
+  for name in $("${compose[@]}" --env-file "$environment" config --images 2>/dev/null | sort -u); do
+    "${docker[@]}" image inspect -f '{{.Id}}' "$name" 2>/dev/null || true
+  done
+}
+
+# With its older way to store images, Docker keeps what an update has replaced, up to 4 GB
+# each time, until the disk is full.
+remove_replaced() {
+  local image present
+  present=$(images)
+  [ -n "$present" ] || return 0
+  for image in $1; do
+    case $present in *"$image"*) continue ;; esac
+    # It refuses if a container still uses the image or it has another name.
+    "${docker[@]}" image rm "$image" >>"$log" 2>&1 || true
+  done
+}
+
 build_and_start() {
   compose=("${docker[@]}" compose)
   if [ -n "$prepare" ]; then
@@ -492,6 +513,7 @@ build_and_start() {
   environment=.env
   [ -n "$old" ] || environment=.env.new
   : >"$log"
+  replaced=$(images)
   if [ -t 1 ]; then
     "${compose[@]}" --env-file "$environment" build || fail "Building failed." "Run this again: what is finished is not done twice."
   else
@@ -507,6 +529,7 @@ build_and_start() {
     fi
     mv nvr.toml.new nvr.toml
     mv .env.new .env
+    environment=.env
   fi
 
   # The page shows it beside the version.
@@ -525,6 +548,7 @@ build_and_start() {
     sleep 1
   done
   [ -n "$works" ] || { "${compose[@]}" ps >&2; fail "The web does not answer on port $port." "See: cd $here && docker compose logs api"; }
+  remove_replaced "$replaced"
 
   step "$APP is running"
   say "http://localhost:$port"
