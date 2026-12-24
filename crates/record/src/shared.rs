@@ -5,7 +5,7 @@ use std::fs::File;
 use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -117,9 +117,9 @@ pub struct Shared {
     unwritten_since: Mutex<Option<Instant>>,
     /// Somebody found damage in the index.
     index_damaged: AtomicBool,
-    /// The index has everything that begins before this time. It has all there is,
-    /// unless it is being filled from the disk.
-    complete_until_ms: AtomicI64,
+    /// The number of the last comparison with the disk, and until when the index
+    /// has everything. It has all there is, unless it is being filled.
+    complete: Mutex<(u64, i64)>,
     /// Asks retention to look for space at once.
     pub need_space: Signal,
     stop: AtomicBool,
@@ -141,7 +141,7 @@ impl Shared {
             settings_error: Mutex::default(),
             unwritten_since: Mutex::default(),
             index_damaged: AtomicBool::new(false),
-            complete_until_ms: AtomicI64::new(i64::MAX),
+            complete: Mutex::new((0, i64::MAX)),
             need_space: Signal::default(),
             stop: AtomicBool::new(false),
             index_may_finish: AtomicBool::new(false),
@@ -165,22 +165,27 @@ impl Shared {
     /// The index is empty and has to be filled from the disk. Until then nobody
     /// knows what is the oldest. Returns the number of this comparison.
     pub fn compare_anew(&self) -> u64 {
-        self.complete_until_ms.store(i64::MIN, Ordering::SeqCst);
-        0
+        let mut complete = lock(&self.complete);
+        *complete = (complete.0 + 1, i64::MIN);
+        complete.0
     }
     /// The number of the comparison that counts.
     pub fn comparison(&self) -> u64 {
-        0
+        lock(&self.complete).0
     }
-    pub fn compared_until(&self, _comparison: u64, ms: i64) {
-        // A comparison of an index that was complete before changes nothing.
-        self.complete_until_ms.fetch_max(ms, Ordering::SeqCst);
+    pub fn compared_until(&self, comparison: u64, ms: i64) {
+        let mut complete = lock(&self.complete);
+        // An older one may still look at an index that was replaced since then.
+        if complete.0 == comparison {
+            // If the index was complete before, this changes nothing.
+            complete.1 = complete.1.max(ms);
+        }
     }
     pub fn compared(&self, comparison: u64) {
         self.compared_until(comparison, i64::MAX);
     }
     pub fn complete_until_ms(&self) -> i64 {
-        self.complete_until_ms.load(Ordering::SeqCst)
+        lock(&self.complete).1
     }
 
     pub fn stopping(&self) -> bool {
