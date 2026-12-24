@@ -105,7 +105,9 @@ pub async fn glance(stream: &Stream) -> Result<Glance, String> {
     )
     .await;
     match ended {
-        Ok(Failure::Temporary(text) | Failure::Unsupported(text)) => Err(text),
+        Ok(Failure::Temporary(text) | Failure::Refused(text) | Failure::Unsupported(text)) => {
+            Err(text)
+        }
         Ok(Failure::Stopped) | Err(_) => visit
             .result()
             .ok_or_else(|| "the camera sent no whole picture in 20 s".into()),

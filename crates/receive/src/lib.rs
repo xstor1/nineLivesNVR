@@ -43,9 +43,9 @@ pub const DAMAGED: &str = "packets from the camera get lost, no whole picture ca
 const LONGEST_PAUSE: Duration = Duration::from_secs(10);
 /// A camera that starts again is back within minutes, and until it is connected
 /// to nothing of it is recorded.
-const PAUSE_IF_AWAY: Duration = Duration::from_secs(2);
+const PAUSE_IF_AWAY: Duration = Duration::from_secs(1);
 /// After so many attempts, at least ten minutes, it is not only starting again.
-const SOON: u32 = 300;
+const SOON: u32 = 600;
 /// Trying often does not help when the camera has to be set up differently.
 const PAUSE_IF_UNSUPPORTED: Duration = Duration::from_secs(60);
 /// Repeated failures are logged once per this many attempts, about hourly.
@@ -490,7 +490,7 @@ mod tests {
         // waiting is a second without a recording.
         assert_eq!(p.after(GOOD_CONNECTION, false), Duration::ZERO);
         // It did not help. The camera may be starting again.
-        assert_eq!(seconds(&mut p, 5, false), [1, 2, 2, 2, 2]);
+        assert_eq!(seconds(&mut p, 5, false), [1, 1, 1, 1, 1]);
         assert_eq!(seconds(&mut p, 600, false).last(), Some(&10));
         // Worst case after a camera returns: a whole pause, then a slow connect.
         assert!(LONGEST_PAUSE + CONNECT_TIMEOUT < Duration::from_secs(30));
