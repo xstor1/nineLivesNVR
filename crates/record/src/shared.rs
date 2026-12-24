@@ -99,7 +99,8 @@ pub struct Shared {
     pub root: PathBuf,
     device: u64,
     /// Changes of segments not yet in the index, by identity. Repeated changes
-    /// of one segment replace each other, so this cannot grow without limit.
+    /// of one segment replace each other, so this grows only by new files while
+    /// the index cannot be written.
     /// `false` marks an identity that no longer exists.
     changes: Mutex<BTreeMap<(String, i64), (Segment, bool)>>,
     /// Files made by this process that are not yet finished in the index.
@@ -258,6 +259,17 @@ impl Shared {
     pub fn change(&self, segment: Segment) {
         let key = (segment.camera.clone(), segment.start_ms);
         lock(&self.changes).insert(key, (segment, true));
+    }
+    /// The file was deleted although the index may still get it.
+    pub fn deleted(&self, segment: Segment) {
+        let key = (segment.camera.clone(), segment.start_ms);
+        lock(&self.changes).insert(key, (segment, false));
+    }
+    /// Whether this may still be written. Finished ones wait for the index only.
+    pub fn may_grow(&self, segment: &Segment) -> bool {
+        let key = (segment.camera.clone(), segment.start_ms);
+        let finished = lock(&self.changes).get(&key).is_some_and(|(s, _)| s.done);
+        !finished && self.owns(&segment.path(&self.root))
     }
     /// The same segment under another start time.
     pub fn replace(&self, old: Segment, new: Segment) {

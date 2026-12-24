@@ -99,7 +99,7 @@ pub async fn run(config: Config, mut watch: Watch, problems: Option<Problems>) -
 
     let index_path = config.storage.recorder_db();
     let (mut index, suspects) = disk::open_index(&index_path, root)?;
-    let newest_ms = suspects.iter().map(Segment::end_ms).max();
+    let newest_ms = disk::newest_before(&index, now_ms()).unwrap_or_default();
     let shared = Arc::new(
         Shared::new(root, Rules::new(&config))
             .with_context(|| format!("cannot use {}", root.display()))?,
