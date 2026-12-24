@@ -19,6 +19,7 @@
     namePlate,
     type Person,
     pictureUrl,
+    refuseFace,
     plainPlate,
     platesOf,
     plateUrl,
@@ -112,6 +113,12 @@
       named = new Set([...named, face.id]);
     }, naming);
 
+  const refuse = (e: Found, dialog?: HTMLDialogElement) =>
+    act(async () => {
+      await refuseFace(e.id);
+      named = new Set([...named, e.id]);
+    }, dialog);
+
   /** The person whose pictures are open. */
   let editing = $state<HTMLDialogElement>();
   let chosen = $state<number>();
@@ -187,22 +194,30 @@
       <h2>Faces without a name</h2>
       {#if unknown.length}
         <p class="small mute">
-          {watches ? "The newest first." : "Press a face to say who it is. Two or three pictures of a person from different sides work best."}
+          {watches ? "The newest first." : "Press a face to say who it is. Delete it if it is blurred or on a television: it does not ask again."}
         </p>
+        {#if problem && !naming?.open}<p class="small red" role="alert">{problem}</p>{/if}
         <div class="strangers">
           {#each unknown as e (e.id)}
-            <svelte:element
-              this={watches ? "a" : "button"}
-              class="card face"
-              href={watches ? link(e) : undefined}
-              type={watches ? undefined : "button"}
-              role={watches ? "link" : "button"}
-              onclick={watches ? undefined : () => nameFace(e)}
-            >
-              <img src={faceUrl(e.id)} alt="Face" loading="lazy" />
-              <span class="small">{camera(e.camera)}</span>
-              <span class="small mute digits">{moment(e.start_ms, time.now)}</span>
-            </svelte:element>
+            <div class="stranger">
+              <svelte:element
+                this={watches ? "a" : "button"}
+                class="card face"
+                href={watches ? link(e) : undefined}
+                type={watches ? undefined : "button"}
+                role={watches ? "link" : "button"}
+                onclick={watches ? undefined : () => nameFace(e)}
+              >
+                <img src={faceUrl(e.id)} alt="Face" loading="lazy" />
+                <span class="small">{camera(e.camera)}</span>
+                <span class="small mute digits">{moment(e.start_ms, time.now)}</span>
+              </svelte:element>
+              {#if !watches}
+                <button class="cross" type="button" aria-label="Delete this face" title="Delete this face" disabled={busy} onclick={() => refuse(e)}
+                  ><Icon name="close" size={16} /></button
+                >
+              {/if}
+            </div>
           {/each}
         </div>
       {:else}
@@ -263,6 +278,7 @@
         {/each}
       </div>
     {/if}
+    {#if face}<p class="small mute">Blurred, or on a television? Delete it. The event stays.</p>{/if}
     <input
       class="input"
       aria-label="Name"
@@ -274,6 +290,10 @@
     <div class="row end">
       {#if shown}<a class="link small" href={link(shown)}>Play the recording</a>{/if}
       <button class="button" type="button" onclick={() => naming?.close()}>Cancel</button>
+      {#if face}
+        {const e = $derived(face)}
+        <button class="button" type="button" disabled={busy} onclick={() => refuse(e, naming)}>Delete</button>
+      {/if}
       {#if plate && known?.plates.some((p) => plainPlate(p.text) === plainPlate(plate))}
         <button class="button" type="button" disabled={busy} onclick={() => act(() => forgetPlate(plate), naming)}>Forget</button>
       {/if}
@@ -317,7 +337,7 @@
         {#each p.pictures as n (n)}
           <span class="one">
             <img src={pictureUrl(n)} alt="" />
-            <button type="button" aria-label="Remove this picture" title="Remove this picture" disabled={busy} onclick={() => act(() => forget(removePicture(n)))}
+            <button class="cross" type="button" aria-label="Remove this picture" title="Remove this picture" disabled={busy} onclick={() => act(() => forget(removePicture(n)))}
               ><Icon name="close" size={16} /></button
             >
             {#if known?.faceless.includes(n)}<span class="small red">No face</span>{/if}
@@ -513,8 +533,12 @@
     max-height: 44dvh;
     overflow-y: auto;
   }
-  .one {
+  .one,
+  .stranger {
     position: relative;
+  }
+  .stranger .face {
+    width: 100%;
   }
   .one img,
   .more {
@@ -522,7 +546,7 @@
     aspect-ratio: 1;
     border-radius: 12px;
   }
-  .one button {
+  .cross {
     position: absolute;
     top: 4px;
     right: 4px;

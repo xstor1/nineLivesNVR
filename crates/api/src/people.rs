@@ -58,11 +58,11 @@ async fn change<R: Send + 'static>(
     }
 }
 
-/// Puts names to faces and plates. Without them the events are still worth showing.
+/// Puts names to faces and plates, and leaves out faces that were deleted. Without them the events are still worth showing.
 pub async fn named(app: &Shared, mut events: Vec<Event>) -> Vec<Event> {
     let known = events
         .iter()
-        .any(|e| e.recognised.person.is_some() || e.recognised.plate.is_some());
+        .any(|e| e.recognised.face || e.recognised.plate.is_some());
     if !known || !app.config().storage.known_db().exists() {
         return events;
     }
@@ -204,6 +204,18 @@ pub async fn face(
 ) -> Result<impl IntoResponse, Failure> {
     let face = app.events.query(move |db| db.face(id)).await?;
     Ok((JPEG_FOR_NOW, face.ok_or(NOT_FOUND)?.jpeg))
+}
+
+/// This face is blurred or on a television. The analysis deletes it and does not look for
+/// another one in this event.
+pub async fn refuse_face(
+    State(app): State<Shared>,
+    Path(id): Path<i64>,
+) -> Result<StatusCode, Failure> {
+    let event = app.events.query(move |db| db.get(id)).await?;
+    let event = event.filter(|e| e.recognised.face).ok_or(NOT_FOUND)?;
+    change(&app, move |db| db.refuse(event.id, event.start_ms)).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 pub async fn plate(

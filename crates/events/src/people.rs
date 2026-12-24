@@ -3,7 +3,7 @@
 //! Only the web server writes to it. The analysis turns the pictures into numbers
 //! itself, so another model later needs no new pictures.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, params};
@@ -13,6 +13,9 @@ use crate::{Event, Result};
 
 /// Pictures of one person. More make it slower, not better.
 pub const MOST_PICTURES: u32 = 30;
+
+/// Deleted faces that are remembered. Events older than so many are long gone.
+const MOST_REFUSED: u32 = 20_000;
 
 const MIGRATIONS: &[&str] = &[
     "
@@ -35,6 +38,15 @@ const MIGRATIONS: &[&str] = &[
     "
     -- Once the same face could be given a name again and again.
     DELETE FROM picture WHERE id NOT IN (SELECT max(id) FROM picture GROUP BY jpeg);
+",
+    "
+    -- Faces that somebody deleted, by their event. The time tells it from an event of a
+    -- new database, which counts from 1 again.
+    CREATE TABLE refused (
+        event    INTEGER NOT NULL,
+        start_ms INTEGER NOT NULL,
+        PRIMARY KEY (event, start_ms)
+    ) WITHOUT ROWID;
 ",
 ];
 
@@ -174,6 +186,31 @@ impl People {
             .collect()
     }
 
+    /// The face of this event is worth nothing: blurred, or on a television. It is not
+    /// looked for again.
+    pub fn refuse(&mut self, event: i64, start_ms: i64) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        let sql = "INSERT OR IGNORE INTO refused (event, start_ms) VALUES (?, ?)";
+        tx.execute(sql, [event, start_ms])?;
+        let sql = "DELETE FROM refused WHERE start_ms < (SELECT start_ms FROM refused \
+                   ORDER BY start_ms DESC LIMIT 1 OFFSET ?)";
+        tx.execute(sql, [MOST_REFUSED - 1])?;
+        tx.commit()
+    }
+
+    /// Number and beginning of the events whose face was deleted.
+    pub fn refused(&self) -> Result<HashSet<(i64, i64)>> {
+        // A file from before has no such table until something is written to it.
+        let there = "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'refused')";
+        if !self.conn.query_row(there, [], |r| r.get(0))? {
+            return Ok(HashSet::new());
+        }
+        self.conn
+            .prepare_cached("SELECT event, start_ms FROM refused")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect()
+    }
+
     pub fn plates(&self) -> Result<Vec<KnownPlate>> {
         self.conn
             .prepare_cached(
@@ -201,8 +238,16 @@ impl People {
         Ok(self.conn.execute(sql, [plain_plate(text)])? > 0)
     }
 
-    /// Fills in the names of everybody and everything known.
+    /// Fills in the names of everybody and everything known, and leaves out faces that
+    /// were deleted.
     pub fn name(&self, events: &mut [Event]) -> Result<()> {
+        if events.iter().any(|e| e.recognised.face) {
+            let refused = self.refused()?;
+            let gone = |e: &&mut Event| refused.contains(&(e.id, e.start_ms));
+            for event in events.iter_mut().filter(gone) {
+                (event.recognised.face, event.recognised.person) = (false, None);
+            }
+        }
         if events
             .iter()
             .all(|e| e.recognised.person.is_none() && e.recognised.plate.is_none())
@@ -315,12 +360,37 @@ mod tests {
 
         // Copies from before are gone after the update.
         let copies = "INSERT INTO picture (person, jpeg) SELECT person, jpeg FROM picture; \
-                      PRAGMA user_version = 1;";
+                      DROP TABLE refused; PRAGMA user_version = 1;";
         people.conn.execute_batch(copies).unwrap();
         assert_eq!(whose(&people).len(), 4);
         drop(people);
         let people = People::open(&path).unwrap();
         assert_eq!(whose(&people), [(anna, 1), (ben, 2)]);
+    }
+
+    #[test]
+    fn a_deleted_face_is_gone_from_its_event() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("known.db");
+        let mut people = People::open(&path).unwrap();
+        let anna = people.add("Anna").unwrap();
+        people.refuse(1, 0).unwrap();
+        people.refuse(1, 0).unwrap();
+        assert_eq!(people.refused().unwrap(), HashSet::from([(1, 0)]));
+        // The same number in a new database is another event.
+        let mut events = [event(Some(anna), None), event(Some(anna), None)];
+        events[1].start_ms = 5;
+        people.name(&mut events).unwrap();
+        let seen = events.map(|e| (e.recognised.face, e.recognised.name));
+        assert_eq!(seen, [(false, None), (true, Some("Anna".into()))]);
+
+        // A file of an older version that nobody has written to since.
+        let old = "DROP TABLE refused; PRAGMA user_version = 2;";
+        people.conn.execute_batch(old).unwrap();
+        let reader = People::open_read_only(&path).unwrap();
+        assert!(reader.refused().unwrap().is_empty());
+        drop((people, reader));
+        assert!(People::open(&path).unwrap().refused().unwrap().is_empty());
     }
 
     #[test]

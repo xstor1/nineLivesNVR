@@ -314,6 +314,8 @@ struct Album {
     /// By the picture and its number. Nothing for a picture without a face.
     vectors: HashMap<(i64, u64), Option<Vec<f32>>>,
     named: Named,
+    /// Events whose face somebody has deleted.
+    refused: HashSet<(i64, i64)>,
 }
 
 impl Album {
@@ -348,6 +350,7 @@ impl Album {
             }
         }
         self.named = Named::new(given);
+        self.refused = people.refused()?;
         self.version = Some(version);
         Ok(true)
     }
@@ -504,6 +507,9 @@ impl Observer {
                     Ok(face.map(|f| f.vector))
                 };
                 if album.update(people, look)? {
+                    for (event, start_ms) in &album.refused {
+                        events.forget_face(*event, *start_ms)?;
+                    }
                     let changed = events.who_is_who(|v, quality| album.named.who(v, quality))?;
                     lock(&self.state.analyzer).recognise.faceless = album.faceless();
                     if changed > 0 {
@@ -534,7 +540,7 @@ impl Observer {
             let mut look = Look::default();
             if self.cameras.contains(&event.camera) {
                 self.doing.store(event.id, Ordering::Relaxed);
-                let (found, problem) = self.look(&events, &event, experts, &album.named);
+                let (found, problem) = self.look(&events, &event, experts, album);
                 self.doing.store(0, Ordering::Relaxed);
                 look = found;
                 if let Some(e) = problem {
@@ -609,9 +615,10 @@ impl Observer {
         events: &Events,
         event: &Event,
         experts: &mut Experts,
-        named: &Named,
+        album: &Album,
     ) -> (Look, Option<anyhow::Error>) {
         let person = event.object == Object::Person;
+        let refused = album.refused.contains(&(event.id, event.start_ms));
         let known = || -> Result<_> {
             let before = Look {
                 ended: false,
@@ -642,12 +649,12 @@ impl Observer {
                 _ => Ok(None),
             },
             face: |scene: &Scene| match faces {
-                Some(faces) if person => faces.look_at(scene, LEAST_FACE),
+                Some(faces) if person && !refused => faces.look_at(scene, LEAST_FACE),
                 _ => Ok(None),
             },
         };
         let moments = moments(event, &points, &before.moments);
-        examine(&moments, named, before, ask)
+        examine(&moments, &album.named, before, ask)
     }
 }
 
@@ -926,6 +933,9 @@ mod tests {
         writer.add_picture(anna, &[3]).unwrap();
         assert!(album.update(&reader, look).unwrap());
         assert_eq!((album.named.given.len(), looks.get()), (2, 3));
+        writer.refuse(7, 100).unwrap();
+        assert!(album.update(&reader, look).unwrap());
+        assert!(album.refused.contains(&(7, 100)));
         writer.remove(anna).unwrap();
         assert!(album.update(&reader, look).unwrap());
         assert!(album.named.given.is_empty() && album.faceless().is_empty());
