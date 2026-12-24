@@ -642,4 +642,61 @@ mod tests {
         assert_eq!(count("pause_s = 0", false), 5, "nobody has checked");
         assert_eq!(count("objects = [\"car\"]", true), 0);
     }
+
+    #[test]
+    fn who_comes_after_a_doubt_is_told() {
+        let state = |end_ms| Event {
+            end_ms,
+            ..event(1, T0)
+        };
+        let doubted = || {
+            let mut f = Fixture::new("pause_s = 0", true);
+            put(&mut f.db, state(Some(T0 + 1000)));
+            f.describe(1, "An empty yard.", false, None);
+            assert_eq!(f.look(T0 + 2000), []);
+            // Somebody comes to the same place, so the event goes on.
+            put(&mut f.db, state(None));
+            assert_eq!(f.look(T0 + 10_000), []);
+            f
+        };
+        let mut f = doubted();
+        put(&mut f.db, state(Some(T0 + 20_000)));
+        assert_eq!(f.look(T0 + 21_000), [], "the model has not seen it yet");
+        f.describe(1, "A man with a ladder.", true, None);
+        let told = f.look(T0 + 25_000);
+        assert_eq!(told.len(), 1);
+        assert!(told[0].text.starts_with("A man with a ladder."));
+        assert_eq!(f.look(T0 + 26_000), []);
+        // Who stays is told without the model, as always.
+        let mut f = doubted();
+        assert_eq!(f.look(T0 + 69_000), []);
+        assert_eq!(f.look(T0 + 70_000).len(), 1);
+        assert_eq!(f.look(T0 + 71_000), []);
+    }
+
+    #[test]
+    fn a_recorder_that_died_has_not_solved_its_problem() {
+        let mut f = Fixture::new("troubles = true", false);
+        let mut look = |now_s: i64, alive_s: i64, error: Option<&str>| {
+            let recorder = RecorderStatus {
+                heartbeat_ms: T0 + alive_s * 1000,
+                error: error.map(str::to_owned),
+                ..Default::default()
+            };
+            let told = f
+                .rules
+                .troubles(T0 + now_s * 1000, &f.config, &recorder, &[]);
+            told.into_iter().map(|m| m.title).collect::<Vec<_>>()
+        };
+        let broken = Some("cannot free space");
+        assert_eq!(look(0, 0, broken), [""; 0]);
+        assert_eq!(look(130, 130, broken), ["The recorder has a problem"]);
+        assert_eq!(look(230, 130, broken), [""; 0]);
+        assert_eq!(look(360, 130, broken), ["Nothing is being recorded"]);
+        let both = [
+            "Recording works again",
+            "The recorder has no problem any more",
+        ];
+        assert_eq!(look(370, 370, None), both);
+    }
 }

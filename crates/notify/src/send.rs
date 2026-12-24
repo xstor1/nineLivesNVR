@@ -73,8 +73,14 @@ pub struct Sender {
 
 impl Default for Sender {
     fn default() -> Self {
+        Self::waiting(TIMEOUT)
+    }
+}
+
+impl Sender {
+    fn waiting(timeout: Duration) -> Self {
         let agent = ureq::Agent::config_builder()
-            .timeout_global(Some(TIMEOUT))
+            .timeout_global(Some(timeout))
             .http_status_as_error(false)
             .proxy(None)
             // The token would go with it.
@@ -511,5 +517,27 @@ mod tests {
         assert!(got.contains(&last), "the newest is missing");
         assert!(got.contains("number 3."), "the urgent one is missing");
         assert!(!got.contains("number 5."), "more waited than may");
+    }
+
+    #[test]
+    fn a_server_that_took_the_message_does_not_get_it_for_an_hour() {
+        const SHORT: Patience = Patience {
+            first: &[Duration::ZERO],
+            then: Duration::from_millis(50),
+            longest: Duration::from_secs(3),
+        };
+        // It takes everything and plays an announcement before it answers.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let sender = Sender::waiting(Duration::from_millis(200));
+        sender.deliver(&message(rule(port, "")), Instant::now(), &SHORT, || 5);
+        listener.set_nonblocking(true).unwrap();
+        let mut came = 0;
+        while listener.accept().is_ok() {
+            came += 1;
+        }
+        assert_eq!(came, 2);
+        let error = sender.fates()["phone"]["error"].to_string();
+        assert!(error.contains("does not answer"), "{error}");
     }
 }
