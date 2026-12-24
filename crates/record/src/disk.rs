@@ -990,7 +990,10 @@ mod tests {
         assert_eq!(f.starts("a"), [3600, 2 * DAY_S]);
         let mut r = f.retention(&format!("max_gb={}", 2.0 * row.bytes as f64 / GB));
         r.by_size(&mut f.index, new).unwrap();
-        assert_eq!((f.starts("a"), f.starts("b")), (vec![3600, 2 * DAY_S], vec![]));
+        assert_eq!(
+            (f.starts("a"), f.starts("b")),
+            (vec![3600, 2 * DAY_S], vec![])
+        );
     }
 
     #[test]
