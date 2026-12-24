@@ -300,6 +300,8 @@ pub struct Retention {
     clock: Option<(i64, Instant)>,
     /// Since when the clock is not trusted.
     doubt: Option<Instant>,
+    /// When the last recording ended before the start.
+    newest_ms: Option<i64>,
 }
 
 impl Retention {
@@ -317,13 +319,19 @@ impl Retention {
             stuck_why: String::new(),
             clock: newest_ms.map(|ms| (ms, Instant::now())),
             doubt: None,
+            newest_ms,
         }
+    }
+
+    fn look_at_clock(&mut self, now: i64) {
+        let _ = (self.newest_ms, now);
     }
 
     pub fn run(mut self) {
         let mut full_check = Instant::now();
         let mut first = true;
         while !self.shared.stopping() {
+            self.look_at_clock(now_ms());
             let changed = self.renew_rules();
             if self.stuck_since.elapsed() >= LOOK_AGAIN {
                 self.stuck.clear();
@@ -862,6 +870,38 @@ mod tests {
         let mut r = Retention::new(f.shared.clone(), Some(T0));
         r.by_age(&mut f.index, later).unwrap();
         assert_eq!(f.starts("a"), [0]);
+    }
+
+    #[test]
+    fn what_is_recorded_while_the_clock_is_behind_does_not_go_first() {
+        let mut f = Fixture::new();
+        // The battery is empty, so the computer began two years ago.
+        let wrong = -730 * DAY_S;
+        for s in [0, 10, 20, wrong + 1, wrong + 11] {
+            f.file("a", T0 + s * 1000, b"");
+        }
+        reconcile(&f.shared, &mut f.index, &[]).unwrap();
+        let one = f.index.total_bytes().unwrap() / 5;
+        let limit = |n: i64| format!("keep_events_days=30\nmax_gb={}", (n * one) as f64 / GB);
+        let rules = |f: &Fixture, n| f.retention(&limit(n)).rules;
+        f.retention(&limit(4));
+        let mut r = Retention::new(f.shared.clone(), Some(T0 + 30_000));
+        let now = T0 + (wrong + 21) * 1000;
+        r.look_at_clock(T0 + wrong * 1000);
+        r.look_at_clock(now);
+        r.by_size(&mut f.index, now).unwrap();
+        assert_eq!(f.starts("a"), [wrong + 1, wrong + 11, 10, 20]);
+
+        // The right time came from the network. They are still not the oldest.
+        let now = T0 + 3 * DAY_S * 1000;
+        r.look_at_clock(now);
+        r.rules = rules(&f, 3);
+        r.by_size(&mut f.index, now).unwrap();
+        assert_eq!(f.starts("a"), [wrong + 1, wrong + 11, 20]);
+        // When nothing else is left, they have to go as well.
+        r.rules = rules(&f, 1);
+        r.by_size(&mut f.index, now).unwrap();
+        assert_eq!(f.starts("a"), [wrong + 11]);
     }
 
     #[test]
