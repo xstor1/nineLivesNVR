@@ -62,6 +62,10 @@ The two people had to differ by 0.1 as before. The calculation gave the same 204
 With 0.25 as many faces have a name as before, and more of the hard ones the right one. Fewer strangers get a name than
 before, but 3 of the hard ones get the wrong one, where before it was none. No face changed from one person to the other.
 
+The finished program did the same on a private copy of the databases: after the start 49 older faces were without the name
+they had before, 45 others had got one and nobody was confused with the other person. Three faces that were deleted on this
+copy while the analysis ran were gone within a second, their events stayed, and they did not come back after a restart.
+
 Whether the 204 names were right is **not known**, nobody has looked. An attempt to tell from other faces of the same minutes
 failed: both people are often there together. New events with several faces were not measured with the new limit.
 
