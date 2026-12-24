@@ -67,7 +67,7 @@ pub struct Observer {
     pub settings: config::Recognise,
     /// Cameras on which something may be recognised.
     pub cameras: HashSet<String>,
-    pub recording: Recording,
+    pub recording: Arc<Recording>,
     /// Number of the event that is being looked at, or 0. If that ends in a crash, it
     /// is not tried again.
     pub doing: AtomicI64,

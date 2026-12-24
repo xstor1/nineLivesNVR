@@ -269,13 +269,14 @@ pub async fn run(config: Config, watch: Watch, every_picture: bool) -> Result<()
                         None
                     }
                 };
+                let recording = Arc::new(recording(&config, &cuda));
                 if let Some(settings) = &config.describe {
                     let describer = Describer {
                         path: config.storage.events_db(),
                         state: state.clone(),
                         stop: ending.clone(),
                         settings: settings.clone(),
-                        recording: Some(recording(&config, &cuda)),
+                        recording: Some(recording.clone()),
                         doing: AtomicI64::new(0),
                     };
                     // Nobody waits for its end.
@@ -297,7 +298,7 @@ pub async fn run(config: Config, watch: Watch, every_picture: bool) -> Result<()
                             .filter(|(_, d)| d.recognise)
                             .map(|(c, _)| c.name.clone())
                             .collect(),
-                        recording: recording(&config, &cuda),
+                        recording: recording.clone(),
                         doing: AtomicI64::new(0),
                     };
                     let runtime = runtime.clone();
@@ -423,11 +424,12 @@ pub async fn run(config: Config, watch: Watch, every_picture: bool) -> Result<()
 }
 
 fn recording(config: &Config, cuda: &Arc<Cuda>) -> Recording {
-    Recording {
-        cuda: cuda.clone(),
-        database: config.storage.recorder_db(),
-        directory: config.storage.recordings.clone(),
-    }
+    let storage = &config.storage;
+    Recording::new(
+        cuda.clone(),
+        storage.recorder_db(),
+        storage.recordings.clone(),
+    )
 }
 
 type Prepared = (Arc<Cuda>, Arc<Kernels>, CardDetector, Arc<Runtime>);
