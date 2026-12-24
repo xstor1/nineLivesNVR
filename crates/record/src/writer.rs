@@ -287,6 +287,7 @@ impl Writer {
             if let Err(e) = open.file.set_len(bytes) {
                 warn!(camera = %self.camera.name, "cannot trim a segment: {e}");
             }
+            self.shared.closed(open.file);
             self.finish(open.segment);
         }
         self.fragments = 0;
@@ -365,6 +366,7 @@ impl Writer {
                 && let Some(mut open) = self.open.take()
             {
                 open.segment.done = true;
+                self.shared.closed(open.file);
                 self.finish(open.segment);
             }
             self.shared.need_space.raise();
@@ -607,6 +609,24 @@ pub(crate) mod tests {
         }
         f.writer.end_run();
         f.segments()
+    }
+
+    #[test]
+    fn the_end_of_a_finished_file_is_synced_too() {
+        let mut f = Fixture::new();
+        f.play(50, 10);
+        let first = f.shared.to_sync();
+        assert_eq!(first.len(), 1);
+        // Another five seconds go into this file before the next one begins.
+        f.play(100, 10);
+        let has_first = |files: &[Arc<File>]| files.iter().any(|x| Arc::ptr_eq(x, &first[0]));
+        let files = f.shared.to_sync();
+        assert!(has_first(&files));
+        assert_eq!(files.len(), 2);
+        // Once is enough, nothing is added to it any more.
+        let files = f.shared.to_sync();
+        assert!(!has_first(&files));
+        assert_eq!(files.len(), 1);
     }
 
     #[test]

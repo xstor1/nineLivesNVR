@@ -305,7 +305,7 @@ fn sync_loop(shared: &Shared) {
             std::thread::sleep(Duration::from_millis(200));
             continue;
         }
-        let files: Vec<_> = lock(&shared.open_files).values().cloned().collect();
+        let files = shared.to_sync();
         let started = Instant::now();
         for file in files {
             if let Err(e) = file.sync_data() {
