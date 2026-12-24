@@ -1718,6 +1718,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn only_what_was_chosen_is_summed_up() {
+        let answer = json!({ "highlights": [{ "line": 1, "text": "A man." }] });
+        let (port, asked) = language_model(vec![(200, answer.clone()), (200, answer)]);
+        let f = Fixture::new(&format!("[describe]\nserver='http://127.0.0.1:{port}'"));
+        add_events(&f);
+        let mut db = Events::open(&f.dir.path().join("events.db")).unwrap();
+        let first = db.get(1).unwrap().unwrap();
+        let day = |n: i64| T0 + n * DAY_MS;
+        for id in 100..200 {
+            // Five each day, every second one at another place.
+            let start_ms = day(id / 5) + (id % 5) * 3_600_000;
+            let event = events::Event {
+                id,
+                start_ms,
+                last_ms: start_ms,
+                end_ms: Some(start_ms),
+                camera: if id % 2 == 0 { "cam" } else { "gone" }.into(),
+                ..first.clone()
+            };
+            db.apply(&[events::Change::Event(event)]).unwrap();
+            let (text, confirmed) = (format!("Person {id}."), true);
+            let description = events::Description { text, confirmed };
+            db.described(id, Some(&description), None).unwrap();
+        }
+        let get = async |query: &str| f.get(&format!("/api/summary?{query}")).await;
+        // The first two hours of three days.
+        let evenings = |n| format!("{}-{}", day(n), day(n) + 7_300_000);
+        let evenings: Vec<_> = (25..28).map(evenings).collect();
+        let query = format!("camera=cam&object=person&periods={}", evenings.join(","));
+        let a = get(&query).await;
+        assert_eq!(a.status, StatusCode::OK, "{}", a.body);
+        let question = asked.try_recv().unwrap();
+        let read = (100..200).filter(|id| question.contains(&format!("Person {id}.")));
+        assert_eq!(read.collect::<Vec<_>>(), [126, 130, 132, 136]);
+        let value: serde_json::Value = serde_json::from_str(&a.body).unwrap();
+        assert_eq!(value["left_out"], false);
+        // More than the model can read.
+        let a = get(&format!("camera=cam,gone&periods={}-{}", day(25), day(33))).await;
+        assert_eq!(a.status, StatusCode::OK, "{}", a.body);
+        assert!(a.body.contains(r#""left_out":true"#), "{}", a.body);
+        for bad in [
+            format!("periods={}-{}", day(25), day(34)),
+            "camera=cam".into(),
+            format!("periods={}-{}&after=1-1", day(25), day(26)),
+        ] {
+            assert_eq!(get(&bad).await.status, StatusCode::BAD_REQUEST, "{bad}");
+        }
+    }
+
+    #[tokio::test]
     async fn a_question_goes_on_without_whoever_asked() {
         let answer = json!({ "highlights": [{ "line": 1, "text": "A man." }] });
         let (port, asked) = language_model(vec![(200, answer.clone()), (200, answer)]);

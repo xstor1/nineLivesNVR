@@ -3,6 +3,7 @@ import { test } from "node:test";
 import type { Camera, Found, Overview } from "./api.ts";
 import {
   byDay,
+  canSumUp,
   choiceAddress,
   choiceQuery,
   cutTo,
@@ -322,4 +323,19 @@ test("only kinds that a camera looks for are offered, and what is chosen", () =>
 test("who looks for cars only is told about trucks", () => {
   assert.ok(missesTrucks(["person", "car"]));
   assert.ok(!missesTrucks(["car", "truck"]) && !missesTrucks(["person"]));
+});
+
+test("only a time that is not too long is summed up", () => {
+  const now = at(22, 8);
+  const can = (address: string) => canSumUp(parseChoice(address), now);
+  assert.ok(!can(""), "all of it is too much");
+  assert.ok(!can("?camera=yard"));
+  const day = choiceAddress({ objects: [], cameras: ["yard"], day: now });
+  assert.ok(can(day));
+  assert.ok(!can(`${day}&text=red`), "the closest are shown first");
+  const days = (n: number) => can(choiceAddress({ objects: [], cameras: [], day: now - (n - 1) * DAY, until: now }));
+  assert.ok(days(7));
+  assert.ok(!days(9));
+  assert.ok(!can(choiceAddress({ objects: [], cameras: [], hours: [22 * 60, 6 * 60] })), "a month of nights");
+  assert.ok(can(choiceAddress({ objects: [], cameras: [], during: [now - DAY, now] })));
 });
