@@ -1161,6 +1161,14 @@ mod tests {
         while exports(&f).await[0]["bytes"] == 0 {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
+        let id = exports(&f).await[0]["id"].as_str().unwrap().to_owned();
+        let file = |end: &str| f.dir.path().join("exports").join(format!("{id}.{end}"));
+        let first_attempt = loop {
+            if let Ok(file) = std::fs::File::open(file("mp4.part")) {
+                break file;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        };
         // It is known what the file will hold, but this part is gone.
         std::fs::remove_file(second.path(&root)).unwrap();
         let mut list = exports(&f).await;
@@ -1173,6 +1181,12 @@ mod tests {
         assert_eq!(
             (&list[0]["end_ms"], &list[0]["missing_ms"]),
             (&json!(T0 + 10_000), &json!(10_000))
+        );
+        // What the first attempt had written did not take the place of the second one.
+        let number = |m: std::fs::Metadata| std::os::unix::fs::MetadataExt::ino(&m);
+        assert_ne!(
+            number(first_attempt.metadata().unwrap()),
+            number(std::fs::metadata(file("mp4")).unwrap())
         );
     }
 
