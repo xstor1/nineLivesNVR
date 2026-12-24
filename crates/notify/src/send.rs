@@ -1,8 +1,8 @@
 //! Sends messages over HTTP.
 
-use std::collections::HashMap;
-use std::sync::mpsc::{SyncSender, TrySendError, sync_channel};
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use base64::Engine;
@@ -54,12 +54,19 @@ struct Fate {
 /// A message and when there was something to tell.
 type Waiting = (Message, Instant);
 
+/// What one rule still has to send, and who does that.
+#[derive(Default)]
+struct Turn {
+    waiting: VecDeque<Waiting>,
+    thread: Option<JoinHandle<()>>,
+}
+
 #[derive(Clone)]
 pub struct Sender {
     agent: ureq::Agent,
     fates: Arc<Mutex<HashMap<String, Fate>>>,
     /// Each address has its own turn, so a dead one holds up nobody else.
-    turns: Arc<Mutex<HashMap<String, SyncSender<Waiting>>>>,
+    turns: Arc<Mutex<HashMap<String, Turn>>>,
     /// The rules that are switched on, once they are known.
     rules: Arc<Mutex<Option<Vec<Notify>>>>,
 }
@@ -97,40 +104,41 @@ impl Sender {
         rules.as_ref().is_none_or(|rules| rules.iter().any(same))
     }
 
-    /// Returns at once. Drops the message if too many wait.
+    /// Returns at once. If too many wait, the oldest that is not urgent is dropped.
     pub fn queue(&self, message: Message, now_ms: fn() -> i64) {
         let name = message.rule.name.clone();
-        let message = (message, Instant::now());
         let mut turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
-        let message = match turns.get(&name) {
-            Some(turn) => match turn.try_send(message) {
-                Ok(()) => return,
-                Err(TrySendError::Full(_)) => {
-                    warn!(rule = name, "too many messages wait, one is dropped");
-                    return;
-                }
-                // The thread ended because there was nothing to do.
-                Err(TrySendError::Disconnected(message)) => message,
-            },
-            None => message,
-        };
-        let (sender, receiver) = sync_channel(WAITING);
-        let _ = sender.try_send(message);
+        let turn = turns.entry(name.clone()).or_default();
+        turn.waiting.push_back((message, Instant::now()));
+        if turn.waiting.len() > WAITING {
+            warn!(rule = name, "too many messages wait, one is dropped");
+            let least = turn.waiting.iter().position(|(m, _)| !m.urgent);
+            turn.waiting.remove(least.unwrap_or(0));
+        }
+        if turn.thread.as_ref().is_some_and(|t| !t.is_finished()) {
+            return;
+        }
         let this = self.clone();
         let work = move || {
-            while let Ok((message, since)) = receiver.recv_timeout(Duration::from_secs(60)) {
+            while let Some((message, since)) = this.next(&name) {
                 this.deliver(&message, since, &PATIENCE, now_ms);
             }
         };
-        match std::thread::Builder::new()
-            .name("notify".into())
-            .spawn(work)
-        {
-            Ok(_) => {
-                turns.insert(name, sender);
-            }
+        let thread = std::thread::Builder::new().name("notify".into());
+        match thread.spawn(work) {
+            Ok(thread) => turn.thread = Some(thread),
             Err(e) => warn!("cannot send messages: {e}"),
         }
+    }
+
+    /// The next message of a rule. Without one its thread ends.
+    fn next(&self, name: &str) -> Option<Waiting> {
+        let mut turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
+        let next = turns.get_mut(name).and_then(|t| t.waiting.pop_front());
+        if next.is_none() {
+            turns.remove(name);
+        }
+        next
     }
 
     /// `since` is when there was something to tell.
@@ -142,11 +150,15 @@ impl Sender {
                 return;
             }
             attempts += 1;
-            let Err(Refused { text, forever }) = self.send(message) else {
+            let Err(Refused { text, again }) = self.send(message) else {
                 break None;
             };
-            let wait = patience.wait(attempts, since.elapsed());
-            let Some(wait) = wait.filter(|_| !forever) else {
+            let wait = match again {
+                Again::Never => None,
+                Again::Briefly => patience.first.get(attempts - 1).copied(),
+                Again::Later => patience.wait(attempts, since.elapsed()),
+            };
+            let Some(wait) = wait else {
                 break Some(text);
             };
             // It can be seen at once that something is wrong.
@@ -233,7 +245,11 @@ impl Sender {
                         429 => "the server got too many messages (429)".into(),
                         _ => format!("the server answered {status}"),
                     },
-                    forever: matches!(status, 300..=428),
+                    again: match status {
+                        300..=428 => Again::Never,
+                        429 | 502..=504 => Again::Later,
+                        _ => Again::Briefly,
+                    },
                 }),
             },
             // The error of the library may contain the address, which is a secret.
@@ -247,7 +263,7 @@ impl Sender {
                     _ => "the server cannot be reached",
                 }
                 .into(),
-                forever: false,
+                again: Again::Later,
             }),
         }
     }
@@ -255,8 +271,16 @@ impl Sender {
 
 struct Refused {
     text: String,
-    /// Trying again would not help.
-    forever: bool,
+    again: Again,
+}
+
+/// Whether another attempt can help.
+enum Again {
+    Never,
+    /// Perhaps, but it can also be the message, and others wait behind it.
+    Briefly,
+    /// The server is away or busy.
+    Later,
 }
 
 /// Headers can only have plain letters, others are encoded as in e-mails.
