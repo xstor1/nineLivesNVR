@@ -9,8 +9,10 @@ use crate::photo::{Photo, Scene, planes, within};
 use crate::{Facts, load};
 
 /// From here on a face belongs to a person, both without what all faces share, see
-/// [`crate::own_traits`]. Of 1116 strangers 0.3 % got the name of one of two people.
-pub const ALIKE: f32 = 0.35;
+/// [`crate::own_traits`]. Of 1115 strangers 2.9 % got the name of one of two people. With
+/// 0.35 it was 0.3 %, but four of ten faces of a home lost their name, see
+/// `docs/reports/2026-12-24-names-for-faces.md`.
+pub const ALIKE: f32 = 0.25;
 /// Height in pixels. Of lower ones a third of the people is not recognised.
 pub const LEAST_FACE: f32 = 30.0;
 const LEAST_SCORE: f32 = 0.7;
