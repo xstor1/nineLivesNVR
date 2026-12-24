@@ -877,6 +877,22 @@ mod tests {
     }
 
     #[test]
+    fn a_file_that_cannot_be_read_does_not_cost_the_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let list = [
+            segment(dir.path(), 1000, 90_000, 1, b"a"),
+            segment(dir.path(), 2000, 180_000, 1, b"a"),
+            segment(dir.path(), 3000, 270_000, 1, b"a"),
+        ];
+        // It can be opened, but reading fails, as from a bad place on the disk.
+        std::fs::remove_file(&list[1].0).unwrap();
+        std::fs::create_dir(&list[1].0).unwrap();
+        let clip = Clip::cut(&list, 0, 100_000).unwrap().unwrap();
+        assert_eq!((clip.start_ms, clip.end_ms), (1000, 4000));
+        assert_eq!(clip.missing_ms, 1000);
+    }
+
+    #[test]
     fn a_run_leads_from_a_keyframe_to_the_moment() {
         let dir = tempfile::tempdir().unwrap();
         let avc = [1, 77, 0, 51, 0xFF, 0xE1, 0, 1, 0x67, 1, 0, 1, 0x68];

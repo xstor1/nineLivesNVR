@@ -1137,6 +1137,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn what_disappears_meanwhile_does_not_cost_the_whole_export() {
+        let f = with_exports();
+        let root = f.dir.path().join("rec");
+        let mut index = Index::open(&f.app.config().storage.recorder_db()).unwrap();
+        let first = index.get("cam", T0).unwrap().unwrap();
+        let second = Segment {
+            start_ms: T0 + 10_000,
+            ..first.clone()
+        };
+        std::fs::copy(first.path(&root), second.path(&root)).unwrap();
+        index.save([&second]).unwrap();
+        // Nothing is copied before this is over.
+        let later = tokio::time::Instant::now() + Duration::from_secs(2);
+        f.app.pace.next(later);
+
+        let json = [("content-type", "application/json")];
+        let body = json!({ "camera": "cam", "from": T0, "to": T0 + 20_000 });
+        let made = f
+            .send("POST", "/api/exports", &json, &body.to_string())
+            .await;
+        assert_eq!(made.status, StatusCode::ACCEPTED, "{}", made.body);
+        while exports(&f).await[0]["bytes"] == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        // It is known what the file will hold, but this part is gone.
+        std::fs::remove_file(second.path(&root)).unwrap();
+        let mut list = exports(&f).await;
+        assert_ne!(list[0]["done"], 1.0, "too late for this test");
+        while list[0]["done"] != 1.0 && list[0]["error"].is_null() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            list = exports(&f).await;
+        }
+        assert_eq!(list[0]["error"], json!(null));
+        assert_eq!(
+            (&list[0]["end_ms"], &list[0]["missing_ms"]),
+            (&json!(T0 + 10_000), &json!(10_000))
+        );
+    }
+
+    #[tokio::test]
     async fn exports_accept_no_nonsense() {
         let f = with_exports();
         let json = [("content-type", "application/json")];
