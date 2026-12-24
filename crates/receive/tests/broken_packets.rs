@@ -22,6 +22,8 @@ const KEY: &[u8] = &[0x65, 0x88, 0x11, 0x11];
 const OTHER: &[u8] = &[0x41, 0x9a, 0x11, 0x11];
 /// No NAL unit begins like this.
 const NONSENSE: &[u8] = &[0xff, 0x11, 0x11, 0x11];
+/// Sent as an extension of the header that is longer than the packet.
+const RUINED: &[u8] = &[0x00, 0x00, 0xff, 0xff];
 
 /// Payload and whether it ends a picture.
 type Payload = (&'static [u8], bool);
@@ -32,7 +34,8 @@ async fn send(to: &mut OwnedWriteHalf, pictures: &[&[Payload]]) {
         for (payload, end) in *picture {
             let mut packet = vec![b'$', 0];
             packet.extend((12 + payload.len() as u16).to_be_bytes());
-            packet.extend([0x80, 96 | (u8::from(*end) << 7)]);
+            let extended = u8::from(*payload == RUINED) << 4;
+            packet.extend([0x80 | extended, 96 | (u8::from(*end) << 7)]);
             packet.extend(number.to_be_bytes());
             packet.extend((i * 3600).to_be_bytes());
             packet.extend(7u32.to_be_bytes());
@@ -173,4 +176,25 @@ async fn nothing_but_broken_packets_is_a_reason_to_connect_again() {
     assert_eq!(connections.load(Ordering::Relaxed), 2);
     // The owner reads what is wrong, not only that nothing comes.
     assert!(seen.ended[0].contains("F bit"), "{:?}", seen.ended);
+}
+
+#[tokio::test]
+async fn what_came_before_the_connection_broke_is_kept() {
+    let (stream, connections) = camera(&[
+        &[(KEY, true)],
+        &[(OTHER, true)],
+        &[(OTHER, true)],
+        &[(RUINED, true)],
+    ])
+    .await;
+    // The fourth one is the first of the next connection.
+    let seen = receive(&stream, 4).await;
+    assert_eq!(seen.pictures, 4);
+    assert_eq!(connections.load(Ordering::Relaxed), 2);
+    assert_eq!(seen.ended.len(), 1);
+    assert!(
+        seen.ended[0].contains("corrupt RTP header"),
+        "{:?}",
+        seen.ended
+    );
 }

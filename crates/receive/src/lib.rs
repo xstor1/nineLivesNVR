@@ -85,8 +85,12 @@ impl Pause {
         self.0 = (now * 2).min(LONGEST_PAUSE);
         now
     }
-    fn reset(&mut self) {
-        self.0 = Self::SHORTEST;
+    /// How long to wait after a connection that lasted this long.
+    fn after(&mut self, lasted: Duration) -> Duration {
+        if lasted >= GOOD_CONNECTION {
+            self.0 = Self::SHORTEST;
+        }
+        self.next()
     }
 }
 
@@ -242,12 +246,7 @@ impl Receiver<'_> {
                     return;
                 }
                 Failure::Unsupported(text) => (text, PAUSE_IF_UNSUPPORTED),
-                Failure::Temporary(text) => {
-                    if started.elapsed() >= GOOD_CONNECTION {
-                        pause.reset();
-                    }
-                    (text, pause.next())
-                }
+                Failure::Temporary(text) => (text, pause.after(started.elapsed())),
             };
             if sink.ended(Some(&text)).await.is_err() {
                 return;
@@ -469,8 +468,15 @@ mod tests {
         let mut p = Pause(Pause::SHORTEST);
         let seconds: Vec<_> = (0..6).map(|_| p.next().as_secs()).collect();
         assert_eq!(seconds, [1, 2, 4, 8, 10, 10]);
-        p.reset();
-        assert_eq!(p.next().as_secs(), 1);
+        // A connection that was good may only have stumbled, and every second of
+        // waiting is a second without a recording.
+        assert_eq!(p.after(GOOD_CONNECTION), Duration::ZERO);
+        // It did not help, so the camera is gone.
+        let short = Duration::from_millis(10);
+        assert_eq!(
+            [p.after(short), p.after(short)].map(|d| d.as_secs()),
+            [1, 2]
+        );
         // Worst case after a camera returns: a whole pause, then a slow connect.
         assert!(LONGEST_PAUSE + CONNECT_TIMEOUT < Duration::from_secs(30));
     }
