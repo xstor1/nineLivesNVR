@@ -278,8 +278,13 @@ The cameras themselves pause for 0.32 s at such a change. That stays, and so doe
 cameras passed.
 
 The night after that, all 16 cameras were recorded for 8.3 hours, 133 hours of video together. The index has one gap, of
-5.0 s. Three cameras lost packets, 57,000 together, in 26 of 57,663 files; the other 13 lost none. Whether the network or
-the computer is the reason is not known.
+5.0 s. Three cameras lost packets, 57,000 together, in 26 of 57,663 files; the other 13 lost none.
+
+**The computer does not lose them.** For three hours of the next morning the recorder was watched twenty times a second. In the first 118
+seconds with a loss, never more than 4 kB waited to be read and nothing waited to be written. Two of the cameras lose
+packets in the same hours, between 07:00 and 15:00 UTC and never at night, on both days that are recorded. A camera then
+loses about 1,270 packets at once, which is one keyframe, and less video than usual comes through. So these cameras, or a
+part of the network that they share, are too slow at that time. Which of it is **not known**.
 
 Such a file is there from beginning to end, but the picture in it stands still or falls apart. The page did not say so.
 Now the time bar hatches these times, and a note over the picture says that a part did not arrive. The view of several
