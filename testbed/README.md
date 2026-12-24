@@ -36,6 +36,12 @@ Useful options and settings:
 `testbed/lossy.py PORT HOST CAMERA_PORT` stands between a simulated camera and `nvr` and drops every H.264 keyframe but
 the first of a connection. A real camera behaved like this. It is not a part of the scenarios yet.
 
+## A real Home Assistant
+
+`testbed/home-assistant.py` starts Home Assistant and a broker, connects `nvr api` with them and looks at what appears: the
+sensors, the picture and the words of an event, and that cameras go away when they are removed. The events are invented, no
+camera is needed. It needs Docker and the ports 1883, 8123 and 18080. GitHub runs it when that part of the program changes.
+
 ## How recordings are checked
 
 Cameras send prepared files without re-encoding. After a run, the compressed picture data of every

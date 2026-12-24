@@ -344,6 +344,14 @@ A face that is blurred or on a television can be deleted and is not looked for a
 by side on the same 16 simulated 4K streams took 34 instead of 62 MB after 7 minutes, with the same processor time (14.7
 and 14.4 % of a thread). Not measured over days.
 
+### Home Assistant
+
+Until 24 December 2026 the messages over MQTT were only tried with a broker. Then a real Home Assistant (2026.12.3) ran
+beside `nvr api` on GitHub's computers, `testbed/home-assistant.py`. The sensors and the picture were right from the start.
+But a camera that was removed stayed there for good. This is corrected, also if it was removed while the program did not run.
+New are the last event in words and whether somebody is at home. The events are invented. **Not tested:** Home Assistant with
+real cameras, for days, or in an older version.
+
 ### A second review
 
 Several language models read the whole code again on 24 December 2026 for security, speed and mistakes, and others tried to

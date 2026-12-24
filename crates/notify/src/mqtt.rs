@@ -310,7 +310,10 @@ fn gone(
     };
     let names = kept.keys();
     let gone = names.filter(|name| !states.contains_key(*name) && !stays(name));
-    gone.cloned().collect()
+    let mut gone: Vec<_> = gone.cloned().collect();
+    // Sensors before their values, or Home Assistant complains about empty ones.
+    gone.sort_by_key(|name| name.starts_with(&format!("{topic}/")));
+    gone
 }
 
 fn told(config: &Config, News { what, event }: &News) -> Value {
@@ -409,7 +412,7 @@ fn discovery(topic: &str, config: &Config) -> Topics {
             "name": title(object),
             "device_class": "occupancy",
             "state_topic": format!("{topic}/{}/{}", camera.name, object.name()),
-            "value_template": "{{ 'ON' if value | int > 0 else 'OFF' }}",
+            "value_template": "{{ 'ON' if value | int(0) > 0 else 'OFF' }}",
         });
         add("binary_sensor", camera, object.name(), presence);
     }
@@ -512,6 +515,7 @@ mod tests {
         assert!(gone(topic, &kept, &now(&with), &with).is_empty());
         let gone = gone(topic, &kept, &now(&without), &without);
         assert!(gone.iter().all(|name| name.contains("gate")), "{gone:?}");
+        assert!(gone.is_sorted_by_key(|name| name.starts_with("ninelives/")));
         for name in [
             "homeassistant/binary_sensor/ninelives/gate_person/config",
             "ninelives/gate/person",
