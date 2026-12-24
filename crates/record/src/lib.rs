@@ -267,7 +267,7 @@ fn renew(shared: &Arc<Shared>, index: &mut Index, path: &Path) -> Result<()> {
     disk::put_aside(path)?;
     // What a thread says that still has the old one open does not count any more.
     let comparison = shared.compare_anew();
-    let begin = || {
+    let mut begin = || {
         *index = Index::open(path)?;
         let (shared, path): (_, PathBuf) = (shared.clone(), path.to_owned());
         thread("repair", move || repair(&shared, &path, &[]))?;
