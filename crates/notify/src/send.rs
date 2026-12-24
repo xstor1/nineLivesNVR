@@ -73,8 +73,17 @@ pub struct Sender {
 
 impl Default for Sender {
     fn default() -> Self {
+        Self::waiting(TIMEOUT)
+    }
+}
+
+impl Sender {
+    fn waiting(timeout: Duration) -> Self {
         let agent = ureq::Agent::config_builder()
-            .timeout_global(Some(TIMEOUT))
+            // For everything else than the answer.
+            .timeout_global(Some(timeout * 2))
+            .timeout_connect(Some(timeout))
+            .timeout_recv_response(Some(timeout))
             .http_status_as_error(false)
             .proxy(None)
             // The token would go with it.
@@ -254,6 +263,14 @@ impl Sender {
             },
             // The error of the library may contain the address, which is a secret.
             Err(e) => Err(Refused {
+                again: match e {
+                    // It has got the message and may only be slow with it, such as a
+                    // home automation that speaks before it answers.
+                    ureq::Error::Timeout(ureq::Timeout::RecvResponse | ureq::Timeout::RecvBody) => {
+                        Again::Briefly
+                    }
+                    _ => Again::Later,
+                },
                 text: match e {
                     ureq::Error::HostNotFound => "there is no server with this name",
                     ureq::Error::Timeout(_) => "the server does not answer",
@@ -263,7 +280,6 @@ impl Sender {
                     _ => "the server cannot be reached",
                 }
                 .into(),
-                again: Again::Later,
             }),
         }
     }
@@ -511,5 +527,27 @@ mod tests {
         assert!(got.contains(&last), "the newest is missing");
         assert!(got.contains("number 3."), "the urgent one is missing");
         assert!(!got.contains("number 5."), "more waited than may");
+    }
+
+    #[test]
+    fn a_server_that_took_the_message_does_not_get_it_for_an_hour() {
+        const SHORT: Patience = Patience {
+            first: &[Duration::ZERO],
+            then: Duration::from_millis(50),
+            longest: Duration::from_secs(3),
+        };
+        // It takes everything and plays an announcement before it answers.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let sender = Sender::waiting(Duration::from_millis(200));
+        sender.deliver(&message(rule(port, "")), Instant::now(), &SHORT, || 5);
+        listener.set_nonblocking(true).unwrap();
+        let mut came = 0;
+        while listener.accept().is_ok() {
+            came += 1;
+        }
+        assert_eq!(came, 2);
+        let error = sender.fates()["phone"]["error"].to_string();
+        assert!(error.contains("does not answer"), "{error}");
     }
 }

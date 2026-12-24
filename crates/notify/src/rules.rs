@@ -9,7 +9,7 @@ use events::Event;
 use index::{CameraStatus, RecorderStatus, State};
 use serde_json::{Value, json};
 
-use crate::follow::{Follower, checked, settled};
+use crate::follow::{Follower, checked, doubted, settled};
 use crate::mode::Mode;
 use crate::title;
 
@@ -154,17 +154,20 @@ impl Rules {
                     continue;
                 }
                 let waits = rule.checked && config.describe.is_some();
-                if waits && !checked(event, now_ms) {
+                if waits && !checked(followed, now_ms) {
+                    continue;
+                }
+                // Nobody was there, but somebody may still come before it is over.
+                if rule.checked && doubted(followed) {
                     continue;
                 }
                 followed.done.insert(rule.name.clone());
-                let doubted = event.description.as_ref().is_some_and(|d| !d.confirmed);
                 let place = (rule.name.clone(), event.camera.clone());
                 #[allow(clippy::cast_possible_truncation, reason = "checked in config")]
                 let pause = (rule.pause_s * 1000.0) as i64;
                 let soon = self.told.get(&place).is_some_and(|t| now_ms - t < pause);
                 let wanted = rule.awake(event.start_ms) && mode.lets(rule, event.start_ms, now_ms);
-                if (rule.checked && doubted) || soon || !wanted {
+                if soon || !wanted {
                     continue;
                 }
                 self.told.insert(place, now_ms);
@@ -223,12 +226,16 @@ impl Rules {
         // nothing is known about them, so what has been told still holds.
         let known = |key: &String| {
             let cameras = cameras.iter().map(|(name, _)| trouble_of(name));
-            broken.iter().any(|(b, _)| b.key == *key) || cameras.into_iter().any(|k| k == *key)
+            let own = key == PROBLEM || broken.iter().any(|(b, _)| b.key == *key);
+            own || cameras.into_iter().any(|k| k == *key)
         };
         self.troubles.retain(|key, _| known(key));
         messages
     }
 }
+
+/// What the recorder itself reports. No camera can be called like this.
+const PROBLEM: &str = "disk";
 
 fn trouble_of(camera: &str) -> String {
     format!("camera {camera}")
@@ -241,29 +248,27 @@ fn broken(
     cameras: &[(String, CameraStatus)],
 ) -> Vec<(Broken, bool)> {
     let silent = now_ms - recorder.heartbeat_ms > SILENT_MS;
-    let mut all = vec![
-        (
-            Broken {
-                key: "recorder".into(),
-                camera: None,
-                title: "Nothing is being recorded".into(),
-                again: "Recording works again".into(),
-                text: "The recorder does not run.".into(),
-            },
-            silent,
-        ),
-        (
-            Broken {
-                key: "disk".into(),
-                camera: None,
-                title: "The recorder has a problem".into(),
-                again: "The recorder has no problem any more".into(),
-                text: recorder.error.clone().unwrap_or_default(),
-            },
-            !silent && recorder.error.is_some(),
-        ),
-    ];
+    let mut all = vec![(
+        Broken {
+            key: "recorder".into(),
+            camera: None,
+            title: "Nothing is being recorded".into(),
+            again: "Recording works again".into(),
+            text: "The recorder does not run.".into(),
+        },
+        silent,
+    )];
     // What a recorder that does not run has said is old.
+    if !silent {
+        let broken = Broken {
+            key: PROBLEM.into(),
+            camera: None,
+            title: "The recorder has a problem".into(),
+            again: "The recorder has no problem any more".into(),
+            text: recorder.error.clone().unwrap_or_default(),
+        };
+        all.push((broken, recorder.error.is_some()));
+    }
     for (name, status) in cameras.iter().filter(|_| !silent) {
         let title = camera_title(config, name);
         let broken = Broken {
@@ -641,5 +646,62 @@ mod tests {
         assert_eq!(count("pause_s = 0\nchecked = false", true), 5);
         assert_eq!(count("pause_s = 0", false), 5, "nobody has checked");
         assert_eq!(count("objects = [\"car\"]", true), 0);
+    }
+
+    #[test]
+    fn who_comes_after_a_doubt_is_told() {
+        let state = |end_ms| Event {
+            end_ms,
+            ..event(1, T0)
+        };
+        let doubted = || {
+            let mut f = Fixture::new("pause_s = 0", true);
+            put(&mut f.db, state(Some(T0 + 1000)));
+            f.describe(1, "An empty yard.", false, None);
+            assert_eq!(f.look(T0 + 2000), []);
+            // Somebody comes to the same place, so the event goes on.
+            put(&mut f.db, state(None));
+            assert_eq!(f.look(T0 + 10_000), []);
+            f
+        };
+        let mut f = doubted();
+        put(&mut f.db, state(Some(T0 + 20_000)));
+        assert_eq!(f.look(T0 + 21_000), [], "the model has not seen it yet");
+        f.describe(1, "A man with a ladder.", true, None);
+        let told = f.look(T0 + 25_000);
+        assert_eq!(told.len(), 1);
+        assert!(told[0].text.starts_with("A man with a ladder."));
+        assert_eq!(f.look(T0 + 26_000), []);
+        // Who stays is told without the model, as always.
+        let mut f = doubted();
+        assert_eq!(f.look(T0 + 69_000), []);
+        assert_eq!(f.look(T0 + 70_000).len(), 1);
+        assert_eq!(f.look(T0 + 71_000), []);
+    }
+
+    #[test]
+    fn a_recorder_that_died_has_not_solved_its_problem() {
+        let mut f = Fixture::new("troubles = true", false);
+        let mut look = |now_s: i64, alive_s: i64, error: Option<&str>| {
+            let recorder = RecorderStatus {
+                heartbeat_ms: T0 + alive_s * 1000,
+                error: error.map(str::to_owned),
+                ..Default::default()
+            };
+            let told = f
+                .rules
+                .troubles(T0 + now_s * 1000, &f.config, &recorder, &[]);
+            told.into_iter().map(|m| m.title).collect::<Vec<_>>()
+        };
+        let broken = Some("cannot free space");
+        assert_eq!(look(0, 0, broken), [""; 0]);
+        assert_eq!(look(130, 130, broken), ["The recorder has a problem"]);
+        assert_eq!(look(230, 130, broken), [""; 0]);
+        assert_eq!(look(360, 130, broken), ["Nothing is being recorded"]);
+        let both = [
+            "Recording works again",
+            "The recorder has no problem any more",
+        ];
+        assert_eq!(look(370, 370, None), both);
     }
 }

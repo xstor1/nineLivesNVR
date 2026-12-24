@@ -142,9 +142,10 @@ fn look(
     let now = now_ms();
     let wanted = config.recognise.faces || config.recognise.plates;
     let names = config.storage.known_db();
+    // Without names it is still worth telling.
     let people = (wanted && names.exists())
-        .then(|| People::open_read_only(&names))
-        .transpose()?;
+        .then(|| People::open_read_only(&names).ok())
+        .flatten();
     let news = follower.look(now, db, people.as_ref())?;
     let mut messages = rules.events(now, config, mode, follower);
     let mut pictures = HashMap::new();
@@ -274,4 +275,61 @@ pub async fn attempt(
     let sent = tokio::task::spawn_blocking(move || sender.attempt(&message, now_ms)).await;
     sent.map_err(|_| internal())?.map_err(|e| refuse(&e))?;
     Ok(Json(json!({ "ok": true })))
+}
+
+#[cfg(test)]
+mod tests {
+    use events::{Area, Change, Event, FaceSeen, Look, Recognised};
+
+    use super::*;
+
+    #[test]
+    fn events_are_told_even_if_nobody_knows_the_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = format!(
+            "[storage]\nrecordings='/r'\ndata='{}'\n[recognise]\nfaces=true\n\
+             [[camera]]\nname='gate'\nmain='rtsp://h/1'\nsub='rtsp://h/2'\n\
+             [[notify]]\nname='phone'\nurl='https://ntfy.sh/x'\nchecked=false",
+            dir.path().display()
+        );
+        let config = config::Config::parse(&text, |_| None).unwrap();
+        let mut db = Events::open(&config.storage.events_db()).unwrap();
+        std::fs::write(config.storage.known_db(), vec![0x55; 8192]).unwrap();
+        let (mut follower, mut rules) = (Follower::default(), Rules::default());
+        let mode = Mode::default();
+        look(&db, &config, &mode, &mut follower, &mut rules).unwrap();
+
+        let now = now_ms();
+        let event = Event {
+            id: 1,
+            camera: "gate".into(),
+            object: config::Object::Person,
+            start_ms: now,
+            last_ms: now,
+            end_ms: None,
+            score: 0.8,
+            best_ms: now,
+            area: Area::default(),
+            zones: vec![],
+            description: None,
+            recognised: Recognised::default(),
+        };
+        db.apply(&[Change::Event(event)]).unwrap();
+        let face = FaceSeen {
+            time_ms: now,
+            jpeg: vec![1],
+            vector: vec![1.0, 0.0],
+            quality: 0.9,
+            person: Some(1),
+            likeness: 0.9,
+        };
+        let seen = Look {
+            face: Some(face),
+            ..Look::default()
+        };
+        db.looked(1, &seen).unwrap();
+        let found = look(&db, &config, &mode, &mut follower, &mut rules).unwrap();
+        assert_eq!((found.news.len(), found.messages.len()), (1, 1));
+        assert!(found.news[0].event.recognised.face);
+    }
 }
