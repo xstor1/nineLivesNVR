@@ -36,6 +36,15 @@ Useful options and settings:
 `testbed/lossy.py PORT HOST CAMERA_PORT` stands between a simulated camera and `nvr` and drops every H.264 keyframe but
 the first of a connection. A real camera behaved like this. It is not a part of the scenarios yet.
 
+## Disks that fill up or break
+
+`sudo testbed/broken-disk.sh` records onto small disks with Btrfs and ext4 until they are full, and with an index whose file
+system stops with an error. It makes the disks in files and needs root to mount them, so use a computer of its own. It takes
+about 15 minutes. `testbed/full-disk.sh` is shorter and needs no root: another program fills the disk.
+
+GitHub runs `broken-disk.sh` and the scenario `nvr-smoke` for every pull request that changes recording, see
+`.github/workflows/testbed.yml`.
+
 ## How recordings are checked
 
 Cameras send prepared files without re-encoding. After a run, the compressed picture data of every
