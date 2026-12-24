@@ -18,11 +18,11 @@ use std::path::{Path as FilePath, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use axum::Json;
 use axum::body::{Body, Bytes};
 use axum::extract::{Path, Request, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use axum::{Extension, Json};
 use index::{Index, Segment};
 use media::Clip;
 use serde::{Deserialize, Serialize};
@@ -32,6 +32,7 @@ use tower::ServiceExt;
 use tower_http::services::ServeFile;
 use tracing::{info, warn};
 
+use crate::login::Sight;
 use crate::{DAY_MS, Failure, NOT_FOUND, Period, Shared, check_camera, clip, now_ms, playlist};
 
 pub const LONGEST_PICTURE: usize = 512 << 10;
@@ -244,7 +245,21 @@ fn failed(e: &io::Error) -> Failure {
     NOT_SAVED
 }
 
-pub async fn list(State(app): State<Shared>) -> Result<Json<Value>, Failure> {
+/// Of which camera an export is, also of one that is not finished.
+pub async fn camera(app: &Shared, id: &str) -> Option<String> {
+    check_id(id).ok()?;
+    if let Some(job) = app.exports.job(id) {
+        return Some(job.kept.camera.clone());
+    }
+    let (directory, id) = (app.exports.directory().ok()?, id.to_owned());
+    let kept = blocking(move || read(&directory, &id)).await.ok()?;
+    Some(kept.camera)
+}
+
+pub async fn list(
+    State(app): State<Shared>,
+    Extension(sight): Extension<Sight>,
+) -> Result<Json<Value>, Failure> {
     let directory = app.exports.directory()?;
     // First these: one that ends now is found in the directory afterwards.
     let jobs = locked(&app.exports.jobs).clone();
@@ -267,6 +282,7 @@ pub async fn list(State(app): State<Shared>) -> Result<Json<Value>, Failure> {
         warn!("exports: {e}");
         NOT_SAVED
     })?;
+    found.retain(|f| f["camera"].as_str().is_some_and(|c| sight.sees(c)));
     found.sort_by_key(|f| std::cmp::Reverse(f["start_ms"].as_i64()));
     Ok(Json(json!({ "exports": found })))
 }

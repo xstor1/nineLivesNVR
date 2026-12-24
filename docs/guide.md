@@ -188,6 +188,16 @@ A rule can also send JSON to any address instead:
 { "title": "…", "text": "…", "link": "…", "picture": "JPEG in Base64 or null", "event": { }, "trouble": null }
 ```
 
+## Who may see what
+
+*Settings → Accounts* has everybody who can log in. Somebody *may change everything* or *may only watch*. Who only watches can
+be limited to some cameras: press *All cameras* beside the name and choose. The neighbour then sees the garden and not the
+bedroom, neither live nor in recordings, events, searches or exports. Such a person also does not see whether you are at home,
+and nothing about the computer. Cameras you add later stay hidden until you choose them.
+
+In `nvr.toml` it is `cameras = ["garden"]` below `role = "viewer"`. Messages and MQTT know nothing of this: whoever gets them
+sees what the rule sends.
+
 ## Home Assistant and MQTT
 
 Enter your broker in *Settings → Notifications → MQTT*. Home Assistant with the MQTT integration then finds every camera:

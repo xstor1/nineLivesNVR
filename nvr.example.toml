@@ -24,7 +24,8 @@ listen = "127.0.0.1:8080"
 # [[api.user]]
 # name = "me"
 # password_hash = "..."     # printed by `nvr hash-password`
-# role = "viewer"           # may watch everything and change nothing
+# role = "viewer"           # may watch and change nothing
+# cameras = ["gate"]        # the only cameras this viewer sees; all if left out
 
 # Detection on an NVIDIA card. Every camera with a second stream is analysed.
 [detect]

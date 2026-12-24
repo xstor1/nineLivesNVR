@@ -36,6 +36,38 @@ struct Session {
     expires: Instant,
 }
 
+/// Which cameras somebody may see.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Sight(Option<Vec<String>>);
+
+impl Sight {
+    pub fn all(&self) -> bool {
+        self.0.is_none()
+    }
+    /// `None` stands for all.
+    pub fn cameras(&self) -> Option<&[String]> {
+        self.0.as_deref()
+    }
+    pub fn sees(&self, camera: &str) -> bool {
+        self.0
+            .as_ref()
+            .is_none_or(|some| some.iter().any(|c| c == camera))
+    }
+    /// The cameras to look for if these are wanted. An empty list stands for all in
+    /// both, so when nothing is left there is a name that no camera can have.
+    pub fn of(&self, wanted: Vec<String>) -> Vec<String> {
+        let Some(some) = &self.0 else {
+            return wanted;
+        };
+        let mut left = some.clone();
+        left.retain(|c| wanted.is_empty() || wanted.contains(c));
+        if left.is_empty() {
+            left.push(String::new());
+        }
+        left
+    }
+}
+
 pub struct Logins {
     users: Mutex<Vec<User>>,
     /// Checked for unknown users, so that the time does not reveal them.
@@ -121,6 +153,21 @@ impl Logins {
         let sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
         let session = sessions.get(token(headers)?)?;
         (session.expires > Instant::now()).then(|| session.user.clone())
+    }
+
+    /// What the sender of a request may see.
+    pub fn sight(&self, headers: &HeaderMap) -> Sight {
+        if !self.required() {
+            return Sight(None);
+        }
+        self.sight_of(self.user(headers).as_deref())
+    }
+
+    /// Who is not known sees nothing.
+    pub fn sight_of(&self, name: Option<&str>) -> Sight {
+        let users = self.users();
+        let user = users.iter().find(|u| Some(u.name.as_str()) == name);
+        Sight(user.map_or(Some(Vec::new()), |u| u.cameras.clone()))
     }
 
     /// Whether this person may only watch.
@@ -214,6 +261,7 @@ mod tests {
             name: "eva".into(),
             password_hash: Secret::new(hash_password("správné heslo").unwrap()),
             role: Role::Admin,
+            cameras: None,
         };
         Logins::new(vec![user], true).unwrap()
     }
@@ -239,6 +287,7 @@ mod tests {
             name: "eva".into(),
             password_hash: Secret::new(hash_password(password).unwrap()),
             role: Role::Admin,
+            cameras: None,
         };
         let users = vec![eva("jiné heslo")];
         l.set_users(users.clone(), Some(&here));

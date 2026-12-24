@@ -8,8 +8,10 @@ export interface Session {
   app: string;
   login_required: boolean;
   user: string | null;
-  /** May look at everything, but change nothing. */
+  /** May look, but change nothing. */
   watches: boolean;
+  /** Sees only some of the cameras. */
+  limited: boolean;
 }
 
 export interface Camera {

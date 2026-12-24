@@ -47,7 +47,8 @@ export interface General {
     sent: Record<string, { time_ms: number; error: string | null } | undefined>;
     mqtt: { connected: boolean; error: string | null } | null;
   };
-  users: { name: string; role: "admin" | "viewer" }[];
+  /** `cameras` are the only ones a viewer sees, `null` stands for all. */
+  users: { name: string; role: "admin" | "viewer"; cameras: string[] | null }[];
   /** Whether anything is detected on any camera. */
   detects: boolean;
   fixed: { recordings: string; data: string; exports: string | null; listen: string; https: boolean };

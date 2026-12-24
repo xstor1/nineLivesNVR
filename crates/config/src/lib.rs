@@ -256,6 +256,11 @@ pub struct User {
     pub password_hash: Secret,
     #[serde(default)]
     pub role: Role,
+    /// The only cameras a viewer can see, by name. `None` stands for all, also those
+    /// that are added later. One that does not exist is no mistake: it may have been
+    /// removed.
+    #[serde(default)]
+    pub cameras: Option<Vec<String>>,
 }
 
 /// What somebody may do.
@@ -264,7 +269,7 @@ pub struct User {
 pub enum Role {
     #[default]
     Admin,
-    /// May watch everything, but change nothing.
+    /// May watch, but change nothing.
     Viewer,
 }
 
@@ -731,6 +736,20 @@ fn check_api(api: &Api, problems: &mut Vec<String>) {
                 "api: user name {:?} is empty or used twice",
                 u.name
             ));
+        }
+        if let Some(cameras) = &u.cameras {
+            if u.role == Role::Admin {
+                problems.push(format!(
+                    "api: user {:?} is an admin and sees all cameras; only a viewer can have a list of cameras",
+                    u.name
+                ));
+            }
+            for camera in cameras.iter().filter(|c| !valid_name(c)) {
+                problems.push(format!(
+                    "api: user {:?}: {camera:?} cannot be the name of a camera",
+                    u.name
+                ));
+            }
         }
         if !u.password_hash.reveal().starts_with("$argon2id$") {
             problems.push(format!(

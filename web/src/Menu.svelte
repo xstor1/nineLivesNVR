@@ -16,12 +16,14 @@
     onlogout?: () => void;
     /** This person may change nothing. */
     watches: boolean;
+    /** This person sees only some cameras, and nothing about the computer. */
+    limited: boolean;
   }
-  let { app, overview, page, onlogout, watches }: Props = $props();
+  let { app, overview, page, onlogout, watches, limited }: Props = $props();
 
   let drawer = $state<HTMLDialogElement>();
 
-  const items = $derived(menuOf(overview, watches));
+  const items = $derived(menuOf(overview, watches, limited));
   const news = $derived(overview.new?.count ?? 0);
   /** The processor, the graphics card if there is one, and the disk with the recordings. */
   const loads = $derived(
@@ -72,7 +74,7 @@
   <a class="brand" href="#home" onclick={go}>
     <Cat size={32} asleep={!overview.recorder.running} /><b>{app}</b>
   </a>
-  {#if overview.recorder.running}
+  {#if overview.recorder.running && !limited}
     <a class="loads digits" href="#system" onclick={go}>
       {#each loads as [name, title, share] (name)}
         <span class={{ high: (share ?? 0) >= 0.9 }} title="{title} {percent(share)} busy">

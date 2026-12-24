@@ -565,19 +565,21 @@ impl Events {
     }
 
     /// How many events began after this moment, at most `limit`. Those that the
-    /// language model doubts do not count.
-    pub fn count_since(&self, ms: i64, limit: u32) -> Result<u32> {
+    /// language model doubts do not count, nor do those of other cameras than these.
+    pub fn count_since(&self, ms: i64, limit: u32, cameras: Option<&[String]>) -> Result<u32> {
         let doubt = if self.has("description")? {
             "AND NOT EXISTS (SELECT 1 FROM description WHERE event = event.id AND confirmed = 0)"
         } else {
             ""
         };
         let sql = format!(
-            "SELECT count(*) FROM (SELECT 1 FROM event WHERE start_ms > ? {doubt} LIMIT ?)"
+            "SELECT count(*) FROM (SELECT 1 FROM event WHERE start_ms > ?1 {doubt} \
+             AND (?3 IS NULL OR camera IN (SELECT value FROM json_each(?3))) LIMIT ?2)"
         );
+        let cameras = cameras.map(|c| serde_json::json!(c).to_string());
         self.conn
             .prepare_cached(&sql)?
-            .query_row((ms, limit), |r| r.get(0))
+            .query_row((ms, limit, cameras), |r| r.get(0))
     }
 
     /// Events that were added after this one, in that order.

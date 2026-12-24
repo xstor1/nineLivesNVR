@@ -17,7 +17,7 @@ use base64::prelude::BASE64_STANDARD;
 use config::{Api, Config, General, Problems, Role, Settings, Stream, Watch};
 use media::mp4::{Sample, StreamInfo};
 use receive::Glance;
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tracing::{error, info, warn};
@@ -441,7 +441,7 @@ fn shown(general: &General, app: &Shared) -> Result<Value, Refusal> {
     // One camera may say something else, so ask what really runs.
     let people = general.users()?.into_iter();
     let people: Vec<_> = people
-        .map(|(name, role)| json!({ "name": name, "role": role }))
+        .map(|u| json!({ "name": u.name, "role": u.role, "cameras": u.cameras }))
         .collect();
     let looks = config.cameras.iter().any(|c| c.detect.is_some());
     Ok(json!({
@@ -513,9 +513,17 @@ pub struct Person {
     /// Can be left out for somebody who is known.
     password: Option<config::Secret>,
     role: Option<Role>,
+    /// The only ones to be seen. `null` stands for all, left out changes nothing.
+    #[serde(default, deserialize_with = "given")]
+    cameras: Option<Option<Vec<String>>>,
 }
 
-/// Adds somebody who may log in, or changes the password or the role.
+/// Tells `null` from what is left out.
+fn given<'de, D: Deserializer<'de>, T: Deserialize<'de>>(from: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(from).map(Some)
+}
+
+/// Adds somebody who may log in, or changes the password, the role or the cameras.
 pub async fn set_user(
     State(app): State<Shared>,
     Path(name): Path<String>,
@@ -535,14 +543,15 @@ pub async fn set_user(
         }
     }
     let set = move |g: &mut General| {
-        if given.password.is_none() && !g.users()?.iter().any(|(n, _)| *n == name) {
+        if given.password.is_none() && !g.users()?.iter().any(|u| u.name == name) {
             return Err(refuse("a new person needs a password"));
         }
         let hash = given
             .password
             .map(|p| crate::hash_password(p.reveal()).map_err(|_| internal()))
             .transpose()?;
-        Ok(g.set_user(&name, hash.as_deref(), given.role)?)
+        let cameras = given.cameras.as_ref().map(Option::as_deref);
+        Ok(g.set_user(&name, hash.as_deref(), given.role, cameras)?)
     };
     change_general(&app, &headers, "a login was set", set).await
 }
@@ -555,7 +564,7 @@ pub async fn remove_user(
     let open = !app.config().api.listen.ip().is_loopback();
     let remove = move |g: &mut General| {
         let users = g.users()?;
-        if !users.iter().any(|(n, _)| *n == name) {
+        if !users.iter().any(|u| u.name == name) {
             return Err(refuse("there is no such person"));
         }
         if users.len() == 1 && open {
