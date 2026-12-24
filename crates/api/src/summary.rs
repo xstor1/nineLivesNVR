@@ -1,14 +1,15 @@
 //! What was worth knowing in a time, chosen by the language model.
 //!
 //! Made only when somebody asks. The model gets the descriptions of events and
-//! no pictures, so this takes a second or two and no further memory. It chooses
-//! lines and shortens them. Time and camera come from the event: in free text
-//! the model made one person of two.
+//! no pictures, so this takes no further memory and about three seconds. More than it
+//! can read at once is read in parts, and it chooses again from what is left. It
+//! chooses lines and shortens them. Time and camera come from the event: in free
+//! text the model made one person of two.
 
 use std::cmp::Reverse;
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
@@ -25,19 +26,26 @@ use crate::people::named;
 use crate::{DAY_MS, Failure, Period, Shared};
 
 const INSTRUCTIONS: &str = include_str!("summary.txt");
+const WHICH: &str = include_str!("summary_which.txt");
+const TELL: &str = include_str!("summary_tell.txt");
 /// It may be busy with an event. Nobody reads on for longer than this.
 const TIMEOUT: Duration = Duration::from_secs(30);
+/// For all parts together. What was read until then is remembered for the next try.
+const TIMEOUT_ALL: Duration = Duration::from_secs(50);
 const LONGEST_ANSWER: u64 = 1 << 20;
 const LONGEST_TEXT: usize = 100;
 const MOST_CHOSEN: usize = 4;
 const LONGEST_TIME_MS: i64 = 8 * DAY_MS;
-const MOST_EVENTS: u32 = 500;
+/// More than a busy home has in that time.
+const MOST_EVENTS: u32 = 20_000;
 /// The model that is installed reads 4096 tokens. A line has 90 at most.
 const MOST_LINES: usize = 32;
+/// Twelve parts take the graphics card for about 20 s.
+const MOST_READ: usize = 12 * MOST_LINES;
 const LONGEST_LINE: usize = 240;
 /// The same kind of object on the same camera is told once in this time.
 const TOGETHER_MS: i64 = 600_000;
-const REMEMBERED: usize = 50;
+const REMEMBERED: usize = 100;
 /// Fewer are read as fast as a summary.
 const FEWEST_LINES: usize = 3;
 
@@ -55,6 +63,15 @@ struct Chosen {
 
 /// Question and answer.
 type Known = VecDeque<(String, Vec<Chosen>)>;
+
+/// What the model has to do with the lines.
+#[derive(Clone, Copy, PartialEq)]
+enum Step {
+    /// Choose so many from a part, without texts.
+    Which(usize),
+    /// Choose the last ones and shorten them.
+    Tell,
+}
 
 /// Locked while the model is asked, one question at a time.
 #[derive(Default)]
@@ -102,53 +119,59 @@ fn visits(events: &[Event]) -> Vec<Visit<'_>> {
 fn fitting(mut visits: Vec<Visit<'_>>) -> Vec<Visit<'_>> {
     let person = |v: &Visit| v.best.object == Object::Person;
     visits.sort_by_key(|v| (!person(v), Reverse(v.last_ms - v.start_ms)));
-    visits.truncate(MOST_LINES);
+    visits.truncate(MOST_READ);
     visits.sort_by_key(|v| v.start_ms);
     visits
 }
 
-/// What the model gets to read.
-fn lines(visits: &[Visit], config: &Config) -> String {
-    let line = |(i, v): (usize, &Visit)| {
+/// What the model gets to read, a line for each visit.
+fn lines(visits: &[Visit], config: &Config) -> Vec<String> {
+    let line = |v: &Visit| {
         let Event { camera, object, .. } = v.best;
         let known = config.cameras.iter().find(|c| c.name == *camera);
         let title = known.map_or(camera, |c| &c.title);
         let text = v.text().unwrap_or_default();
-        let line = format!("{}. {title}, {}: {text}", i + 1, object.name());
+        let line = format!("{title}, {}: {text}", object.name());
         line.chars().take(LONGEST_LINE).collect::<String>()
     };
-    let lines: Vec<_> = visits.iter().enumerate().map(line).collect();
-    lines.join("\n")
+    visits.iter().map(line).collect()
 }
 
-fn question(settings: &Describe, lines: &str) -> Value {
-    let one = json!({
-        "type": "object",
-        "properties": {
-            "line": { "type": "integer", "minimum": 1, "maximum": lines.lines().count() },
-            "text": { "type": "string", "maxLength": LONGEST_TEXT },
-        },
-        "required": ["line", "text"],
-        "additionalProperties": false,
-    });
-    let list = json!({ "type": "array", "minItems": 1, "maxItems": MOST_CHOSEN, "items": one });
-    let schema = json!({
-        "type": "object",
-        "properties": { "highlights": list },
-        "required": ["highlights"],
-        "additionalProperties": false,
-    });
+fn question(settings: &Describe, step: Step, lines: &[&str]) -> Value {
+    let object = |properties: Value| {
+        let names: Vec<_> = properties.as_object().into_iter().flatten().collect();
+        let names: Vec<_> = names.iter().map(|(name, _)| name).collect();
+        json!({ "type": "object", "required": names, "additionalProperties": false,
+                "properties": properties })
+    };
+    let line = json!({ "type": "integer", "minimum": 1, "maximum": lines.len() });
+    let (name, most, one, how) = match step {
+        Step::Which(most) => ("lines", most, line, WHICH),
+        Step::Tell => {
+            let text = json!({ "type": "string", "maxLength": LONGEST_TEXT });
+            let one = object(json!({ "line": line, "text": text }));
+            ("highlights", MOST_CHOSEN, one, TELL)
+        }
+    };
+    let mut list = serde_json::Map::new();
+    list.insert(
+        name.into(),
+        json!({ "type": "array", "minItems": 1, "maxItems": most, "items": one }),
+    );
+    let schema = object(Value::Object(list));
+    let numbered = lines.iter().enumerate();
+    let numbered: Vec<_> = numbered.map(|(i, l)| format!("{}. {l}", i + 1)).collect();
     let mut question = json!({
         "messages": [
-            { "role": "system", "content": INSTRUCTIONS },
-            { "role": "user", "content": lines },
+            { "role": "system", "content": format!("{INSTRUCTIONS}\n{how}") },
+            { "role": "user", "content": numbered.join("\n") },
         ],
         "temperature": 0,
         // Room for the longest texts, or the end of the answer would be missing.
         "max_tokens": 400,
         "response_format": {
             "type": "json_schema",
-            "json_schema": { "name": "highlights", "strict": true, "schema": schema },
+            "json_schema": { "name": name, "strict": true, "schema": schema },
         },
         "chat_template_kwargs": { "enable_thinking": false },
     });
@@ -159,15 +182,31 @@ fn question(settings: &Describe, lines: &str) -> Value {
 }
 
 /// The answer comes from outside. Lines that do not exist are left out.
-fn understand(answer: &str, count: usize) -> Option<Vec<Chosen>> {
+fn understand(answer: &str, step: Step, count: usize) -> Option<Vec<Chosen>> {
     #[derive(Deserialize)]
     struct Said {
         highlights: Vec<Chosen>,
     }
+    #[derive(Deserialize)]
+    struct Numbers {
+        lines: Vec<usize>,
+    }
     let answer: Value = serde_json::from_str(answer).ok()?;
     let said = answer["choices"][0]["message"]["content"].as_str()?;
-    let said: Said = serde_json::from_str(said).ok()?;
     let mut chosen: Vec<Chosen> = Vec::new();
+    if let Step::Which(most) = step {
+        let said: Numbers = serde_json::from_str(said).ok()?;
+        for line in said.lines {
+            if (1..=count).contains(&line) && !chosen.iter().any(|c| c.line == line) {
+                let text = String::new();
+                chosen.push(Chosen { line, text });
+            }
+        }
+        chosen.truncate(most);
+        chosen.sort_by_key(|c| c.line);
+        return Some(chosen);
+    }
+    let said: Said = serde_json::from_str(said).ok()?;
     for Chosen { line, text } in said.highlights {
         let words = text.split(|c: char| c.is_whitespace() || c.is_control());
         let words: Vec<_> = words.filter(|w| !w.is_empty()).collect();
@@ -183,9 +222,24 @@ fn understand(answer: &str, count: usize) -> Option<Vec<Chosen>> {
     Some(chosen)
 }
 
-fn ask(settings: &Describe, lines: &str) -> Result<Vec<Chosen>, String> {
+/// Asks unless the answer is known.
+fn ask(
+    known: &mut Known,
+    settings: &Describe,
+    step: Step,
+    lines: &[&str],
+    until: Instant,
+) -> Result<Vec<Chosen>, String> {
+    let question = question(settings, step, lines).to_string();
+    if let Some((_, chosen)) = known.iter().find(|(asked, _)| *asked == question) {
+        return Ok(chosen.clone());
+    }
+    let left = until.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return Err("there was too much to read".into());
+    }
     let agent = ureq::Agent::config_builder()
-        .timeout_global(Some(TIMEOUT))
+        .timeout_global(Some(left.min(TIMEOUT)))
         // It goes to the configured address and nowhere else.
         .proxy(None)
         .max_redirects(0)
@@ -194,29 +248,62 @@ fn ask(settings: &Describe, lines: &str) -> Result<Vec<Chosen>, String> {
     let answer = agent
         .post(format!("{}/v1/chat/completions", settings.server))
         .header("Content-Type", "application/json")
-        .send(question(settings, lines).to_string());
+        .send(&question);
     let mut answer = answer.map_err(|e| e.to_string())?;
     let body = answer.body_mut().with_config().limit(LONGEST_ANSWER);
     let body = body.read_to_string().map_err(|e| e.to_string())?;
-    understand(&body, lines.lines().count())
-        .ok_or_else(|| "the model did not keep to the form".into())
+    let chosen =
+        understand(&body, step, lines.len()).ok_or("the model did not keep to the form")?;
+    known.truncate(REMEMBERED - 1);
+    known.push_front((question, chosen.clone()));
+    Ok(chosen)
 }
 
-async fn choose(app: &Shared, settings: Describe, lines: String) -> Result<Vec<Chosen>, Failure> {
+/// Reads all lines, in parts if there are many, and chooses from what is left of them.
+fn read(known: &mut Known, settings: &Describe, lines: &[String]) -> Result<Vec<Chosen>, String> {
+    let until = Instant::now() + TIMEOUT_ALL;
+    let of = |numbers: &[usize]| -> Vec<&str> {
+        numbers
+            .iter()
+            .filter_map(|i| lines.get(*i))
+            .map(String::as_str)
+            .collect()
+    };
+    let mut left: Vec<usize> = (0..lines.len()).collect();
+    if left.len() > MOST_LINES {
+        let parts = left.len().div_ceil(MOST_LINES);
+        // What is left of all of them fits at once.
+        let most = (MOST_LINES / parts).clamp(1, MOST_CHOSEN);
+        let mut chosen = Vec::new();
+        for part in left.chunks(MOST_LINES) {
+            if part.len() <= most {
+                chosen.extend(part);
+                continue;
+            }
+            let some = ask(known, settings, Step::Which(most), &of(part), until)?;
+            chosen.extend(some.iter().filter_map(|c| part.get(c.line - 1)));
+        }
+        left = chosen;
+    }
+    let told = ask(known, settings, Step::Tell, &of(&left), until)?;
+    let told = told.into_iter().filter_map(|c| {
+        let line = left.get(c.line - 1)? + 1;
+        Some(Chosen { line, ..c })
+    });
+    Ok(told.collect())
+}
+
+async fn choose(
+    app: &Shared,
+    settings: Describe,
+    lines: Vec<String>,
+) -> Result<Vec<Chosen>, Failure> {
     let turn = tokio::time::timeout(TIMEOUT, app.summaries.0.clone().lock_owned());
     let busy = Failure(StatusCode::TOO_MANY_REQUESTS, "too many questions");
     let mut known = turn.await.map_err(|_| busy)?;
-    if let Some((_, chosen)) = known.iter().find(|(asked, _)| *asked == lines) {
-        return Ok(chosen.clone());
-    }
     // The turn belongs to the work: the model goes on even if whoever asked hangs up,
     // and the answer is there for the next time.
-    let work = tokio::task::spawn_blocking(move || {
-        let chosen = ask(&settings, &lines)?;
-        known.truncate(REMEMBERED - 1);
-        known.push_front((lines, chosen.clone()));
-        Ok::<_, String>(chosen)
-    });
+    let work = tokio::task::spawn_blocking(move || read(&mut known, &settings, &lines));
     let answer = work.await.unwrap_or_else(|e| Err(e.to_string()));
     answer.map_err(|e| {
         warn!("cannot sum up what happened: {e}");
@@ -250,7 +337,7 @@ pub async fn summary(
     let mut events = app.events.query(move |db| db.list(&filter)).await?;
     events.reverse();
     let visits = visits(&events);
-    let left_out = visits.len() > MOST_LINES || events.len() >= MOST_EVENTS as usize;
+    let left_out = visits.len() > MOST_READ || events.len() >= MOST_EVENTS as usize;
     let visits = fitting(visits);
     if visits.len() < FEWEST_LINES {
         return Ok(Json(json!({ "highlights": [] })));
@@ -317,26 +404,28 @@ mod tests {
         assert_eq!(visits[0].best.id, 2);
         assert_eq!(
             lines(&visits, &config()),
-            "1. Front gate, person: A man in red.\n\
-             2. Front gate, cat: A cat.\n\
-             3. attic, person: A woman."
+            [
+                "Front gate, person: A man in red.",
+                "Front gate, cat: A cat.",
+                "attic, person: A woman."
+            ]
         );
     }
 
     #[test]
     fn people_stay_when_there_is_no_room() {
         let at = |i: i64| i * 20 * MINUTE;
-        let mut events: Vec<_> = (0..200)
+        let mut events: Vec<_> = (0..400)
             .map(|i| event(i, "gate", Object::Cat, at(i), &"x".repeat(400)))
             .collect();
         events[7].last_ms += MINUTE;
-        events.push(event(500, "gate", Object::Person, at(200), "A man."));
+        events.push(event(500, "gate", Object::Person, at(400), "A man."));
         let visits = fitting(visits(&events));
-        assert_eq!(visits.len(), MOST_LINES);
+        assert_eq!(visits.len(), MOST_READ);
         assert!(visits.iter().any(|v| v.best.id == 7), "the longest");
-        let text = lines(&visits, &config());
-        assert!(text.lines().all(|l| l.chars().count() <= LONGEST_LINE));
-        assert!(text.ends_with("32. Front gate, person: A man."));
+        let lines = lines(&visits, &config());
+        assert!(lines.iter().all(|l| l.chars().count() <= LONGEST_LINE));
+        assert_eq!(lines[MOST_READ - 1], "Front gate, person: A man.");
     }
 
     #[test]
@@ -349,7 +438,7 @@ mod tests {
             one(3, "A\u{7} man\n comes."), one(1, &"c".repeat(5000)), one(3, "Again"),
             one(2, "A man comes"), one(0, "None"), one(4, "None"), one(2, " "),
         ] });
-        let chosen = understand(&said(&list.to_string()), 3).unwrap();
+        let chosen = understand(&said(&list.to_string()), Step::Tell, 3).unwrap();
         let chosen: Vec<_> = chosen.iter().map(|c| (c.line, c.text.as_str())).collect();
         assert_eq!(
             chosen,
@@ -361,8 +450,13 @@ mod tests {
             "{}",
             r#"{"highlights": [{"line": -1, "text": "a"}]}"#,
         ] {
-            assert_eq!(understand(&said(bad), 3), None, "{bad}");
+            for step in [Step::Tell, Step::Which(4)] {
+                assert_eq!(understand(&said(bad), step, 3), None, "{bad}");
+            }
         }
-        assert_eq!(understand("[]", 3), None);
+        assert_eq!(understand("[]", Step::Tell, 3), None);
+        let numbers = said(r#"{"lines": [3, 9, 0, 3, 1, 2]}"#);
+        let numbers = understand(&numbers, Step::Which(2), 3).unwrap();
+        assert_eq!(numbers.iter().map(|c| c.line).collect::<Vec<_>>(), [1, 3]);
     }
 }

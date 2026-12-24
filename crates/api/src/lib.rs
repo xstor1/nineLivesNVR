@@ -1720,7 +1720,7 @@ mod tests {
     #[tokio::test]
     async fn only_what_was_chosen_is_summed_up() {
         let answer = json!({ "highlights": [{ "line": 1, "text": "A man." }] });
-        let (port, asked) = language_model(vec![(200, answer.clone()), (200, answer)]);
+        let (port, asked) = language_model(vec![(200, answer)]);
         let f = Fixture::new(&format!("[describe]\nserver='http://127.0.0.1:{port}'"));
         add_events(&f);
         let mut db = Events::open(&f.dir.path().join("events.db")).unwrap();
@@ -1754,10 +1754,6 @@ mod tests {
         assert_eq!(read.collect::<Vec<_>>(), [126, 130, 132, 136]);
         let value: serde_json::Value = serde_json::from_str(&a.body).unwrap();
         assert_eq!(value["left_out"], false);
-        // More than the model can read.
-        let a = get(&format!("camera=cam,gone&periods={}-{}", day(25), day(33))).await;
-        assert_eq!(a.status, StatusCode::OK, "{}", a.body);
-        assert!(a.body.contains(r#""left_out":true"#), "{}", a.body);
         for bad in [
             format!("periods={}-{}", day(25), day(34)),
             "camera=cam".into(),
