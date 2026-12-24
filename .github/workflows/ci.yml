@@ -82,6 +82,8 @@ jobs:
       - name: An update keeps an image that somebody has given a name
         run: |
           docker tag nvr:local somebody:before
+          before=$(docker image inspect -f '{{.Id}}' nvr:local)
           echo >> THIRD_PARTY.md
           ./install.sh --yes
-          test "$(docker image inspect -f '{{.Id}}' nvr:local)" != "$(docker image inspect -f '{{.Id}}' somebody:before)"
+          test "$(docker image inspect -f '{{.Id}}' nvr:local)" != "$before"
+          test "$(docker image inspect -f '{{.Id}}' somebody:before)" = "$before"
