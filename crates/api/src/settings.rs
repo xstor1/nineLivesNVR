@@ -561,7 +561,7 @@ pub async fn remove_user(
     Path(name): Path<String>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, Refusal> {
-    let open = !app.config().api.listen.ip().is_loopback();
+    let open = app.reachable || !app.config().api.listen.ip().is_loopback();
     let remove = move |g: &mut General| {
         let users = g.users()?;
         if !users.iter().any(|u| u.name == name) {
@@ -579,7 +579,12 @@ pub async fn remove_user(
 
 /// Uses new settings in this process and in go2rtc. The recorder and the
 /// analysis notice the new file themselves.
-async fn take_over(app: &Shared, config: Config, headers: Option<&HeaderMap>) {
+async fn take_over(app: &Shared, mut config: Config, headers: Option<&HeaderMap>) {
+    // Another address counts only after a start. Until then the network can ask.
+    if app.reachable && config.api.user.is_empty() && app.logins.required() {
+        warn!("the logins stay until the program starts again, others can reach it");
+        config.api.user.clone_from(&app.config().api.user);
+    }
     let (mine, users, here) = (app.clone(), config.api.user.clone(), headers.cloned());
     let set = move || mine.logins.set_users(users, here.as_ref());
     if tokio::task::spawn_blocking(set).await.is_err() {
