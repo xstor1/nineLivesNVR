@@ -225,7 +225,8 @@ fn gather(
             Err(e) => return Err(e),
         };
         let connected = previous.is_some_and(|p| p.continues_in(segment));
-        let Some(found) = frames(&opened, segment, file)? else {
+        // One bad place on the disk must not cost all the others.
+        let Some(found) = frames(&opened, segment, file).unwrap_or(None) else {
             previous = None;
             missing_ms += wanted_ms.max(0);
             continue;
