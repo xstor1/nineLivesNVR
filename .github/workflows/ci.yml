@@ -79,3 +79,9 @@ jobs:
           test "$(docker image inspect -f '{{.Id}}' nvr:local)" != "$before"
           if docker image inspect "$before" >/dev/null 2>&1; then echo "the old image is still there"; exit 1; fi
           test -z "$(docker images -q -f dangling=true)"
+      - name: An update keeps an image that somebody has given a name
+        run: |
+          docker tag nvr:local somebody:before
+          echo >> THIRD_PARTY.md
+          ./install.sh --yes
+          test "$(docker image inspect -f '{{.Id}}' nvr:local)" != "$(docker image inspect -f '{{.Id}}' somebody:before)"
