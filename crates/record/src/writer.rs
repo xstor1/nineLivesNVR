@@ -93,6 +93,8 @@ pub struct Writer {
     now_ms: i64,
     fragment_ms: i64,
     segment_ms: i64,
+    /// The disk did not work while shutting down, so there is no more waiting for it.
+    gave_up: bool,
 }
 
 impl Writer {
@@ -120,6 +122,7 @@ impl Writer {
             now_ms: 0,
             fragment_ms: 0,
             segment_ms: 0,
+            gave_up: false,
         }
     }
 
@@ -358,7 +361,8 @@ impl Writer {
             if failures == 1 {
                 error!(camera = %self.camera.name, "cannot write, trying again: {e}");
             }
-            if self.shared.stopping() && failures >= RETRIES_AT_STOP {
+            if self.shared.stopping() && (self.gave_up || failures >= RETRIES_AT_STOP) {
+                self.gave_up = true;
                 error!(camera = %self.camera.name, "{duration} ticks of video were not written");
                 break;
             }

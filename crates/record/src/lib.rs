@@ -13,7 +13,7 @@ mod shared;
 mod sound;
 mod writer;
 
-use std::fs::File;
+use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -39,6 +39,8 @@ const UNWRITTEN_MAX: Duration = Duration::from_secs(300);
 /// Rebuilding the index again and again would only wear out a broken disk.
 const RENEW_EVERY: Duration = Duration::from_secs(600);
 const REPAIR_AGAIN: Duration = Duration::from_secs(6 * 3600);
+/// How often an index that could not be opened is tried again.
+const OPEN_AGAIN: Duration = Duration::from_secs(10);
 
 fn thread(name: &str, run: impl FnOnce() + Send + 'static) -> Result<JoinHandle<()>> {
     std::thread::Builder::new()
@@ -75,6 +77,25 @@ fn on_own_thread(
     })
 }
 
+/// Two recorders on the same files would destroy each other's work. If there can be
+/// no lock at all, that is no reason to lose video.
+fn claim(dir: &Path, name: &str) -> Result<Option<File>> {
+    let path = dir.join(name);
+    let file = File::create(&path).and_then(|file| match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(e)) => Err(e),
+    });
+    match file {
+        Ok(None) => bail!("another recorder already uses {}", dir.display()),
+        Ok(file) => Ok(file),
+        Err(e) => {
+            warn!("cannot lock {}: {e}", path.display());
+            Ok(None)
+        }
+    }
+}
+
 /// Records until SIGTERM or SIGINT. Returns an error if something essential
 /// broke; the process is then expected to be started again. `problems` are those
 /// of the files, if they are not what is used.
@@ -85,26 +106,30 @@ pub async fn run(config: Config, mut watch: Watch, problems: Option<Problems>) -
         "{} does not exist; is the recording disk mounted?",
         root.display()
     );
-    std::fs::create_dir_all(&config.storage.data)
-        .with_context(|| format!("cannot create {}", config.storage.data.display()))?;
+    // Without a place for the data there is no index, but there can be video.
+    if let Err(e) = std::fs::create_dir_all(&config.storage.data) {
+        warn!("cannot create {}: {e}", config.storage.data.display());
+    }
     place::check(root, &config.storage.data)?;
-    // Two recorders on the same files would destroy each other's work.
-    let lock_file = File::create(config.storage.data.join("recorder.lock"))
-        .context("cannot create the lock file")?;
-    ensure!(
-        lock_file.try_lock().is_ok(),
-        "another recorder already uses {}",
-        config.storage.data.display()
+    let locks = (
+        claim(&config.storage.data, "recorder.lock")?,
+        claim(root, ".recorder.lock")?,
     );
 
     let index_path = config.storage.recorder_db();
-    let (mut index, suspects) = disk::open_index(&index_path, root)?;
-    let newest_ms = disk::newest_before(&index, now_ms()).unwrap_or_default();
+    let (index, suspects) = match disk::open_index(&index_path, root) {
+        Ok((index, suspects)) => (Some(index), Some(suspects)),
+        // Said by the thread that tries it again.
+        Err(_) => (None, None),
+    };
+    let newest_ms = index
+        .as_ref()
+        .and_then(|index| disk::newest_before(index, now_ms()).unwrap_or_default());
     let shared = Arc::new(
         Shared::new(root, Rules::new(&config))
             .with_context(|| format!("cannot use {}", root.display()))?,
     );
-    if suspects.is_empty() {
+    if suspects.as_ref().is_none_or(Vec::is_empty) {
         shared.compare_anew();
     }
 
@@ -125,9 +150,7 @@ pub async fn run(config: Config, mut watch: Watch, problems: Option<Problems>) -
     let keep_index = {
         let shared = shared.clone();
         let index_path = index_path.clone();
-        thread("index", move || {
-            commit_loop(&shared, &mut index, &index_path)
-        })?
+        thread("index", move || commit_loop(&shared, index, &index_path))?
     };
     let syncing = {
         let shared = shared.clone();
@@ -135,10 +158,12 @@ pub async fn run(config: Config, mut watch: Watch, problems: Option<Problems>) -
     };
     let retention = Retention::new(shared.clone(), newest_ms);
     let retention = thread("retention", move || retention.run())?;
-    let repair = {
+    let mut helpers = vec![retention, syncing];
+    if let Some(suspects) = suspects {
         let shared = shared.clone();
-        thread("repair", move || repair(&shared, &index_path, &suspects))?
-    };
+        let repair = thread("repair", move || repair(&shared, &index_path, &suspects))?;
+        helpers.push(repair);
+    }
 
     let mut check = tokio::time::interval(Duration::from_secs(2));
     let result = loop {
@@ -147,7 +172,7 @@ pub async fn run(config: Config, mut watch: Watch, problems: Option<Problems>) -
             _ = interrupt.recv() => break Ok(()),
             e = cameras.fails() => break Err(e),
             _ = check.tick() => {
-                if [&keep_index, &syncing, &retention].iter().any(|t| t.is_finished()) {
+                if helpers[..2].iter().chain([&keep_index]).any(JoinHandle::is_finished) {
                     break Err(anyhow::anyhow!("a thread of the recorder died"));
                 }
                 if shared.unwritten().is_some_and(|t| t > UNWRITTEN_MAX) {
@@ -183,7 +208,7 @@ pub async fn run(config: Config, mut watch: Watch, problems: Option<Problems>) -
     let writers = cameras.stop().await;
     let finish = tokio::task::spawn_blocking(move || {
         let writers_ok = writers.into_iter().all(|w| w.join().is_ok());
-        for t in [retention, repair, syncing] {
+        for t in helpers {
             let _ = t.join();
         }
         writers_ok
@@ -192,8 +217,9 @@ pub async fn run(config: Config, mut watch: Watch, problems: Option<Problems>) -
     // The index thread ends with a last commit, after all writers.
     lock(&shared.open_files).clear();
     shared.finish_index();
-    let _ = tokio::task::spawn_blocking(move || keep_index.join()).await;
-    drop(lock_file);
+    let last_commit = tokio::task::spawn_blocking(move || keep_index.join());
+    let _ = tokio::time::timeout(Duration::from_secs(3), last_commit).await;
+    drop(locks);
     match writers_ok {
         Ok(Ok(true)) => result,
         _ => bail!("some video could not be written before the end"),
@@ -201,12 +227,28 @@ pub async fn run(config: Config, mut watch: Watch, problems: Option<Problems>) -
 }
 
 /// Commits changes of segments and the status. Never blocks the writers.
-fn commit_loop(shared: &Arc<Shared>, index: &mut Index, path: &Path) {
+fn commit_loop(shared: &Arc<Shared>, mut opened: Option<Index>, path: &Path) {
     let started_ms = now_ms();
     let mut renewed: Option<Instant> = None;
+    let mut tried: Option<Instant> = None;
     loop {
         // Read before the last commit, so that nothing can be missed.
         let last = shared.index_may_finish();
+        if opened.is_none() && (last || tried.is_none_or(|t| t.elapsed() > OPEN_AGAIN)) {
+            tried = Some(Instant::now());
+            match open_late(shared, path) {
+                Ok(index) => opened = Some(index),
+                Err(e) => index_fails(shared, format!("cannot open the index: {e:#}")),
+            }
+        }
+        let Some(index) = &mut opened else {
+            shared.limit_changes();
+            if last {
+                return;
+            }
+            std::thread::sleep(COMMIT_EVERY);
+            continue;
+        };
         let changes = shared.take_changes();
         let result = index.remove(&changes.gone);
         let result = result.and_then(|()| index.save(&changes.saved));
@@ -234,16 +276,16 @@ fn commit_loop(shared: &Arc<Shared>, index: &mut Index, path: &Path) {
                     shared.disown(&s.path(&shared.root));
                 }
                 *lock(&shared.index_error) = None;
+                if shared.has_forgotten()
+                    && let Err(e) = compare_again(shared, path, Vec::new())
+                {
+                    error!("cannot compare the index with the disk: {e:#}");
+                }
             }
             Err(e) => {
                 shared.return_changes(changes);
-                let text = format!("cannot save the index: {e}");
-                let mut shown = lock(&shared.index_error);
-                if shown.as_ref() != Some(&text) {
-                    error!("{text}; recording continues");
-                }
-                *shown = Some(text);
-                drop(shown);
+                shared.limit_changes();
+                index_fails(shared, format!("cannot save the index: {e}"));
                 shared.report_index(&e.into());
             }
         }
@@ -258,6 +300,35 @@ fn commit_loop(shared: &Arc<Shared>, index: &mut Index, path: &Path) {
         }
         std::thread::sleep(COMMIT_EVERY);
     }
+}
+
+fn index_fails(shared: &Shared, text: String) {
+    let mut shown = lock(&shared.index_error);
+    if shown.as_ref() != Some(&text) {
+        error!("{text}; recording continues");
+    }
+    *shown = Some(text);
+}
+
+/// Opens an index that could not be used at the start.
+fn open_late(shared: &Arc<Shared>, path: &Path) -> Result<Index> {
+    let (index, suspects) = disk::open_index(path, &shared.root)?;
+    compare_again(shared, path, suspects)?;
+    Ok(index)
+}
+
+/// Fills the index with what it does not know, while recording goes on.
+fn compare_again(shared: &Arc<Shared>, path: &Path, suspects: Vec<Segment>) -> Result<()> {
+    // The comparison finds what was forgotten until now.
+    shared.has_forgotten();
+    let comparison = shared.compare_anew();
+    let (helper, path) = (shared.clone(), path.to_owned());
+    let begun = thread("repair", move || repair(&helper, &path, &suspects));
+    if begun.is_err() {
+        // Nobody compares it now, and a disk without space is worse.
+        shared.compared(comparison);
+    }
+    begun.map(drop)
 }
 
 /// Replaces a damaged index while recording goes on. It fills again on a thread

@@ -17,6 +17,10 @@ use crate::rules::Rules;
 /// Each one keeps a file open.
 const MOST_CLOSED: usize = 256;
 
+/// So many files wait for an index that cannot be written, some hours of many
+/// cameras. The memory of the computer has to last for weeks.
+const MOST_CHANGES: usize = 50_000;
+
 /// What has to be done in the index.
 #[derive(Default)]
 pub struct Changes {
@@ -103,6 +107,8 @@ pub struct Shared {
     /// the index cannot be written.
     /// `false` marks an identity that no longer exists.
     changes: Mutex<BTreeMap<(String, i64), (Segment, bool)>>,
+    /// Some changes were too many to be remembered.
+    forgotten: AtomicBool,
     /// Files made by this process that are not yet finished in the index.
     /// The comparison of index and disk must leave them alone.
     owned: Mutex<HashSet<PathBuf>>,
@@ -138,6 +144,7 @@ impl Shared {
             root: root.to_owned(),
             device: std::fs::metadata(root)?.dev(),
             changes: Mutex::default(),
+            forgotten: AtomicBool::new(false),
             owned: Mutex::default(),
             open_files: Mutex::default(),
             closed_files: Mutex::default(),
@@ -288,6 +295,27 @@ impl Shared {
         }
         result
     }
+    /// Forgets what is finished if too much waits for the index. Comparing it with
+    /// the disk finds that again.
+    pub fn limit_changes(&self) {
+        let mut changes = lock(&self.changes);
+        if changes.len() <= MOST_CHANGES {
+            return;
+        }
+        // First, so that no commit in between takes the index for complete.
+        self.forgotten.store(true, Ordering::SeqCst);
+        changes.retain(|_, (segment, exists)| {
+            let keeps = *exists && !segment.done;
+            if !keeps {
+                self.disown(&segment.path(&self.root));
+            }
+            keeps
+        });
+    }
+    /// Whether something was forgotten since the last call.
+    pub fn has_forgotten(&self) -> bool {
+        self.forgotten.swap(false, Ordering::SeqCst)
+    }
     /// Puts changes back that could not be saved, unless newer ones exist.
     pub fn return_changes(&self, returned: Changes) {
         let mut changes = lock(&self.changes);
@@ -297,5 +325,39 @@ impl Shared {
                 .entry((s.camera.clone(), s.start_ms))
                 .or_insert((s, exists));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_waits_for_the_index_has_a_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let shared = Shared::plain(dir.path());
+        let segment = |start_ms, done| Segment {
+            camera: "a".into(),
+            start_ms,
+            done,
+            ..Segment::default()
+        };
+        let add = |segment: Segment| {
+            shared.own(segment.path(dir.path()));
+            shared.change(segment);
+        };
+        add(segment(0, true));
+        shared.limit_changes();
+        assert!(!shared.has_forgotten());
+        for i in 1..=MOST_CHANGES as i64 {
+            add(segment(i, true));
+        }
+        add(segment(-1, false));
+        shared.limit_changes();
+        // What is being written comes again anyway, the rest is on the disk.
+        assert_eq!(shared.take_changes().saved, [segment(-1, false)]);
+        assert!(shared.has_forgotten() && !shared.has_forgotten());
+        assert!(!shared.owns(&segment(1, true).path(dir.path())));
+        assert!(shared.owns(&segment(-1, false).path(dir.path())));
     }
 }

@@ -85,12 +85,15 @@ fn main() -> ExitCode {
     }
 }
 
-fn block_on(threads: usize, future: impl Future<Output = Result<()>>) -> Result<()> {
+fn runtime(threads: usize) -> std::io::Result<tokio::runtime::Runtime> {
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(threads)
         .enable_all()
-        .build()?
-        .block_on(future)
+        .build()
+}
+
+fn block_on(threads: usize, future: impl Future<Output = Result<()>>) -> Result<()> {
+    runtime(threads)?.block_on(future)
 }
 
 fn execute(cli: Cli) -> Result<()> {
@@ -105,7 +108,11 @@ fn execute(cli: Cli) -> Result<()> {
     if let Command::Record = cli.command {
         // A slip in a file must not cost recordings.
         let (config, watch, problems) = Watch::start_anyway(&cli.config)?;
-        return block_on(2, record::run(config, watch, problems));
+        let runtime = runtime(2)?;
+        let result = runtime.block_on(record::run(config, watch, problems));
+        // Threads that wait for a broken disk must not hold up the next start.
+        runtime.shutdown_background();
+        return result;
     }
     let (config, watch) = Watch::start(&cli.config)?;
     match cli.command {

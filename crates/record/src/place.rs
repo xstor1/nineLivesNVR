@@ -30,22 +30,33 @@ fn new_id() -> String {
     now.unwrap_or_default().as_nanos().to_string()
 }
 
-/// Fails if recordings used to be on a disk of their own and are not now.
+/// Fails if recordings used to be on a disk of their own and are not now. If nobody
+/// can tell, recording is worth more.
 pub fn check(root: &Path, data: &Path) -> Result<()> {
-    let device = |path: &Path| {
-        let meta = fs::metadata(path);
-        meta.map(|m| m.dev())
-            .with_context(|| format!("cannot use {}", path.display()))
-    };
-    let own_disk = device(root)? != device(data)?;
-    check_marks(root, data, own_disk)
+    let device = |path: &Path| fs::metadata(path).map(|m| m.dev());
+    let recordings = device(root).with_context(|| format!("cannot use {}", root.display()))?;
+    match device(data) {
+        Ok(other) => check_marks(root, data, recordings != other),
+        Err(e) => {
+            warn!(
+                "nobody knows if this is the right disk, {}: {e}",
+                data.display()
+            );
+            Ok(())
+        }
+    }
 }
 
 fn check_marks(root: &Path, data: &Path, own_disk: bool) -> Result<()> {
     let known = data.join(KNOWN);
-    let expected = read(&known).with_context(|| format!("cannot read {}", known.display()))?;
     let mark = root.join(MARK);
-    let found = read(&mark).with_context(|| format!("cannot read {}", mark.display()))?;
+    let (expected, found) = match (read(&known), read(&mark)) {
+        (Ok(expected), Ok(found)) => (expected, found),
+        (Err(e), _) | (_, Err(e)) => {
+            warn!("nobody knows if this is the right disk, a mark cannot be read: {e}");
+            return Ok(());
+        }
+    };
     if !own_disk {
         ensure!(
             expected.is_none() || expected == found,
@@ -95,5 +106,9 @@ mod tests {
         assert!(check_marks(&disk, &data, false).is_err());
         fs::remove_file(data.join(KNOWN)).unwrap();
         check_marks(&below, &data, false).unwrap();
+        // Something that cannot be read says nothing about the disk.
+        fs::create_dir(data.join(KNOWN)).unwrap();
+        check_marks(&below, &data, false).unwrap();
+        check(&disk, &dir.path().join("nothing")).unwrap();
     }
 }
