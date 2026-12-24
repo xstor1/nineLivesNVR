@@ -363,6 +363,8 @@ export interface Export {
   speed: number | null;
   /** So much was already deleted or damaged when it was saved. */
   missing_ms: number;
+  /** For so long the picture stands still or falls apart. */
+  damaged_ms: number;
 }
 const JSON_BODY = { "Content-Type": "application/json" };
 const exportUrl = (id: string): string => `/api/exports/${id}`;

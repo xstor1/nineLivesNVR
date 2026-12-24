@@ -9,15 +9,16 @@ use std::cmp::Reverse;
 use std::collections::VecDeque;
 use std::time::Duration;
 
-use axum::Json;
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
+use axum::{Extension, Json};
 use config::{Config, Describe, Object};
 use events::{Event, Filter};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tracing::warn;
 
+use crate::login::Sight;
 use crate::people::named;
 use crate::{DAY_MS, Failure, Period, Shared};
 
@@ -216,6 +217,7 @@ async fn choose(app: &Shared, settings: Describe, lines: String) -> Result<Vec<C
 /// The list is empty if there is too little to choose from.
 pub async fn summary(
     State(app): State<Shared>,
+    Extension(sight): Extension<Sight>,
     Query(period): Query<Period>,
 ) -> Result<Json<Value>, Failure> {
     period.check(LONGEST_TIME_MS)?;
@@ -227,7 +229,7 @@ pub async fn summary(
         from_ms: Some(period.from),
         to_ms: Some(period.to),
         hide_doubtful: true,
-        cameras: config.cameras.iter().map(|c| c.name.clone()).collect(),
+        cameras: sight.of(config.cameras.iter().map(|c| c.name.clone()).collect()),
         limit: MOST_EVENTS,
         ..Filter::default()
     };

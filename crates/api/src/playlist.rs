@@ -74,21 +74,25 @@ pub fn hls(segments: &[Segment]) -> String {
 }
 
 /// Periods with a recording, as pairs of start and end.
-pub fn ranges<'a>(segments: impl IntoIterator<Item = &'a Segment>) -> Vec<(i64, i64)> {
+pub fn ranges(segments: &[Segment]) -> Vec<(i64, i64)> {
+    joined(segments.iter().map(|s| (s.start_ms, s.end_ms())))
+}
+
+fn joined(periods: impl Iterator<Item = (i64, i64)>) -> Vec<(i64, i64)> {
     let mut list: Vec<(i64, i64)> = Vec::new();
-    for s in segments {
+    for (start, end) in periods {
         match list.last_mut() {
-            Some(last) if s.start_ms - last.1 <= JOIN_MS => last.1 = last.1.max(s.end_ms()),
-            _ => list.push((s.start_ms, s.end_ms())),
+            Some(last) if start - last.1 <= JOIN_MS => last.1 = last.1.max(end),
+            _ => list.push((start, end)),
         }
     }
     list
 }
 
 /// Periods in which something the camera sent did not arrive. The picture stands
-/// still there or falls apart. Exactly when is not known, only in which file.
+/// still there or falls apart.
 pub fn damaged(segments: &[Segment]) -> Vec<(i64, i64)> {
-    ranges(segments.iter().filter(|s| s.lost_packets > 0))
+    joined(segments.iter().filter_map(Segment::damaged))
 }
 
 #[cfg(test)]
@@ -183,5 +187,10 @@ mod tests {
         ];
         assert_eq!(damaged(&list), [(10_000, 30_000), (40_000, 50_000)]);
         assert_eq!(ranges(&list), [(0, 50_000)]);
+        let known = Segment {
+            damage: Some((2000, 2500)),
+            ..lost(10_000, 5)
+        };
+        assert_eq!(damaged(&[known]), [(12_000, 12_500)]);
     }
 }

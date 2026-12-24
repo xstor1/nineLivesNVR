@@ -4,7 +4,7 @@
   import Glimpse from "./Glimpse.svelte";
   import Moment from "./Moment.svelte";
   import Player from "./Player.svelte";
-  import type { Range } from "./time.ts";
+  import { type Range, recordedAt } from "./time.ts";
   import { playsAt, steer } from "./together.ts";
 
   interface Props {
@@ -13,6 +13,8 @@
     /** It plays. The others only show a picture now and then. */
     plays: boolean;
     ranges: Range[];
+    /** Where packets were lost, so that the picture stands still or falls apart. */
+    damaged: Range[];
     /** The time that all of them show. */
     clock: number;
     /** Somebody went there. A new object moves the player even to the same time. */
@@ -25,7 +27,7 @@
     /** The others wait until it has loaded its video. */
     onstall: (stalled: boolean) => void;
   }
-  let { camera, title, plays, ranges, clock, target, running, speed, preview, onstall }: Props = $props();
+  let { camera, title, plays, ranges, damaged, clock, target, running, speed, preview, onstall }: Props = $props();
 
   /** A player that has just jumped needs some time to arrive. */
   const REST = 4000;
@@ -94,7 +96,7 @@
 {#if recorded && !plays && preview === undefined}<Moment {camera} at={clock} contain />
 {:else if preview !== undefined || (recorded && empty)}<Glimpse {camera} at={preview ?? clock} />
 {:else if !recorded}<p>No recording at this time</p>{/if}
-<span class="name">{title}</span>
+<span class="name">{title}{#if recorded && recordedAt(damaged, preview ?? clock)}, <span role="status">video damaged</span>{/if}</span>
 
 <style>
   p {

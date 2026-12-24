@@ -2,20 +2,26 @@
   /** Saves the same part of several cameras. */
   import { type Camera, clipUrl, createExport } from "./api.ts";
   import Icon from "./Icon.svelte";
-  import { fileName, lasts, refused } from "./save.ts";
+  import { damagedFor, fileName, lasts, refused } from "./save.ts";
   import { clock, type Range } from "./time.ts";
 
   interface Props {
     /** Those that recorded something in this part. */
     cameras: Camera[];
     chosen: Range;
+    /** Where packets were lost, by camera. */
+    damaged: Record<string, Range[]>;
     /** Exports are possible on this server. */
     keeps: boolean;
     onclose: () => void;
   }
-  let { cameras, chosen, keeps, onclose }: Props = $props();
+  let { cameras, chosen, damaged, keeps, onclose }: Props = $props();
 
   const cannot = $derived(refused(chosen[1] - chosen[0], cameras.length > 0, keeps));
+  const harmed = $derived(cameras.flatMap((c) => {
+    const ms = damagedFor(damaged[c.name] ?? [], chosen);
+    return ms ? `${c.title} for ${lasts(ms)}` : [];
+  }));
   let busy = $state(false);
   let note = $state("");
   /** Names of the cameras that are kept already. */
@@ -58,6 +64,7 @@
       {/each}
     {/if}
   </div>
+  {#if harmed.length}<p class="small mute whole">Picture damaged: {harmed.join(", ")}</p>{/if}
   {#if note}<p class="small red" role="alert">{note}</p>{/if}
 </div>
 
@@ -71,6 +78,9 @@
   p {
     display: grid;
     margin: 0;
+  }
+  .whole {
+    grid-column: 1 / -1;
   }
   b {
     font-weight: 500;

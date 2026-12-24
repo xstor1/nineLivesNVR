@@ -66,6 +66,10 @@ pub struct Kept {
     /// So much could not be saved, because it was already deleted or damaged.
     #[serde(default, skip_serializing_if = "is_zero")]
     missing_ms: i64,
+    /// For so long the picture stands still or falls apart, because packets of the
+    /// camera were lost.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    damaged_ms: i64,
 }
 
 #[expect(clippy::trivially_copy_pass_by_ref, reason = "serde wants it so")]
@@ -152,6 +156,7 @@ fn describe(directory: &FilePath, id: &str, kept: &Kept, bytes: u64) -> Value {
         "created_ms": kept.created_ms,
         "speed": kept.speed,
         "missing_ms": kept.missing_ms,
+        "damaged_ms": kept.damaged_ms,
         "bytes": bytes,
         "picture": picture(directory, id).is_some(),
         "done": 1.0,
@@ -334,6 +339,7 @@ pub async fn create(
             speed,
             camera,
             missing_ms: 0,
+            damaged_ms: 0,
         },
         bytes: AtomicU64::new(0),
         done: AtomicU64::new(0),
@@ -398,6 +404,7 @@ async fn make(
     }
     let root = app.config().storage.recordings.clone();
     let (from, to, speed) = (job.kept.start_ms, job.kept.end_ms, job.kept.speed);
+    let damaged: Vec<_> = parts.iter().filter_map(Segment::damaged).collect();
     let cut = move || {
         let parts: Vec<_> = parts.into_iter().map(|s| (s.path(&root), s)).collect();
         match speed {
@@ -413,6 +420,10 @@ async fn make(
         start_ms: clip.start_ms,
         end_ms: clip.end_ms,
         missing_ms: clip.missing_ms,
+        damaged_ms: damaged
+            .iter()
+            .map(|(a, b)| (b.min(&clip.end_ms) - a.max(&clip.start_ms)).max(0))
+            .sum(),
         ..job.kept.clone()
     };
 

@@ -81,7 +81,7 @@ fn recover(
     root: &Path,
     camera: &str,
     start_ms: i64,
-    lost_packets: i64,
+    known: Option<&Segment>,
 ) -> io::Result<Option<Segment>> {
     let path = index::path(root, camera, start_ms);
     let file = match File::options().read(true).write(true).open(&path) {
@@ -107,7 +107,9 @@ fn recover(
         init_len: number(c.header),
         key: c.key,
         done: true,
-        lost_packets,
+        // The file does not tell.
+        lost_packets: known.map_or(0, |s| s.lost_packets),
+        damage: known.and_then(|s| s.damage),
         codec: c.codec,
         width: i64::from(c.width),
         height: i64::from(c.height),
@@ -134,7 +136,7 @@ pub fn reconcile(shared: &Shared, index: &mut Index, suspects: &[Segment]) -> Re
     let (mut added, mut removed, mut unread) = (0, 0, 0);
     for s in suspects {
         // One bad place on the disk must not hide everything else.
-        let found = match recover(&shared.root, &s.camera, s.start_ms, s.lost_packets) {
+        let found = match recover(&shared.root, &s.camera, s.start_ms, Some(s)) {
             Ok(found) => found,
             Err(e) => {
                 warn!("cannot read {}: {e}", s.path(&shared.root).display());
@@ -242,7 +244,7 @@ fn adopt(shared: &Shared, index: &mut Index, camera: &str, dir: &Path) -> Result
         .collect();
     let mut found = Vec::new();
     for (start, path) in files.iter().filter(|(start, _)| !known.contains(start)) {
-        match recover(&shared.root, camera, *start, 0) {
+        match recover(&shared.root, camera, *start, None) {
             Ok(segment) => found.extend(segment),
             Err(e) => bad(path, &e),
         }
@@ -724,6 +726,7 @@ mod tests {
             done: false,
             bytes: 5,
             lost_packets: 3,
+            damage: Some((1000, 2000)),
             ..good.clone()
         };
         f.index
@@ -735,6 +738,7 @@ mod tests {
         reconcile(&f.shared, &mut f.index, &list).unwrap();
         let expected = Segment {
             lost_packets: 3,
+            damage: Some((1000, 2000)),
             ..good
         };
         assert_eq!(f.index.get("a", T0).unwrap(), Some(expected));

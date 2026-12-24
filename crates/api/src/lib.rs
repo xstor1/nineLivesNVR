@@ -202,7 +202,8 @@ async fn within(app: &Shared, sight: &Sight, path: &str) -> Result<(), Failure> 
     let parts: Vec<_> = path.split('/').skip(2).collect();
     let camera = match parts.as_slice() {
         [
-            "login" | "logout" | "session" | "cameras" | "seen" | "people" | "exports" | "activity",
+            "login" | "logout" | "session" | "cameras" | "seen" | "people" | "exports" | "activity"
+            | "summary",
         ]
         | ["events"]
         | ["events", "marks" | "alike"] => return Ok(()),
@@ -1016,6 +1017,10 @@ mod tests {
     #[tokio::test]
     async fn a_part_of_a_recording_is_kept_on_the_server() {
         let f = with_exports();
+        let mut index = Index::open(&f.app.config().storage.recorder_db()).unwrap();
+        let mut s = index.get("cam", T0).unwrap().unwrap();
+        (s.lost_packets, s.damage) = (4, Some((3000, 9000)));
+        index.save([&s]).unwrap();
         let json = [("content-type", "application/json")];
         let body =
             json!({ "camera": "cam", "from": T0 + 2000, "to": T0 + 3500, "name": " Parcel " });
@@ -1045,6 +1050,10 @@ mod tests {
         );
         // It begins at a keyframe before the wanted moment, and says so.
         assert_eq!(one["start_ms"], T0);
+        // Only what is damaged within it counts.
+        let end = one["end_ms"].as_i64().unwrap();
+        assert!((T0 + 3001..T0 + 9000).contains(&end));
+        assert_eq!(one["damaged_ms"], end - T0 - 3000);
 
         // The same file as a download, and players can jump in it.
         let clip = format!(
@@ -1519,6 +1528,56 @@ mod tests {
         }
         let without = Fixture::new("");
         assert_eq!(without.get(&uri).await.status, StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    async fn a_summary_tells_nothing_of_hidden_cameras() {
+        let answer = json!({ "highlights": [{ "line": 1, "text": "Somebody" }] });
+        let (port, asked) = language_model(vec![(200, answer)]);
+        let hash = hash_password("pw").unwrap();
+        let f = Fixture::new(&format!(
+            "[describe]\nserver='http://127.0.0.1:{port}'\n\
+             [[api.user]]\nname='eva'\npassword_hash='{hash}'\n\
+             [[api.user]]\nname='ben'\npassword_hash='{hash}'\nrole='viewer'\ncameras=['yard']\n\
+             [[camera]]\nname='yard'\ntitle='Yard'\nmain='rtsp://10.9.8.7/y'"
+        ));
+        let mut db = Events::open(&f.app.config().storage.events_db()).unwrap();
+        for id in 1..=8 {
+            let start_ms = T0 + id * 1_000_000;
+            db.apply(&[events::Change::Event(events::Event {
+                id,
+                // Two of the yard are too few for a summary.
+                camera: if id <= 2 { "yard" } else { "cam" }.into(),
+                object: Object::Person,
+                start_ms,
+                last_ms: start_ms,
+                end_ms: Some(start_ms),
+                score: 0.9,
+                best_ms: start_ms,
+                area: events::Area::default(),
+                zones: vec![],
+                description: None,
+                recognised: events::Recognised::default(),
+            })])
+            .unwrap();
+            let (text, confirmed) = (format!("Person {id}."), true);
+            let description = events::Description { text, confirmed };
+            db.described(id, Some(&description), None).unwrap();
+        }
+        let get = async |name: &str| {
+            let cookie = f.app.logins.open(name).unwrap();
+            let cookie = cookie.split(';').next().unwrap();
+            let uri = format!("/api/summary?from={T0}&to={}", T0 + 9_000_000);
+            f.send("GET", &uri, &[("cookie", cookie)], "").await
+        };
+        let ben = get("ben").await;
+        assert_eq!(
+            (ben.status, ben.body.as_str()),
+            (StatusCode::OK, r#"{"highlights":[]}"#)
+        );
+        assert!(asked.try_recv().is_err());
+        assert_eq!(get("eva").await.status, StatusCode::OK);
+        assert!(asked.try_recv().unwrap().contains("Person 8."));
     }
 
     #[tokio::test]
