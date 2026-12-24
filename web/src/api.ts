@@ -226,18 +226,22 @@ export interface Page {
   next: string | null;
 }
 
-/** Newest first. With `after` (an event as `START-ID`) those that follow it, oldest first. */
 /** What was worth knowing, chosen and shortened by the language model. */
 export interface Highlight {
   text: string;
   event: Found;
 }
+export interface Summary {
+  highlights: Highlight[];
+  /** There was more than the model can read at once. Missing if there was too little to choose from. */
+  left_out?: boolean;
+}
 /** The model may be busy with an event for 30 s, and with the question of somebody else as long. */
-export async function getSummary([from, to]: [number, number]): Promise<Highlight[]> {
-  const query = new URLSearchParams({ from: `${Math.round(from)}`, to: `${Math.round(to)}` });
-  return (await (await request(`/api/summary?${query}`, { signal: AbortSignal.timeout(65_000) })).json()).highlights;
+export async function getSummary(query: string): Promise<Summary> {
+  return (await request(`/api/summary?${query}`, { signal: AbortSignal.timeout(65_000) })).json();
 }
 
+/** Newest first. With `after` (an event as `START-ID`) those that follow it, oldest first. */
 export async function getEvents(
   query: string,
   more: { before?: string; after?: string; words?: string; limit?: number } = {},
