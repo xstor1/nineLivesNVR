@@ -220,8 +220,9 @@ async fn stream(browser: &mut WebSocket, call: client::Request, sound: bool) -> 
                     tungstenite::Message::Binary(data) => {
                         let before = still.is_rare();
                         let pieces = still.next(order.pass(data));
-                        if still.is_rare() && !before {
-                            let text = json!({ "type": "moving" }).to_string();
+                        if still.is_rare() != before {
+                            let kind = if before { "still" } else { "moving" };
+                            let text = json!({ "type": kind }).to_string();
                             if !sent(browser, Message::Text(text.into())).await {
                                 return Ok(());
                             }

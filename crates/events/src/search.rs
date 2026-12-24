@@ -229,8 +229,8 @@ impl Events {
             return Ok(found);
         };
         let sql = format!(
-            "SELECT figure.event, figure.data FROM figure \
-             JOIN event ON event.id = figure.event WHERE {terms}"
+            "SELECT figure.event, figure.data FROM {} WHERE {terms}",
+            with_events("figure", filter)
         );
         let mut statement = self.conn.prepare_cached(&sql)?;
         let mut rows = statement.query(params_from_iter(values))?;
@@ -270,8 +270,9 @@ impl Events {
             return Ok(Vec::new());
         };
         let sql = format!(
-            "SELECT vector.event, vector.scene, vector.data FROM vector \
-             JOIN event ON event.id = vector.event WHERE {terms} ORDER BY vector.event"
+            "SELECT vector.event, vector.scene, vector.data FROM {} \
+             WHERE {terms} ORDER BY event.id",
+            with_events("vector", filter)
         );
         let mut statement = self.conn.prepare_cached(&sql)?;
         let mut rows = statement.query(params_from_iter(values))?;
@@ -307,6 +308,17 @@ impl Events {
         best.into_iter()
             .map(|(id, score)| Ok((statement.query_row([id], event)?, score)))
             .collect()
+    }
+}
+
+/// This table together with the events it belongs to.
+fn with_events(table: &str, filter: &Filter) -> String {
+    if filter.from_ms.is_some() || !filter.periods.is_empty() {
+        // The numbers are large, so those of other times should not even be read. SQLite
+        // cannot know how few are left. In the order of the events nothing has to be sorted.
+        format!("event NOT INDEXED CROSS JOIN {table} ON {table}.event = event.id")
+    } else {
+        format!("{table} JOIN event ON event.id = {table}.event")
     }
 }
 
@@ -648,5 +660,39 @@ mod tests {
             .unwrap();
         assert_eq!(events.limit_pictures(0).unwrap(), 2, "nobody wants them");
         assert!(events.find(&ALL, &towards(1)).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_search_in_a_time_does_not_read_everything() {
+        let dir = tempfile::tempdir().unwrap();
+        let events = Events::open(&dir.path().join("events.db")).unwrap();
+        let plan = |table: &str, filter: &Filter| {
+            let (terms, values) = events.terms(filter).unwrap().unwrap();
+            let from = with_events(table, filter);
+            let sql = format!(
+                "EXPLAIN QUERY PLAN SELECT {table}.data FROM {from} WHERE {terms} \
+                 ORDER BY event.id"
+            );
+            let mut statement = events.conn.prepare(&sql).unwrap();
+            let rows = statement.query_map(params_from_iter(values), |r| r.get::<_, String>(3));
+            let rows: Vec<_> = rows.unwrap().map(|r| r.unwrap()).collect();
+            rows.join("; ")
+        };
+        let today = Filter {
+            from_ms: Some(1000),
+            ..Filter::default()
+        };
+        let evenings = Filter {
+            periods: vec![(1000, 2000), (3000, 4000)],
+            ..Filter::default()
+        };
+        for table in ["vector", "figure"] {
+            for filter in [&today, &evenings] {
+                let plan = plan(table, filter);
+                assert!(!plan.contains(&format!("SCAN {table}")), "{plan}");
+                // Sorting would carry all the numbers around.
+                assert!(!plan.contains("TEMP B-TREE"), "{plan}");
+            }
+        }
     }
 }

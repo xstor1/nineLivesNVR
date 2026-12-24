@@ -29,9 +29,9 @@
   const loads = $derived(
     (
       [
-        ["disk", "Disk", overview.load.disk],
-        ["gpu", "Graphics card", overview.load.gpu],
-        ["cpu", "Processor", overview.load.cpu],
+        ["disk", "Disk", overview.load?.disk ?? null],
+        ["gpu", "Graphics card", overview.load?.gpu ?? null],
+        ["cpu", "Processor", overview.load?.cpu ?? null],
       ] as const
     ).filter(([name, , share]) => name !== "gpu" || share !== null),
   );

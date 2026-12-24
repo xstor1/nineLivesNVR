@@ -446,13 +446,19 @@ async fn cameras(
     let running = now_ms() - analyzer.heartbeat_ms < HEARTBEAT_MS;
     // If the analysis died, nobody ended its events.
     let present = if running { present } else { Vec::new() };
+    // The computer works for all cameras, so its state tells of the hidden ones, too.
+    let all = sight.all();
+    let error = |e: Option<String>| match e {
+        Some(_) if !all => Some("Something does not work as it should".to_owned()),
+        e => e,
+    };
     let analyzer = analysed.then(|| {
         json!({
             "running": running,
             "seen_ms": analyzer.heartbeat_ms,
-            "error": analyzer.error,
+            "error": error(analyzer.error),
             "search": analyzer.search.ready && analyzer.search.error.is_none(),
-            "search_waiting": analyzer.search.waiting,
+            "search_waiting": all.then_some(analyzer.search.waiting),
             "faces": app.config().recognise.faces,
             "plates": app.config().recognise.plates,
             "describe": app.config().describe.as_ref().map(|_| analyzer.describe.error.is_none()),
@@ -494,15 +500,15 @@ async fn cameras(
             "running": now_ms() - recorder.heartbeat_ms < HEARTBEAT_MS,
             "started_ms": recorder.started_ms,
             "seen_ms": recorder.heartbeat_ms,
-            "free_bytes": recorder.free_bytes,
-            "error": recorder.error,
+            "free_bytes": all.then_some(recorder.free_bytes),
+            "error": error(recorder.error),
         },
         "analyzer": analyzer,
         "new": seen::new(&app, &headers, &sight).await,
         // Who sees only the garden need not know that nobody is at home.
-        "mode": sight.all().then(|| mode::state(&app.config(), &app.mode.now(), app.home.by())),
+        "mode": all.then(|| mode::state(&app.config(), &app.mode.now(), app.home.by())),
         "exports": app.exports.enabled(),
-        "load": system::load(&app),
+        "load": all.then(|| system::load(&app)),
         "cameras": cameras,
     })))
 }
@@ -1262,6 +1268,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_export_takes_turns_with_clips() {
+        let f = with_exports();
+        // Somebody else reads from the disk.
+        let turn = f.app.clips.clone().acquire_owned().await.unwrap();
+        let json = [("content-type", "application/json")];
+        let body = json!({ "camera": "cam", "from": T0, "to": T0 + 10_000 }).to_string();
+        let made = f.send("POST", "/api/exports", &json, &body).await;
+        assert_eq!(made.status, StatusCode::ACCEPTED, "{}", made.body);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(exports(&f).await[0]["bytes"], 0, "it has to wait");
+        drop(turn);
+        for _ in 0..500 {
+            if exports(&f).await[0]["done"] == 1.0 {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("it never went on");
+    }
+
+    #[tokio::test]
     async fn exports_accept_no_nonsense() {
         let f = with_exports();
         let json = [("content-type", "application/json")];
@@ -1617,6 +1644,7 @@ mod tests {
                 let mut body = vec![0; length];
                 reader.read_exact(&mut body).unwrap();
                 sender.send(String::from_utf8(body).unwrap()).unwrap();
+                std::thread::sleep(Duration::from_millis(600));
                 let content = content.to_string();
                 let body = json!({ "choices": [{ "message": { "content": content } }] });
                 let body = body.to_string();
@@ -1687,6 +1715,103 @@ mod tests {
         }
         let without = Fixture::new("");
         assert_eq!(without.get(&uri).await.status, StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    async fn a_question_goes_on_without_whoever_asked() {
+        let answer = json!({ "highlights": [{ "line": 1, "text": "A man." }] });
+        let (port, asked) = language_model(vec![(200, answer.clone()), (200, answer)]);
+        let f = Fixture::new(&format!("[describe]\nserver='http://127.0.0.1:{port}'"));
+        let mut db = Events::open(&f.dir.path().join("events.db")).unwrap();
+        add_events(&f);
+        let first = db.get(1).unwrap().unwrap();
+        for id in 100..110 {
+            let start_ms = T0 + id * 10_000_000;
+            let (last_ms, end_ms) = (start_ms, Some(start_ms));
+            let event = events::Event {
+                id,
+                start_ms,
+                last_ms,
+                end_ms,
+                ..first.clone()
+            };
+            db.apply(&[events::Change::Event(event)]).unwrap();
+            let (text, confirmed) = (format!("Person {id}."), true);
+            let description = events::Description { text, confirmed };
+            db.described(id, Some(&description), None).unwrap();
+        }
+        let from = T0 + 999_000_000;
+        let uri = format!("/api/summary?from={from}&to={}", from + 90_000_000);
+        // The page gives up while the model is still thinking.
+        let given_up = tokio::time::timeout(Duration::from_millis(400), f.get(&uri)).await;
+        let quick = given_up.is_ok();
+        assert_eq!(f.get(&uri).await.status, StatusCode::OK);
+        assert!(!quick, "the model has to be slow here");
+        assert_eq!(asked.try_iter().count(), 1);
+    }
+
+    #[tokio::test]
+    async fn events_of_removed_cameras_are_not_new() {
+        let f = Fixture::new("");
+        add_events(&f);
+        let count = async || {
+            let body = f.get("/api/cameras").await.body;
+            let value: serde_json::Value = serde_json::from_str(&body).unwrap();
+            value["new"]["count"].as_i64().unwrap()
+        };
+        f.app.seen.set("", T0 - 1);
+        let before = count().await;
+        assert!(before > 0);
+        let mut db = Events::open(&f.dir.path().join("events.db")).unwrap();
+        let mut event = db.get(1).unwrap().unwrap();
+        (event.id, event.camera) = (900, "gone".into());
+        db.apply(&[events::Change::Event(event)]).unwrap();
+        assert_eq!(count().await, before);
+    }
+
+    #[tokio::test]
+    async fn drawn_pictures_wait_for_their_turn() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let f = Fixture::new("");
+        add_events(&f);
+        let listener = tokio::net::UnixListener::bind(f.dir.path().join("questions.sock")).unwrap();
+        let (open, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let (now, highest) = (open.clone(), most.clone());
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let (now, highest) = (now.clone(), highest.clone());
+                tokio::spawn(async move {
+                    highest.fetch_max(now.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                    let mut question = Vec::new();
+                    stream.read_to_end(&mut question).await.unwrap();
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    now.fetch_sub(1, Ordering::SeqCst);
+                    let answer = br#"{"vector":[0.0,1.0]}"#;
+                    stream.write_all(answer).await.unwrap();
+                });
+            }
+        });
+        let json = [("content-type", "image/jpeg")];
+        let one = || f.send("POST", "/api/events/alike", &json, "\u{7f}");
+        // Not a picture at all, so nobody is asked.
+        assert_eq!(one().await.status, StatusCode::BAD_REQUEST);
+        let asks = (0..6).map(|_| {
+            let router = f.router.clone();
+            let request = Request::builder()
+                .method("POST")
+                .uri("/api/events/alike")
+                .header("host", "localhost")
+                .header("content-type", "image/jpeg")
+                .body(Body::from(&b"\xff\xd8\xffdog"[..]))
+                .unwrap();
+            tokio::spawn(async move { router.oneshot(request).await.unwrap().status() })
+        });
+        for ask in asks.collect::<Vec<_>>() {
+            assert_eq!(ask.await.unwrap(), StatusCode::OK);
+        }
+        let most = most.load(Ordering::SeqCst);
+        assert!((1..=2).contains(&most), "{most} at once");
     }
 
     #[tokio::test]
@@ -2524,6 +2649,26 @@ mod tests {
             assert_eq!(get("ben", uri).await.0, 200, "{uri}");
             assert_eq!(get("nobody", uri).await.0, 404, "{uri}");
         }
+        // The computer works for all cameras, so its load tells of the hidden ones.
+        let status = index::RecorderStatus {
+            free_bytes: 5,
+            error: Some("camera \"cam\" has no address".into()),
+            ..index::RecorderStatus::default()
+        };
+        let mut index = Index::open(&f.app.config().storage.recorder_db()).unwrap();
+        index.save_status(&status, &[]).unwrap();
+        let overview = async |name: &str| {
+            let body = get(name, "/api/cameras").await.1;
+            serde_json::from_str::<serde_json::Value>(&body).unwrap()
+        };
+        let (eva, ben) = (overview("eva").await, overview("ben").await);
+        assert_eq!(eva["recorder"]["free_bytes"], 5);
+        assert!(eva["load"].is_object());
+        assert_eq!(ben["recorder"]["free_bytes"], json!(null));
+        assert_eq!(ben["load"], json!(null));
+        assert_eq!(ben["analyzer"]["search_waiting"], json!(null));
+        let error = ben["recorder"]["error"].as_str().unwrap();
+        assert!(!error.contains("cam"), "{error}");
         // Lists contain only what may be seen, whatever is asked for.
         for (uri, list, some, all) in [
             ("/api/events", "events", 2, 4),

@@ -7,6 +7,7 @@
 
 use std::cmp::Reverse;
 use std::collections::VecDeque;
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::extract::{Query, State};
@@ -51,9 +52,12 @@ struct Chosen {
     text: String,
 }
 
-/// Question and answer. Locked while the model is asked, one question at a time.
+/// Question and answer.
+type Known = VecDeque<(String, Vec<Chosen>)>;
+
+/// Locked while the model is asked, one question at a time.
 #[derive(Default)]
-pub struct Summaries(tokio::sync::Mutex<VecDeque<(String, Vec<Chosen>)>>);
+pub struct Summaries(Arc<tokio::sync::Mutex<Known>>);
 
 /// Events of one kind that follow each other on a camera.
 struct Visit<'a> {
@@ -198,20 +202,25 @@ fn ask(settings: &Describe, lines: &str) -> Result<Vec<Chosen>, String> {
 }
 
 async fn choose(app: &Shared, settings: Describe, lines: String) -> Result<Vec<Chosen>, Failure> {
-    let mut known = app.summaries.0.lock().await;
+    let turn = tokio::time::timeout(TIMEOUT, app.summaries.0.clone().lock_owned());
+    let busy = Failure(StatusCode::TOO_MANY_REQUESTS, "too many questions");
+    let mut known = turn.await.map_err(|_| busy)?;
     if let Some((_, chosen)) = known.iter().find(|(asked, _)| *asked == lines) {
         return Ok(chosen.clone());
     }
-    let asked = lines.clone();
-    let answer = tokio::task::spawn_blocking(move || ask(&settings, &asked)).await;
-    let answer = answer.unwrap_or_else(|e| Err(e.to_string()));
-    let chosen = answer.map_err(|e| {
+    // The turn belongs to the work: the model goes on even if whoever asked hangs up,
+    // and the answer is there for the next time.
+    let work = tokio::task::spawn_blocking(move || {
+        let chosen = ask(&settings, &lines)?;
+        known.truncate(REMEMBERED - 1);
+        known.push_front((lines, chosen.clone()));
+        Ok::<_, String>(chosen)
+    });
+    let answer = work.await.unwrap_or_else(|e| Err(e.to_string()));
+    answer.map_err(|e| {
         warn!("cannot sum up what happened: {e}");
         NOT_NOW
-    })?;
-    known.truncate(REMEMBERED - 1);
-    known.push_front((lines, chosen.clone()));
-    Ok(chosen)
+    })
 }
 
 /// The list is empty if there is too little to choose from.

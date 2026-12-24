@@ -457,11 +457,25 @@ async fn try_once(
     part: &FilePath,
 ) -> Result<Tried, Broken> {
     let (from, to, speed) = (job.kept.start_ms, job.kept.end_ms, job.kept.speed);
-    let cut = move || match speed {
-        Some(speed) => Clip::lapse(&parts, from, to, speed),
-        None => Clip::cut(&parts, from, to),
+    let (clips, asked) = (app.clips.clone(), job.clone());
+    let runtime = tokio::runtime::Handle::current();
+    let cut = move || {
+        // A turn for each file, so that nobody waits for a whole day of video.
+        let mut turn = None;
+        let go_on = || {
+            drop(turn.take());
+            turn = runtime.block_on(clips.clone().acquire_owned()).ok();
+            !asked.cancelled.load(Ordering::Relaxed)
+        };
+        match speed {
+            Some(speed) => Clip::lapse(&parts, from, to, speed, go_on),
+            None => Clip::cut_while(&parts, from, to, go_on),
+        }
     };
-    let clip = blocking(cut).await.map_err(|e| (UNREADABLE, e))?;
+    let clip = match blocking(cut).await {
+        Err(_) if job.cancelled.load(Ordering::Relaxed) => return Ok(Tried::Cancelled),
+        clip => clip.map_err(|e| (UNREADABLE, e))?,
+    };
     let clip = clip.ok_or_else(|| (UNREADABLE, io::Error::other("nothing is left of it")))?;
     let bytes = clip.bytes();
     job.bytes.store(bytes, Ordering::Relaxed);

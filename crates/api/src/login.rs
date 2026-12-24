@@ -82,10 +82,6 @@ impl Sight {
     pub fn all(&self) -> bool {
         self.0.is_none()
     }
-    /// `None` stands for all.
-    pub fn cameras(&self) -> Option<&[String]> {
-        self.0.as_deref()
-    }
     pub fn sees(&self, camera: &str) -> bool {
         self.0
             .as_ref()

@@ -96,7 +96,7 @@
   }
 
   /** How far the disk reaches with what is saved. */
-  const lasts = $derived(storage && days(storage, overview.recorder.free_bytes));
+  const lasts = $derived(storage && days(storage, overview.recorder.free_bytes ?? 0));
   const own = $derived(
     storage && general
       ? storage.cameras.filter((c) => c.title !== null && (c.keep_days ?? undefined) !== fixedDays(general?.values.storage?.keep_days)).length
@@ -361,7 +361,7 @@
             {lasts === Infinity
               ? "At the present pace there is room for all of it."
               : `At the present pace the disk holds about ${many(lasts)} of everything.`}
-            {#if storage}{size(overview.recorder.free_bytes)} are free.{/if}
+            {#if storage}{size(overview.recorder.free_bytes ?? 0)} are free.{/if}
             {#if own}{own === 1 ? "One camera has" : `${own} cameras have`} a setting of {own === 1 ? "its" : "their"} own.{/if}
           </p>
         {/if}
