@@ -21,7 +21,7 @@ body:
     id: computer
     attributes:
       label: Computer
-      description: System, graphics card with its driver, and the version (`git log -1 --format=%h` in the directory of the installation)
+      description: System, graphics card with its driver, and the version, which is at the bottom left of the page
     validations:
       required: true
   - type: input

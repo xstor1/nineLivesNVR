@@ -14,6 +14,9 @@ use receive::now_ms;
 
 use crate::rules::Rules;
 
+/// Each one keeps a file open.
+const MOST_CLOSED: usize = 256;
+
 /// What has to be done in the index.
 #[derive(Default)]
 pub struct Changes {
@@ -104,6 +107,8 @@ pub struct Shared {
     owned: Mutex<HashSet<PathBuf>>,
     /// The file each camera is writing, to be synced regularly.
     pub open_files: Mutex<HashMap<String, Arc<File>>>,
+    /// Finished files whose last seconds were not synced yet.
+    closed_files: Mutex<Vec<Arc<File>>>,
     /// Those that are being recorded; they can change at any time.
     pub cameras: Mutex<Vec<Arc<CameraState>>>,
     /// What to keep and for how long. Can change at any time.
@@ -117,6 +122,9 @@ pub struct Shared {
     unwritten_since: Mutex<Option<Instant>>,
     /// Somebody found damage in the index.
     index_damaged: AtomicBool,
+    /// The number of the last comparison with the disk, and until when the index
+    /// has everything. It has all there is, unless it is being filled.
+    complete: Mutex<(u64, i64)>,
     /// Asks retention to look for space at once.
     pub need_space: Signal,
     stop: AtomicBool,
@@ -131,6 +139,7 @@ impl Shared {
             changes: Mutex::default(),
             owned: Mutex::default(),
             open_files: Mutex::default(),
+            closed_files: Mutex::default(),
             cameras: Mutex::default(),
             rules: Mutex::new(Arc::new(rules)),
             disk_error: Mutex::default(),
@@ -138,6 +147,7 @@ impl Shared {
             settings_error: Mutex::default(),
             unwritten_since: Mutex::default(),
             index_damaged: AtomicBool::new(false),
+            complete: Mutex::new((0, i64::MAX)),
             need_space: Signal::default(),
             stop: AtomicBool::new(false),
             index_may_finish: AtomicBool::new(false),
@@ -158,6 +168,32 @@ impl Shared {
         self.stop.store(true, Ordering::SeqCst);
         self.need_space.raise();
     }
+    /// The index is empty and has to be filled from the disk. Until then nobody
+    /// knows what is the oldest. Returns the number of this comparison.
+    pub fn compare_anew(&self) -> u64 {
+        let mut complete = lock(&self.complete);
+        *complete = (complete.0 + 1, i64::MIN);
+        complete.0
+    }
+    /// The number of the comparison that counts.
+    pub fn comparison(&self) -> u64 {
+        lock(&self.complete).0
+    }
+    pub fn compared_until(&self, comparison: u64, ms: i64) {
+        let mut complete = lock(&self.complete);
+        // An older one may still look at an index that was replaced since then.
+        if complete.0 == comparison {
+            // If the index was complete before, this changes nothing.
+            complete.1 = complete.1.max(ms);
+        }
+    }
+    pub fn compared(&self, comparison: u64) {
+        self.compared_until(comparison, i64::MAX);
+    }
+    pub fn complete_until_ms(&self) -> i64 {
+        lock(&self.complete).1
+    }
+
     pub fn stopping(&self) -> bool {
         self.stop.load(Ordering::SeqCst)
     }
@@ -191,6 +227,22 @@ impl Shared {
     }
     pub fn index_may_finish(&self) -> bool {
         self.index_may_finish.load(Ordering::SeqCst)
+    }
+
+    /// Files that may hold video that is not on the disk yet.
+    pub fn to_sync(&self) -> Vec<Arc<File>> {
+        let mut files = std::mem::take(&mut *lock(&self.closed_files));
+        files.extend(lock(&self.open_files).values().cloned());
+        files
+    }
+    /// Has what was written last synced once more. The kernel alone may take half
+    /// a minute, and a power failure would take all of that.
+    pub fn closed(&self, file: Arc<File>) {
+        let mut files = lock(&self.closed_files);
+        // If the disk is too slow for this, the kernel has to do it.
+        if files.len() < MOST_CLOSED {
+            files.push(file);
+        }
     }
 
     pub fn own(&self, path: PathBuf) {

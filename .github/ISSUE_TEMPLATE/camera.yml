@@ -1,0 +1,74 @@
+name: A camera does not work
+description: It is not recorded, has no picture, or something about it is odd
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for telling. Every camera is a little different, and only those of one home could be tried.
+
+        **Everybody can read this.** Leave out passwords, addresses of cameras (they often contain a password) and
+        pictures of people.
+  - type: input
+    id: camera
+    attributes:
+      label: Maker and model
+      description: And the firmware, if you know it
+    validations:
+      required: true
+  - type: dropdown
+    id: connection
+    attributes:
+      label: How is it connected?
+      options:
+        - RTSP
+        - ONVIF, with "Find streams"
+        - RTMP
+        - HTTP
+        - Something else, or I do not know
+    validations:
+      required: true
+  - type: dropdown
+    id: wrong
+    attributes:
+      label: What does not work?
+      multiple: true
+      options:
+        - It is not recorded at all
+        - Recordings have gaps or damaged parts
+        - The live view
+        - Playback
+        - Sound
+        - Detection
+        - Turning it (PTZ)
+        - Something else
+    validations:
+      required: true
+  - type: textarea
+    id: says
+    attributes:
+      label: What does the page say?
+      description: "*Camera setup*, the camera, *Try it*. It leaves the password out."
+  - type: input
+    id: video
+    attributes:
+      label: Video
+      description: H.264 or H.265, size and pictures per second, as set in the camera
+  - type: dropdown
+    id: elsewhere
+    attributes:
+      label: Does the same camera work in another program, such as VLC or Frigate?
+      options:
+        - "Yes"
+        - "No"
+        - I have not tried
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: At the bottom left of the page
+  - type: textarea
+    id: log
+    attributes:
+      label: What the program said
+      description: "`docker compose logs --tail 100 record`. It leaves passwords out, but names of cameras are in it, so read it first."
+      render: text

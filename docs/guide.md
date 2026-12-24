@@ -154,7 +154,8 @@ computer, and only people you add on the page *People* get a name.
 
 *Settings → Notifications* sends a message with a picture through [ntfy](https://ntfy.sh). Install its app, press *Add*,
 and the page makes up a topic to subscribe to. Whoever knows the topic can read the messages, so keep it to yourself; ntfy
-can also run on a server of your own.
+can also run on a server of your own. If a message cannot be sent, for example while the router starts again, it is tried
+again for an hour.
 
 Each rule has its own objects, cameras, zones and hours, and can tell you when a camera or the recording has not worked for
 two minutes.
@@ -207,6 +208,9 @@ be limited to some cameras: press *All cameras* beside the name and choose. The 
 bedroom, neither live nor in recordings, events, searches or exports. Such a person also does not see whether you are at home,
 and nothing about the computer. Cameras you add later stay hidden until you choose them.
 
+Whoever logs in stays logged in on that device for 30 days, also after an update. *Log out* ends it there, and a new password
+ends it everywhere else.
+
 In `nvr.toml` it is `cameras = ["garden"]` below `role = "viewer"`. Messages and MQTT know nothing of this: whoever gets them
 sees what the rule sends.
 
@@ -241,9 +245,11 @@ what only they share, such as a switch or a wireless link, is then the first thi
 
 | | |
 |---|---|
-| The page says a camera is not recorded | *Camera setup*, the camera, *Try*. The message says whether the address, the login or the video is wrong |
+| The page says a camera is not recorded | *Camera setup*, the camera, *Try it*. The message says whether the address, the login or the video is wrong |
 | Parts of the time bar are hatched, the picture stands still | Something the camera sent did not arrive. *System* counts lost packets for each camera. Look at its cable, wireless link or switch, or try a lower bitrate in the camera |
 | Recordings have gaps | *System* counts lost packets for each camera. If there are many, the network is at fault, or the camera sends more than it can. Try a lower bit rate, another cable or another port. `left out a broken packet` in the log means that the camera itself sent nonsense |
 | Nothing is detected | Does the camera have a small stream? Is detection on? *System* tells whether the analysis runs |
 | No picture in the live view | Some browsers cannot show H.265. Let the small stream be H.264 |
+| The system disk gets fuller with every update | `docker system df` shows what Docker holds. `docker builder prune` removes what it kept from building, for **all** programs that were built on this computer. Recordings and settings are not touched, the next update takes longer |
 | Anything else | `docker compose logs --tail 50 record` (or `api`, `analyze`). Passwords do not appear there |
+| It is still the camera | [Tell us which one](https://github.com/xstor1/nineLivesNVR/issues/new?template=camera.yml), so that it can be corrected for others as well |

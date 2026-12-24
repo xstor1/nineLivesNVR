@@ -124,6 +124,7 @@ impl IntoResponse for Failure {
 }
 
 const NOT_FOUND: Failure = Failure(StatusCode::NOT_FOUND, "not found");
+const INTERNAL: Failure = Failure(StatusCode::INTERNAL_SERVER_ERROR, "internal error");
 
 fn now_ms() -> i64 {
     let since = SystemTime::now()
@@ -292,16 +293,19 @@ async fn log_in(
         Some(false) => return Err(Failure(StatusCode::UNAUTHORIZED, "wrong name or password")),
         None => return Err(Failure(StatusCode::TOO_MANY_REQUESTS, "too many attempts")),
     }
-    let cookie = app
-        .logins
-        .open(&name)
-        .map_err(|_| Failure(StatusCode::INTERNAL_SERVER_ERROR, "internal error"))?;
+    let open = tokio::task::spawn_blocking(move || app.logins.open(&name));
+    let cookie = open.await.ok().and_then(Result::ok);
+    let cookie = cookie.ok_or(INTERNAL)?;
     Ok(([(header::SET_COOKIE, cookie)], StatusCode::NO_CONTENT).into_response())
 }
 
-async fn log_out(State(app): State<Shared>, headers: HeaderMap) -> impl IntoResponse {
-    let cookie = app.logins.close(&headers);
-    ([(header::SET_COOKIE, cookie)], StatusCode::NO_CONTENT)
+async fn log_out(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+) -> Result<impl IntoResponse, Failure> {
+    let close = tokio::task::spawn_blocking(move || app.logins.close(&headers));
+    let cookie = close.await.map_err(|_| INTERNAL)?;
+    Ok(([(header::SET_COOKIE, cookie)], StatusCode::NO_CONTENT))
 }
 
 #[derive(Serialize)]
@@ -589,7 +593,11 @@ fn router(config: Config, place: Place, web: &FilePath) -> Result<(Router, Share
         place,
         changing: tokio::sync::Mutex::default(),
         trials: Semaphore::new(settings::MOST_TRIALS),
-        logins: Logins::new(config.api.user.clone(), config.api.https)?,
+        logins: Logins::new(
+            config.api.user.clone(),
+            config.api.https,
+            config.storage.sessions_file(),
+        )?,
         login_queue: Arc::new(Semaphore::new(1)),
         live: Arc::new(Semaphore::new(MAX_LIVE)),
         index: Database::new(config.storage.recorder_db(), Index::open_read_only),
@@ -1133,6 +1141,60 @@ mod tests {
         assert_eq!(
             f.get(&format!("{uri}/video.mp4")).await.status,
             StatusCode::NOT_FOUND
+        );
+    }
+
+    #[tokio::test]
+    async fn what_disappears_meanwhile_does_not_cost_the_whole_export() {
+        let f = with_exports();
+        let root = f.dir.path().join("rec");
+        let mut index = Index::open(&f.app.config().storage.recorder_db()).unwrap();
+        let first = index.get("cam", T0).unwrap().unwrap();
+        let second = Segment {
+            start_ms: T0 + 10_000,
+            ..first.clone()
+        };
+        std::fs::copy(first.path(&root), second.path(&root)).unwrap();
+        index.save([&second]).unwrap();
+        // Nothing is copied before this is over.
+        let later = tokio::time::Instant::now() + Duration::from_secs(2);
+        f.app.pace.next(later);
+
+        let json = [("content-type", "application/json")];
+        let body = json!({ "camera": "cam", "from": T0, "to": T0 + 20_000 });
+        let made = f
+            .send("POST", "/api/exports", &json, &body.to_string())
+            .await;
+        assert_eq!(made.status, StatusCode::ACCEPTED, "{}", made.body);
+        while exports(&f).await[0]["bytes"] == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let id = exports(&f).await[0]["id"].as_str().unwrap().to_owned();
+        let file = |end: &str| f.dir.path().join("exports").join(format!("{id}.{end}"));
+        let first_attempt = loop {
+            if let Ok(file) = std::fs::File::open(file("mp4.part")) {
+                break file;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        };
+        // It is known what the file will hold, but this part is gone.
+        std::fs::remove_file(second.path(&root)).unwrap();
+        let mut list = exports(&f).await;
+        assert_ne!(list[0]["done"], 1.0, "too late for this test");
+        while list[0]["done"] != 1.0 && list[0]["error"].is_null() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            list = exports(&f).await;
+        }
+        assert_eq!(list[0]["error"], json!(null));
+        assert_eq!(
+            (&list[0]["end_ms"], &list[0]["missing_ms"]),
+            (&json!(T0 + 10_000), &json!(10_000))
+        );
+        // What the first attempt had written did not take the place of the second one.
+        let number = |m: std::fs::Metadata| std::os::unix::fs::MetadataExt::ino(&m);
+        assert_ne!(
+            number(first_attempt.metadata().unwrap()),
+            number(std::fs::metadata(file("mp4")).unwrap())
         );
     }
 

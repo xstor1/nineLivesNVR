@@ -131,7 +131,12 @@ fn suspects(index: &Index, root: &Path) -> Result<Vec<Segment>> {
 
 /// Makes the index agree with the files. Runs while recording goes on. Returns
 /// how many files or directories could not be read.
-pub fn reconcile(shared: &Shared, index: &mut Index, suspects: &[Segment]) -> Result<usize> {
+pub fn reconcile(
+    shared: &Shared,
+    comparison: u64,
+    index: &mut Index,
+    suspects: &[Segment],
+) -> Result<usize> {
     let started = Instant::now();
     let (mut added, mut removed, mut unread) = (0, 0, 0);
     for s in suspects {
@@ -154,11 +159,12 @@ pub fn reconcile(shared: &Shared, index: &mut Index, suspects: &[Segment]) -> Re
             }
         }
     }
-    for camera in recorded_cameras(&shared.root)? {
+    let cameras = recorded_cameras(&shared.root)?;
+    for camera in &cameras {
         // Rows without files, day by day to keep the lists short.
         let mut from = i64::MIN;
         loop {
-            let rows = index.starting_between(&camera, from, i64::MAX, 5000)?;
+            let rows = index.starting_between(camera, from, i64::MAX, 5000)?;
             let Some(last) = rows.last() else { break };
             from = last.start_ms + 1;
             let mut gone = rows;
@@ -174,6 +180,9 @@ pub fn reconcile(shared: &Shared, index: &mut Index, suspects: &[Segment]) -> Re
                 return Ok(0);
             }
         }
+    }
+    let mut hours = Vec::new();
+    for camera in &cameras {
         let mut list = |dir: &Path| {
             entries(dir).unwrap_or_else(|e| {
                 // Files that do not belong here are nobody's business.
@@ -184,15 +193,29 @@ pub fn reconcile(shared: &Shared, index: &mut Index, suspects: &[Segment]) -> Re
                 Vec::new()
             })
         };
-        let days = list(&shared.root.join(&camera));
-        let hours: Vec<_> = days.iter().map(|day| list(day)).collect();
-        for hour in hours.into_iter().flatten() {
-            let (new, bad) = adopt(shared, index, &camera, &hour)?;
-            added += new;
-            unread += bad;
-            if shared.stopping() {
-                return Ok(0);
+        for day in list(&shared.root.join(camera)) {
+            for dir in list(&day) {
+                let hour = day.file_name().zip(dir.file_name());
+                let hour = hour.map(|(d, h)| (d.to_owned(), h.to_owned()));
+                hours.push((hour, camera, dir));
             }
+        }
+    }
+    // The oldest of all cameras first, because they are the first to go if there is
+    // no space, and then nobody may take new ones for them.
+    hours.sort();
+    let (mut last_hour, mut latest_ms) = (None, i64::MIN);
+    for (hour, camera, dir) in hours {
+        if last_hour.as_ref() != Some(&hour) {
+            shared.compared_until(comparison, latest_ms);
+            last_hour = Some(hour);
+        }
+        let found = adopt(shared, index, camera, &dir)?;
+        added += found.added;
+        unread += found.unread;
+        latest_ms = latest_ms.max(found.latest_ms);
+        if shared.stopping() {
+            return Ok(0);
         }
     }
     info!(
@@ -204,9 +227,16 @@ pub fn reconcile(shared: &Shared, index: &mut Index, suspects: &[Segment]) -> Re
     Ok(unread)
 }
 
-/// Adds files of one directory that are missing in the index. Returns how many,
-/// and how many could not be read.
-fn adopt(shared: &Shared, index: &mut Index, camera: &str, dir: &Path) -> Result<(usize, usize)> {
+/// What was in one directory.
+struct Adopted {
+    added: usize,
+    unread: usize,
+    /// When its last file begins.
+    latest_ms: i64,
+}
+
+/// Adds files of one directory that are missing in the index.
+fn adopt(shared: &Shared, index: &mut Index, camera: &str, dir: &Path) -> Result<Adopted> {
     let mut unread = 0;
     let mut bad = |path: &Path, e: &io::Error| {
         warn!("cannot read {}: {e}", path.display());
@@ -232,7 +262,11 @@ fn adopt(shared: &Shared, index: &mut Index, camera: &str, dir: &Path) -> Result
         files.iter().map(|f| f.0).min(),
         files.iter().map(|f| f.0).max(),
     ) else {
-        return Ok((0, unread));
+        return Ok(Adopted {
+            added: 0,
+            unread,
+            latest_ms: i64::MIN,
+        });
     };
     // The order matters: a file is given up by its writer only after it is in
     // the index, so the index has to be read last.
@@ -250,7 +284,11 @@ fn adopt(shared: &Shared, index: &mut Index, camera: &str, dir: &Path) -> Result
         }
     }
     index.save(&found)?;
-    Ok((found.len(), unread))
+    Ok(Adopted {
+        added: found.len(),
+        unread,
+        latest_ms: last,
+    })
 }
 
 const GB: f64 = 1e9;
@@ -450,18 +488,34 @@ impl Retention {
 
     /// What should go first when there is no space: the oldest that nothing
     /// protects, or simply the oldest if only the last day is left of that.
+    /// While the index is being filled, what it does not have yet may be older.
     fn least(&mut self, index: &Index, now: i64) -> Result<Vec<Segment>> {
+        let complete = self.shared.complete_until_ms();
         if self.rules.differ() {
             if self.passed.1.elapsed() >= LOOK_AGAIN {
                 self.passed = (i64::MIN, Instant::now());
             }
             while !self.shared.stopping() {
-                let page = index.oldest_since(None, self.passed.0, now - LATEST_MS, PAGE)?;
+                let page =
+                    index.oldest_since(None, self.passed.0, complete.min(now - LATEST_MS), PAGE)?;
                 let Some(last) = page.last().map(|s| s.start_ms) else {
                     break;
                 };
-                let mut found = self.unprotected(page, now);
+                let mut found = self.unprotected(page.clone(), now);
                 self.leave_stuck(&mut found);
+                if self.unknown {
+                    // Room is needed now, but the next time may know better, so
+                    // nothing is passed over. Everything before was protected.
+                    if found.is_empty() {
+                        found = page;
+                        self.leave_stuck(&mut found);
+                    }
+                    if found.is_empty() {
+                        break;
+                    }
+                    found.truncate(20);
+                    return Ok(found);
+                }
                 if let Some(first) = found.first() {
                     self.passed.0 = first.start_ms;
                     found.truncate(20);
@@ -469,10 +523,13 @@ impl Retention {
                 }
                 self.passed.0 = last + 1;
             }
+            if self.shared.stopping() {
+                return Ok(Vec::new());
+            }
         }
         let mut from = i64::MIN;
         loop {
-            let mut found = index.oldest_since(None, from, i64::MAX, PAGE)?;
+            let mut found = index.oldest_since(None, from, complete, PAGE)?;
             let Some(last) = found.last().map(|s| s.start_ms) else {
                 return Ok(found);
             };
@@ -596,12 +653,20 @@ impl Retention {
         let wanted = (self.rules.storage.min_free_gb * GB) as u64;
         let wanted = wanted.min(space()?.all / 2);
         let mut deleted = 0;
+        let comparing = self.shared.complete_until_ms() != i64::MAX;
         while space()?.free < wanted {
             if self.shared.stopping() {
                 return Ok(None);
             }
             let old = self.least(index, now)?;
+            if old.is_empty() && self.shared.stopping() {
+                return Ok(None);
+            }
             if old.is_empty() {
+                if comparing {
+                    // Soon there will be something.
+                    return Ok(None);
+                }
                 return Ok(Some(format!(
                     "only {:.1} GB free on the recording disk and there are no recordings left to delete",
                     space()?.free as f64 / GB
@@ -626,6 +691,10 @@ mod tests {
     use std::cell::Cell;
 
     const T0: i64 = 1_700_000_000_000;
+
+    fn reconcile(shared: &Shared, index: &mut Index, suspects: &[Segment]) -> Result<usize> {
+        super::reconcile(shared, shared.comparison(), index, suspects)
+    }
 
     struct Fixture {
         dir: tempfile::TempDir,
@@ -1002,6 +1071,54 @@ mod tests {
     }
 
     #[test]
+    fn events_that_cannot_be_read_once_are_not_forgotten() {
+        let mut f = Fixture::new();
+        // Four older than a day, events in the first two.
+        let old = |s: i64| s - 3 * DAY_S;
+        for s in [0, 10, 20, 30] {
+            f.file("a", T0 + old(s) * 1000, b"");
+        }
+        reconcile(&f.shared, &mut f.index, &[]).unwrap();
+        f.analysed(&[old(4), old(14)]);
+        let one = f.index.total_bytes().unwrap() / 4;
+        let now = T0 + 60_000;
+        let limit = |n: i64| {
+            let max = (n * one) as f64 / GB;
+            format!("keep_events_days=30\nbefore_event_s=0\nafter_event_s=0\nmax_gb={max}")
+        };
+        let mut r = f.retention(&limit(3));
+        let (db, aside) = (f.dir.path().join("events.db"), f.dir.path().join("aside"));
+        fs::rename(&db, &aside).unwrap();
+        fs::write(&db, vec![0x55; 8192]).unwrap();
+        r.by_size(&mut f.index, now).unwrap();
+        assert!(r.unknown);
+        // Room is needed all the same.
+        assert_eq!(f.starts("a"), [old(10), old(20), old(30)]);
+
+        fs::copy(&aside, &db).unwrap();
+        r.rules = f.retention(&limit(2)).rules;
+        r.by_size(&mut f.index, now).unwrap();
+        assert_eq!(f.starts("a"), [old(10), old(30)]);
+
+        // What was found to be protected before is not the first to go.
+        fs::write(&db, vec![0x55; 8192]).unwrap();
+        r.rules = f.retention(&limit(1)).rules;
+        r.by_size(&mut f.index, now).unwrap();
+        assert_eq!(f.starts("a"), [old(10)]);
+    }
+
+    #[test]
+    fn nothing_is_chosen_in_a_hurry_at_the_end() {
+        let mut f = Fixture::new();
+        f.file("a", T0 - 3 * DAY_S * 1000, b"");
+        reconcile(&f.shared, &mut f.index, &[]).unwrap();
+        f.analysed(&[4 - 3 * DAY_S]);
+        let mut r = f.retention("keep_events_days=30");
+        f.shared.stop();
+        assert!(r.least(&f.index, T0).unwrap().is_empty());
+    }
+
+    #[test]
     fn oldest_recordings_of_all_cameras_go_first() {
         let mut f = Fixture::new();
         for (camera, s) in [("a", 0), ("b", 5), ("a", 10), ("b", 15)] {
@@ -1013,6 +1130,61 @@ mod tests {
         r.by_size(&mut f.index, T0 + 60_000).unwrap();
         assert_eq!((f.starts("a"), f.starts("b")), (vec![10], vec![15]));
         assert!(!index::path(&f.shared.root, "a", T0).exists());
+    }
+
+    #[test]
+    fn a_new_index_does_not_cost_what_was_just_recorded() {
+        let mut f = Fixture::new();
+        f.file("a", T0 + 3_600_000, b"");
+        f.file("b", T0, b"");
+        // The index was lost, and only what was recorded since then is in it.
+        let new = T0 + 2 * DAY_S * 1000;
+        f.file("a", new, b"");
+        let row = recover(&f.shared.root, "a", new, None).unwrap().unwrap();
+        f.index.save([&row]).unwrap();
+        f.shared.compare_anew();
+
+        let mut r = f.retention("min_free_gb=1");
+        let checks = Cell::new(0);
+        let full = || {
+            checks.set(checks.get() + 1);
+            Ok(Space {
+                free: if checks.get() > 2 { 2_000_000_000 } else { 0 },
+                all: 9_000_000_000,
+            })
+        };
+        assert_eq!(r.by_free_space(&mut f.index, new, full).unwrap(), None);
+        assert_eq!(f.starts("a"), [2 * DAY_S]);
+
+        // As far as the disk has been compared, the oldest go as always.
+        reconcile(&f.shared, &mut f.index, &[]).unwrap();
+        assert_eq!(f.shared.complete_until_ms(), T0 + 3_600_000);
+        f.shared.compared(f.shared.comparison());
+        assert_eq!(f.starts("a"), [3600, 2 * DAY_S]);
+        let mut r = f.retention(&format!("max_gb={}", 2.0 * row.bytes as f64 / GB));
+        r.by_size(&mut f.index, new).unwrap();
+        assert_eq!(
+            (f.starts("a"), f.starts("b")),
+            (vec![3600, 2 * DAY_S], vec![])
+        );
+    }
+
+    #[test]
+    fn an_older_comparison_says_nothing_about_a_new_index() {
+        let f = Fixture::new();
+        f.file("a", T0, b"");
+        f.file("a", T0 + 3_600_000, b"");
+        let path = f.dir.path().join("recorder.db");
+        let (old, mut old_index) = (f.shared.comparison(), Index::open(&path).unwrap());
+        // It is damaged and replaced while somebody still compares it.
+        put_aside(&path).unwrap();
+        let new = f.shared.compare_anew();
+        super::reconcile(&f.shared, old, &mut old_index, &[]).unwrap();
+        f.shared.compared(old);
+        assert_eq!(f.shared.complete_until_ms(), i64::MIN);
+
+        f.shared.compared(new);
+        assert_eq!(f.shared.complete_until_ms(), i64::MAX);
     }
 
     #[test]
