@@ -244,6 +244,18 @@ struct Left {
 }
 
 impl Left {
+    fn new(track: &mut Track, open: Open) -> Self {
+        Self {
+            open,
+            votes: track.votes,
+            best: track.best,
+            thumbnail_quality: track.thumbnail_quality,
+            zones: std::mem::take(&mut track.zones),
+            kind: kind(track.object()),
+            area: track.area,
+            last_ms: track.last.mono_ms,
+        }
+    }
     fn short(&self) -> bool {
         self.open.event.last_ms - self.open.event.start_ms < LONGEST_MS
     }
@@ -656,16 +668,7 @@ impl Tracker {
             if gone || at.mono_ms - track.moved_ms > END_STILL_MS {
                 if let Some(open) = end(track, result) {
                     remember(places, track, at);
-                    let mut ended = Left {
-                        open,
-                        votes: track.votes,
-                        best: track.best,
-                        thumbnail_quality: track.thumbnail_quality,
-                        zones: std::mem::take(&mut track.zones),
-                        kind: kind(track.object()),
-                        area: track.area,
-                        last_ms: track.last.mono_ms,
-                    };
+                    let mut ended = Left::new(track, open);
                     if gone {
                         left.push(ended);
                     } else {
@@ -680,9 +683,17 @@ impl Tracker {
         });
     }
 
-    /// The camera cannot be seen for a while.
+    /// The camera cannot be seen for a while. Everything ends as if it had just gone
+    /// out of sight, so it goes on if it is still there soon after.
     pub fn lost(&mut self) -> Update {
-        self.finish()
+        let mut result = Update::default();
+        for mut track in std::mem::take(&mut self.tracks) {
+            if let Some(open) = end(&mut track, &mut result) {
+                remember(&mut self.places, &track, track.last);
+                self.left.push(Left::new(&mut track, open));
+            }
+        }
+        result
     }
 
     /// Ends everything, for example when the program stops.
@@ -1397,17 +1408,17 @@ mod tests {
     #[test]
     fn who_comes_back_is_looked_at_again() {
         let mut b = Bench::new(settings());
-        let walk = |b: &mut Bench, steps: i32| {
-            for i in 0..steps {
+        let walk = |b: &mut Bench, steps: std::ops::Range<i32>| {
+            for i in steps {
                 let x = 0.4 + 0.1 * (i as f32 / 5.0).sin();
                 b.step(&[see(Object::Person, 0.8, x, 0.4)]);
             }
         };
-        walk(&mut b, 200);
+        walk(&mut b, 0..200);
         let before = b.sights.len();
         b.quiet(5);
         assert!(b.events[&1].end_ms.is_some());
-        walk(&mut b, 5);
+        walk(&mut b, 200..210);
         assert_eq!((b.events.len(), b.events[&1].end_ms), (1, None));
         // It can be somebody else than the language model has seen.
         assert_eq!(b.sights.len(), before + 2);
