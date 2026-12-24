@@ -282,10 +282,14 @@ The night after that, all 16 cameras were recorded for 8.3 hours, 133 hours of v
 the computer is the reason is not known.
 
 Such a file is there from beginning to end, but the picture in it stands still or falls apart. The page did not say so.
-Now it hatches these files on the time bar of a camera and says over the picture that a part did not arrive. It knows the
-file, usually 8 seconds or more, not the moment. Tried with two simulated cameras, one of which lost packets for eight
-seconds of every minute: three of three such times were marked, and nothing for the other camera. Looked at light, dark
-and on the width of a phone. The view of several cameras side by side and exports do not tell it yet.
+Now the time bar hatches these times, and a note over the picture says that a part did not arrive. The view of several
+cameras side by side tells it for each camera. Before a part is saved the page says for how long its picture is damaged, and
+so does the list of exports. The downloaded file itself does not say it.
+
+The recorder remembers the time from the last picture before the loss to the next keyframe, one time for each file. For
+recordings made by an older version only the file is known. Tried with two simulated cameras with a keyframe every two
+seconds, one of which lost packets for one and a half seconds of every minute: four of four such times were marked, each 3 s long,
+and nothing for the other camera. Looked at light, dark and on the width of a phone.
 
 ### A review of everything
 

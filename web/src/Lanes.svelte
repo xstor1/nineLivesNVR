@@ -84,10 +84,10 @@
     height: 2px;
     background: var(--rec);
   }
-  /* Gaps in the line of what was recorded. */
   .broken {
-    min-width: 4px;
-    background: repeating-linear-gradient(90deg, var(--fill) 0 2px, transparent 2px 4px);
+    height: 10px;
+    min-width: 6px;
+    background: repeating-linear-gradient(135deg, var(--rec) 0 1.5px, transparent 1.5px 4px);
   }
   b {
     top: 5px;
