@@ -539,6 +539,8 @@ impl Retention {
     fn recall(&mut self, index: &Index, now: i64) -> Result<()> {
         const STEP_MS: i64 = 1_800_000;
         if self.recalled || self.clock.is_none() {
+            // Without an earlier recording there is nothing to remember.
+            self.recalled = true;
             return Ok(());
         }
         let mut at = now;
