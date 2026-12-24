@@ -342,6 +342,25 @@ A face that is blurred or on a television can be deleted and is not looked for a
 by side on the same 16 simulated 4K streams took 34 instead of 62 MB after 7 minutes, with the same processor time (14.7
 and 14.4 % of a thread). Not measured over days.
 
+### A second review
+
+Several language models read the whole code again on 24 December 2026 for security, speed and mistakes, and others tried to
+refute what they had found. 34 findings were left: 5 severe, 14 medium and 15 small. 33 are corrected, and almost every
+correction has a test that failed before. What mattered most:
+
+- **Recording:** all five severe ones. Too much or too early was deleted when the clock had jumped, when the index could
+  not be written, and on file systems that show freed space later. A broken index stopped the recorder altogether. Now it
+  records without one and catches up.
+- **Access:** go2rtc told the passwords of the cameras to every program on the same computer. Other users of the computer
+  could read the recordings; new installations close them. One address could keep everybody else from logging in.
+- **Clips** of more than 13 hours had a wrong length.
+- **Speed:** the page asked for much more than it needed, and searching in a time read the numbers of all events.
+
+**All this was tested by programs on GitHub's computers and with a simulated server for the page.** It has not run on the
+server of the home yet, nor with a disk that really breaks, on Btrfs or ZFS, or on an iPhone.
+
+One finding is open, because the owner has to decide: see the open questions.
+
 ## Results of M2
 
 Measured on the reference machine below with 16 simulated cameras, beside a running production Frigate.
@@ -419,6 +438,9 @@ tried, because the browser used for the test does not support it. How the design
 
 ## Open questions
 
+- A directory for recordings on another disk that has no mark counts as a new disk, and recording begins there.
+  That helps whoever puts in a new disk, but after a mistake in mounting it can be the wrong one.
+  [ADR 0013](adr/0013-settings.md) says that nothing is recorded without the mark.
 - Vectors are kept in SQLite instead of LanceDB ([why](adr/0010-search.md)), and the language model runs through Vulkan
   instead of CUDA ([why](adr/0011-descriptions.md)). Both differ from the plan and may change.
 - Whether RF-DETR may be the default, although it was pretrained on Objects365
