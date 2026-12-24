@@ -90,14 +90,16 @@ struct Copying {
 }
 
 impl Copying {
-    /// The next bytes, or nothing at the end.
-    fn next(&mut self) -> io::Result<Option<Bytes>> {
+    /// The next bytes, or nothing at the end. An error comes with the file.
+    fn next(&mut self) -> Result<Option<Bytes>, (PathBuf, io::Error)> {
         loop {
             if let Some((source, file)) = &self.now
                 && self.done < source.len
             {
                 let mut buffer = vec![0; PIECE];
-                let n = source.read(file, self.done, &mut buffer)?;
+                let n = source
+                    .read(file, self.done, &mut buffer)
+                    .map_err(|e| (source.path.clone(), e))?;
                 buffer.truncate(n);
                 self.done += n as u64;
                 return Ok(Some(buffer.into()));
@@ -108,11 +110,24 @@ impl Copying {
             // Neighbours usually are in the same file.
             let file = match self.now.take() {
                 Some((before, file)) if before.path == source.path => file,
-                _ => File::open(&source.path)?,
+                _ => File::open(&source.path).map_err(|e| (source.path.clone(), e))?,
             };
             self.now = Some((source, file));
             self.done = 0;
         }
+    }
+}
+
+/// Why a clip was not copied.
+pub enum Stopped {
+    /// This recording is gone or cannot be read.
+    Unread(PathBuf, io::Error),
+    Unwritten(io::Error),
+}
+
+impl From<io::Error> for Stopped {
+    fn from(e: io::Error) -> Self {
+        Self::Unwritten(e)
     }
 }
 
@@ -123,7 +138,7 @@ pub async fn copy(
     mut file: File,
     copied: impl Fn(u64),
     cancelled: impl Fn() -> bool,
-) -> io::Result<()> {
+) -> Result<(), Stopped> {
     /// So much waits in memory at most, before the disk has it for certain.
     const SYNC_EVERY: u64 = 64 << 20;
     let mut copying = Copying {
@@ -149,15 +164,15 @@ pub async fn copy(
             if sync {
                 file.sync_data()?;
             }
-            let next = copying.next()?;
-            io::Result::Ok((file, copying, next))
+            let next = copying.next().map_err(|(p, e)| Stopped::Unread(p, e))?;
+            Ok::<_, Stopped>((file, copying, next))
         };
         let done = tokio::task::spawn_blocking(step).await;
-        (file, copying, piece) = done.unwrap_or_else(|e| Err(io::Error::other(e)))?;
+        (file, copying, piece) = done.unwrap_or_else(|e| Err(io::Error::other(e).into()))?;
         copied(n);
     }
     let sync = tokio::task::spawn_blocking(move || file.sync_all()).await;
-    sync.unwrap_or_else(|e| Err(io::Error::other(e)))
+    Ok(sync.unwrap_or_else(|e| Err(io::Error::other(e)))?)
 }
 
 /// Read only as fast as the browser takes it. If a file disappears meanwhile, the
@@ -175,6 +190,7 @@ fn body(clip: Clip, pace: Pace) -> Body {
             copying
                 .next()
                 .map(|bytes| bytes.map(|b| (b, (copying, pace))))
+                .map_err(|(_, e)| e)
         };
         tokio::task::spawn_blocking(read)
             .await
