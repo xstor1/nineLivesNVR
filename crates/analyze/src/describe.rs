@@ -398,6 +398,9 @@ const THINGS: [&str; 14] = [
     "carrier", "cage", "figurine",
 ];
 
+/// Said of people, and of animals as well: "an adult cat".
+const OF_ANIMALS: [&str; 2] = ["adult", "baby"];
+
 /// Whether the text is about this, by what comes first in it. More kinds of sentences
 /// count than in `names`, because nothing but doubt depends on it.
 fn is_about(text: &str, word_fits: impl Fn(&str) -> bool) -> bool {
@@ -424,6 +427,8 @@ fn is_about(text: &str, word_fits: impl Fn(&str) -> bool) -> bool {
         "face", "head", "body", "back", "arm", "arms", "hand", "hands", "leg", "legs",
     ];
     const PARTS: [&str; 4] = ["headlight", "headlights", "light", "lights"];
+    /// "A human-like mannequin", "a dog-shaped bush".
+    const RESEMBLES: [&str; 3] = ["like", "shaped", "sized"];
     const LONGEST: usize = 14;
 
     let said = said(text);
@@ -441,16 +446,22 @@ fn is_about(text: &str, word_fits: impl Fn(&str) -> bool) -> bool {
         if unreal(word) {
             return false;
         }
-        if word_fits(word) {
-            let next = at(place + 1);
+        let next = at(place + 1);
+        // "A couple of cats" is about cats, "a couple" is about people.
+        let counts = MANY.contains(&word) && next == "of";
+        let after = said.get(place + 1..).unwrap_or_default();
+        let describes = OF_ANIMALS.contains(&word) && {
+            let ends = |w: &str| ARTICLES.contains(&w) || BETWEEN.contains(&w) || DOES.contains(&w);
+            let mut same = after.iter().take(3).take_while(|w| !ends(w));
+            same.any(|w| is_animal(w))
+        };
+        if word_fits(word) && !counts && !describes {
             // "A dog statue", but not "a man without a hat".
             let image = unreal(next) && !["no", "not", "without"].contains(&next);
             let owns = next == "s" && !BODY.contains(&at(place + 2));
-            if !owns && !THINGS.contains(&next) && !PARTS.contains(&next) && !image {
-                // "A person cannot be seen."
-                let after = &said[place + 1..said.len().min(place + 5)];
-                let not = ["not", "cannot", "t"].iter().any(|w| after.contains(w));
-                return !(not && ["seen", "visible"].iter().any(|w| after.contains(w)));
+            let other = [&THINGS[..], &PARTS, &RESEMBLES];
+            if !owns && !image && !other.iter().any(|o| o.contains(&next)) {
+                return !is_absent(after) && !is_shown_on(after, unreal);
             }
         }
         // "A man and a dog" are both there.
@@ -463,6 +474,79 @@ fn is_about(text: &str, word_fits: impl Fn(&str) -> bool) -> bool {
         }
     }
     false
+}
+
+/// "A person ... cannot be seen", "... is not in the image", by what follows the person.
+fn is_absent(after: &[&str]) -> bool {
+    const SEEN: [&str; 6] = ["seen", "visible", "present", "shown", "detected", "found"];
+    let after = match after {
+        ["who" | "that" | "which", rest @ ..] => rest,
+        _ => after,
+    };
+    let rest = match after {
+        ["cannot", rest @ ..] | [_, "no", "longer", rest @ ..] => rest,
+        [
+            "is" | "are" | "was" | "were" | "can" | "could" | "does" | "do" | "isn" | "aren"
+            | "wasn" | "weren" | "couldn" | "doesn" | "don",
+            "not" | "t",
+            rest @ ..,
+        ] => rest,
+        _ => return false,
+    };
+    // "A man is not wearing a hat in the picture" is there.
+    rest.iter().take(3).any(|w| SEEN.contains(w))
+        || matches!(
+            rest,
+            ["there" | "here", ..]
+                | [
+                    "in",
+                    "the" | "this",
+                    "image" | "picture" | "photo" | "view" | "scene" | "frame",
+                    ..
+                ]
+        )
+}
+
+/// "A man ... on a poster", "... is shown in a painting".
+fn is_shown_on(after: &[&str], unreal: impl Fn(&str) -> bool) -> bool {
+    let place = after.iter().take(3).position(|w| ["on", "in"].contains(w));
+    match place.map(|p| &after[p + 1..]) {
+        // "The man in the picture" is what the camera sees.
+        Some(["a" | "an", what, ..]) => unreal(what),
+        Some(["the", what, ..]) => *what == "poster",
+        _ => false,
+    }
+}
+
+fn is_animal(word: &str) -> bool {
+    let animals = Object::ALL.into_iter();
+    let mut animals = animals.filter(|o| track::kind(*o) == track::kind(Object::Cat));
+    animals.any(|o| is_word_for(o, word))
+}
+
+/// "A woman is walking her dog": the dog comes second and is there all the same.
+/// "A bin is blocking cars" does not say that.
+fn is_with_somebody(text: &str, word_fits: impl Fn(&str) -> bool) -> bool {
+    const ACTS: [&str; 16] = [
+        "walking", "walks", "riding", "rides", "holding", "holds", "carrying", "carries",
+        "leading", "leads", "feeding", "feeds", "petting", "pets", "driving", "drives",
+    ];
+    let said = said(text);
+    let said: Vec<&str> = said.iter().map(String::as_str).collect();
+    let Some(act) = said.iter().take(10).position(|w| ACTS.contains(w)) else {
+        return false;
+    };
+    if said[..act].iter().any(|w| OTHER.contains(w)) {
+        return false;
+    }
+    let after = &said[act + 1..];
+    let what = after.iter().take(5);
+    let mut what = what.take_while(|w| !BETWEEN.contains(w) && !OTHER.contains(w) && **w != "toy");
+    let place = what.position(|w| word_fits(w));
+    place.is_some_and(|p| {
+        let next = after.get(p + 1).copied().unwrap_or_default();
+        next != "s" && !THINGS.contains(&next) && !OTHER.contains(&next)
+    })
 }
 
 fn names_any(text: &str, words: &[&str]) -> bool {
@@ -484,7 +568,11 @@ fn names_any(text: &str, words: &[&str]) -> bool {
 fn instead(kind: &str, text: &str, object: Object) -> Option<Object> {
     let seen = Object::from_name(kind).filter(|k| *k != object)?;
     let animal = track::kind(seen) == track::kind(Object::Cat) && names_any(text, &["animal"]);
-    let right = names(text, object) || is_about(text, |w| is_word_for(object, w));
+    // "Bike" can be a motorcycle, but not if the model chose the bicycle.
+    let word = |w: &str| {
+        words(object).contains(&w) || more_words(object).contains(&w) && !words(seen).contains(&w)
+    };
+    let right = names(text, object) || is_about(text, word) || is_with_somebody(text, word);
     (!right && (names(text, seen) || animal)).then_some(seen)
 }
 
@@ -492,7 +580,8 @@ fn instead(kind: &str, text: &str, object: Object) -> Option<Object> {
 fn contradicts(text: &str, object: Object) -> bool {
     let others = Object::ALL.into_iter().filter(|o| *o != object);
     let mut others = others.filter(|o| names(text, *o));
-    others.next().is_some() && !said(text).iter().any(|w| fits(object, w))
+    let fits = |w: &String| fits(object, w) && !OF_ANIMALS.contains(&w.as_str());
+    others.next().is_some() && !said(text).iter().any(fits)
 }
 
 fn agrees(kind: &str, object: Object) -> bool {
@@ -522,6 +611,7 @@ fn understand(answer: &str, object: Object) -> Result<(Description, Option<Objec
     let instead = instead(&said.kind, &text, object);
     let confirmed = instead.is_some()
         || is_about(&text, |w| fits(object, w))
+        || is_with_somebody(&text, |w| fits(object, w))
         || agrees(&said.kind, object) && !contradicts(&text, object);
     Ok((Description { text, confirmed }, instead))
 }
