@@ -17,4 +17,6 @@ Status: accepted in M1
   their time, the files since the start of the connection are renamed (within its first minute). A clock that
   nobody sets tells such delays from corrections of the wall clock.
 - Media time continues across files of one connection, so players can join them without a visible seam.
-- **The files are the truth.** Everything in the database can be rebuilt from them.
+- **The files are the truth.** Everything in the database can be rebuilt from them. That begins
+  with the oldest of all cameras, and what is not compared yet does not count when the disk is full. Otherwise an empty
+  database would know only what was just recorded, and that would be deleted as the oldest.
