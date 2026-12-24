@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use config::Object;
 use events::{Event, Events, People};
+use tracing::warn;
 
 /// More at once would only come from an outage, and nobody reads so many.
 const MOST: u32 = 200;
@@ -39,6 +40,8 @@ pub(crate) struct Followed {
 
 #[derive(Debug, Default)]
 pub struct Follower {
+    /// Why the names could not be read the last time.
+    nameless: Option<String>,
     /// Missing until the first look, which only remembers where to begin.
     last: Option<i64>,
     pub(crate) open: BTreeMap<i64, Followed>,
@@ -52,11 +55,14 @@ impl Follower {
         events: &Events,
         people: Option<&People>,
     ) -> index::Result<Vec<News>> {
-        let named = |mut event: Event| {
-            if let Some(people) = people {
-                people.name(std::slice::from_mut(&mut event))?;
+        let mut nameless = None;
+        // Names are in a database of their own, and events matter without it, too.
+        let mut named = |mut event: Event| {
+            let name = |people: &People| people.name(std::slice::from_mut(&mut event));
+            if let Some(Err(e)) = people.map(name) {
+                nameless = Some(e.to_string());
             }
-            index::Result::Ok(event)
+            event
         };
         let newest = events.next_id()? - 1;
         let last = match self.last {
@@ -75,7 +81,7 @@ impl Follower {
                 self.open.remove(&id);
                 continue;
             };
-            let event = named(event)?;
+            let event = named(event);
             let Some(known) = self.open.get_mut(&id) else {
                 continue;
             };
@@ -99,7 +105,7 @@ impl Follower {
         let mut last = last;
         for event in events.since(last, MOST)? {
             last = event.id;
-            let event = named(event)?;
+            let event = named(event);
             news.push(News {
                 what: What::Began,
                 event: event.clone(),
@@ -114,6 +120,10 @@ impl Follower {
             self.open.insert(event.id, Followed { event, done });
         }
         self.last = Some(last);
+        if let Some(e) = nameless.as_ref().filter(|_| self.nameless != nameless) {
+            warn!("messages have no names, the known people cannot be read: {e}");
+        }
+        self.nameless = nameless;
         // Whoever has been told is told no more, so this can wait for the end.
         // It may still go on, though.
         self.open

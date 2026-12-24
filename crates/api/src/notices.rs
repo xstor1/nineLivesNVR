@@ -142,9 +142,10 @@ fn look(
     let now = now_ms();
     let wanted = config.recognise.faces || config.recognise.plates;
     let names = config.storage.known_db();
+    // Without names it is still worth telling.
     let people = (wanted && names.exists())
-        .then(|| People::open_read_only(&names))
-        .transpose()?;
+        .then(|| People::open_read_only(&names).ok())
+        .flatten();
     let news = follower.look(now, db, people.as_ref())?;
     let mut messages = rules.events(now, config, mode, follower);
     let mut pictures = HashMap::new();
