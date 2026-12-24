@@ -59,6 +59,8 @@
     if (!page) return void ([count, list] = [0, []]);
     until = now;
     list = visits(page.events.filter((e) => e.start_ms > news.until_ms && cameras.has(e.camera))).slice(0, MOST);
+    // Those of cameras that are gone cannot be shown.
+    if (!list.length) return void (count = 0);
     count = news.count;
     // Longer ago than this it is too much for a few lines.
     if (now - news.until_ms < DAY) void sumUp([news.until_ms, now]);
@@ -113,6 +115,9 @@
       <p class="small mute">Looking for what was worth knowing…</p>
     {/if}
     <div class="row">
+      {#if !list}
+        {#each { length: 8 } as _, i (i)}<div class="card ghost"></div>{/each}
+      {/if}
       {#each list ?? [] as visit (visit.best.id)}
         {const first = $derived(visit.events.at(-1) ?? visit.best)}
         {const last = $derived(visit.events[0] ?? visit.best)}
@@ -125,8 +130,6 @@
             <span class="small mute digits">{moment(first.start_ms, time.now)}{visit.events.length > 1 ? `–${clock(last.last_ms, false)}` : ""}</span>
           </span>
         </a>
-      {:else}
-        {#each { length: 8 } as _, i (i)}<div class="card ghost"></div>{/each}
       {/each}
     </div>
   </section>

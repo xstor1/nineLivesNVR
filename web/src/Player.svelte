@@ -2,6 +2,7 @@
   import Hls from "hls.js/light";
   import { untrack } from "svelte";
   import { playlistUrl } from "./api.ts";
+  import { failure } from "./player.ts";
   import { covers, HOUR, positionOf, timeOf, type Piece } from "./time.ts";
 
   interface Props {
@@ -27,6 +28,8 @@
 
   let video = $state<HTMLVideoElement>();
   let hls: Hls | undefined;
+  /** Ends what waits for a video that is loaded without hls.js. */
+  let forget: (() => void) | undefined;
   let loaded = "";
   let pieces: Piece[] = [];
   let error = $state("");
@@ -42,7 +45,10 @@
     const wanted = name;
     if (video) untrack(() => seek(wanted, ms));
   });
-  $effect(() => () => hls?.destroy());
+  $effect(() => () => {
+    hls?.destroy();
+    forget?.();
+  });
   $effect(() => {
     if (video) video.playbackRate = speed;
     if (hls) hls.config.maxBufferLength = 20 * Math.max(speed, 1);
@@ -108,6 +114,8 @@
   function load(element: HTMLVideoElement, name: string, ms: number) {
     hls?.destroy();
     hls = undefined;
+    forget?.();
+    forget = undefined;
     pieces = [];
     error = "";
     loading = true;
@@ -116,7 +124,9 @@
     const url = playlistUrl(name, ms, Math.min(ms + LENGTH_MS, Date.now() + 60_000));
     if (!Hls.isSupported()) {
       // Safari on iPhones plays the same playlist without help.
-      element.src = url;
+      const listening = new AbortController();
+      const { signal } = listening;
+      forget = () => listening.abort();
       element.addEventListener(
         "loadedmetadata",
         () => {
@@ -124,8 +134,10 @@
           if (begin) element.currentTime = Math.max((ms - begin) / 1000, 0);
           if (playing) start();
         },
-        { once: true },
+        { once: true, signal },
       );
+      element.addEventListener("error", () => void failed(url, ms, signal), { once: true, signal });
+      element.src = url;
       return;
     }
     const player = new Hls({
@@ -144,8 +156,7 @@
     player.on(Hls.Events.ERROR, (_, data) => {
       if (!data.fatal) return;
       if (data.response?.code === 404) {
-        error = "Nothing was recorded at this time.";
-        onmissing(ms);
+        give(404, ms);
       } else if (data.details === Hls.ErrorDetails.BUFFER_ADD_CODEC_ERROR) {
         error = "This browser cannot play the video format of this camera. Try another one, such as Safari or Edge.";
       } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR && !recovered) {
@@ -153,7 +164,7 @@
         player.recoverMediaError();
         return;
       } else {
-        error = "The recording cannot be played.";
+        give(data.response?.code, ms);
       }
       loading = false;
       onstall?.(false);
@@ -162,6 +173,20 @@
     });
     player.loadSource(url);
     player.attachMedia(element);
+  }
+
+  function give(status: number | undefined, ms: number) {
+    const { text, missing } = failure(status);
+    error = text;
+    if (missing) onmissing(ms);
+  }
+  /** The video alone does not tell what was wrong, so the server is asked once more. */
+  async function failed(url: string, ms: number, signal: AbortSignal) {
+    const answer = await fetch(url, { signal }).catch(() => undefined);
+    if (signal.aborted) return;
+    loading = false;
+    onstall?.(false);
+    give(answer?.status, ms);
   }
 
   function startDate(element: HTMLVideoElement): number | undefined {
