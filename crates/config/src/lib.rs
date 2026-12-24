@@ -1067,7 +1067,7 @@ mod tests {
             assert!(message.contains(part), "{part} missing in {message}");
         }
         let message =
-            problem("[detect]\nobjects=['horse']\n[[camera]]\nname='a'\nmain='rtsp://h/'");
+            problem("[detect]\nobjects=['dragon']\n[[camera]]\nname='a'\nmain='rtsp://h/'");
         assert!(message.contains("`person`"), "{message}");
     }
 

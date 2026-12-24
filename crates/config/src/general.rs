@@ -13,7 +13,7 @@ use toml::{Table, Value};
 
 use crate::cameras::{merge, write_private, wrong};
 use crate::notify::{default_topic, web_address};
-use crate::{Config, Detect, Object, Problems, RawConfig, Role, Storage, User, read_toml};
+use crate::{Config, Detect, Problems, RawConfig, Role, Storage, User, read_toml};
 
 const HEADER: &str = "\
 # Written by the web pages. While this file exists, the same settings in
@@ -349,7 +349,7 @@ impl General {
             },
             "detect": {
                 "enabled": detect.enabled,
-                "objects": Object::ALL,
+                "objects": detect.objects,
                 "min_score": null,
                 "min_scores": {},
                 "fps": detect.fps,
@@ -398,7 +398,7 @@ fn managed(all: &Table) -> Table {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
-    use crate::Watch;
+    use crate::{Object, Watch};
 
     fn start(more: &str) -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();

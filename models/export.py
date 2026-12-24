@@ -62,7 +62,10 @@ MODELS = {
 }
 # Side of the square picture that a model was trained with; all others take 640.
 SIZES = {"rfdetr-s": 512, "rfdetr-m": 576, "rfdetr-l": 704}
-CLASSES = ["person", "bicycle", "car", "motorcycle", "cat", "dog"]
+CLASSES = [
+    *("person", "bicycle", "car", "motorcycle", "cat", "dog"),
+    *("truck", "bus", "bird", "horse", "cow", "sheep", "bear"),
+]
 
 
 class Reduced(torch.nn.Module):

@@ -381,7 +381,7 @@ impl Queue {
 fn same_kind(object: Object) -> &'static [Object] {
     match object {
         Object::Person => &[Object::Person],
-        _ => &[Object::Car, Object::Motorcycle],
+        _ => &[Object::Car, Object::Motorcycle, Object::Truck, Object::Bus],
     }
 }
 

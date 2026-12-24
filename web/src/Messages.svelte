@@ -1,7 +1,7 @@
 <script lang="ts">
   /** Which events and failures are sent to whom. */
   import { type Overview, thumbnailUrl } from "./api.ts";
-  import { eventLink, nameOf, type ObjectName, OBJECTS } from "./events.ts";
+  import { eventLink, kindsOf, nameOf, type ObjectName, OBJECTS } from "./events.ts";
   import { type Rehearsal, rehearsalText } from "./home.ts";
   import { formOfRule, patchOfRule, type Rule, type RuleForm, secretTopic, summary, trialOfRule, WHEN, wrongInRule } from "./messages.ts";
   import { time } from "./now.svelte.ts";
@@ -165,7 +165,7 @@
       <Switch on={f.events} label="Events" onchange={(on) => (f.events = on)} />
     </div>
     {#if f.events}
-      {@render chips("What", Object.entries(OBJECTS).map(([n, [, many]]) => [n, many]), f.objects, (o) => (f.objects = toggled(f.objects, o as ObjectName)), "Everything that is found.")}
+      {@render chips("What", kindsOf(overview, f.objects), f.objects, (o) => (f.objects = toggled(f.objects, o as ObjectName)), "Everything that is found.")}
       {@render chips("Cameras", overview.cameras.map((c) => [c.name, c.title]), f.cameras, (c) => (f.cameras = toggled(f.cameras, c)), "All cameras.")}
       {#if zones.length}
         {@render chips("Zones", zones.map((z) => [z, z]), f.zones, (z) => (f.zones = toggled(f.zones, z)), "Anywhere in the picture.")}

@@ -25,6 +25,7 @@ use crate::queue::lock;
 use crate::sharp::Recording;
 use crate::state::State;
 use crate::thumbnail::close;
+use crate::track;
 
 const INSTRUCTIONS: &str = include_str!("describe.txt");
 /// More pictures cost time and tell little new.
@@ -118,6 +119,13 @@ fn question(model: Option<&str>, pictures: &[(&str, &[u8])]) -> Value {
         content.push(json!({ "type": "image_url", "image_url": { "url": url } }));
     }
     let kinds: Vec<_> = Object::ALL.iter().map(|o| o.name()).chain(OTHERS).collect();
+    // The form only cuts off what does not fit. A model that does not know what it may
+    // say calls a dog a person.
+    let instructions = format!(
+        "{} One of: \"{}\".",
+        INSTRUCTIONS.trim_end(),
+        kinds.join("\", \"")
+    );
     let schema = json!({
         "type": "object",
         "properties": {
@@ -129,7 +137,7 @@ fn question(model: Option<&str>, pictures: &[(&str, &[u8])]) -> Value {
     });
     let mut question = json!({
         "messages": [
-            { "role": "system", "content": INSTRUCTIONS },
+            { "role": "system", "content": instructions },
             { "role": "user", "content": content },
         ],
         "temperature": 0,
@@ -156,6 +164,36 @@ fn words(object: Object) -> &'static [&'static str] {
         Object::Motorcycle => &["motorcycle", "motorcycles", "scooter"],
         Object::Dog => &["dog", "dogs", "puppy"],
         Object::Cat => &["cat", "cats", "kitten", "kittens"],
+        Object::Truck => &[
+            "truck", "trucks", "lorry", "lorries", "pickup", "van", "vans",
+        ],
+        Object::Bus => &["bus", "buses", "minibus", "coach"],
+        Object::Bird => &[
+            "bird",
+            "birds",
+            "pigeon",
+            "crow",
+            "magpie",
+            "blackbird",
+            "sparrow",
+            "duck",
+            "goose",
+            "swan",
+            "heron",
+            "stork",
+            "owl",
+            "hawk",
+            "gull",
+            "seagull",
+            "hen",
+            "chicken",
+            "chickens",
+            "rooster",
+        ],
+        Object::Horse => &["horse", "horses", "pony", "foal"],
+        Object::Cow => &["cow", "cows", "cattle", "calf", "bull"],
+        Object::Sheep => &["sheep", "lamb", "lambs"],
+        Object::Bear => &["bear", "bears"],
     }
 }
 
@@ -175,7 +213,7 @@ fn names(text: &str, object: Object) -> bool {
 
 fn names_any(text: &str, words: &[&str]) -> bool {
     // "No dog can be seen" and "a statue of a man" name it as well.
-    const OTHER: [&str; 10] = [
+    const OTHER: [&str; 12] = [
         "no",
         "not",
         "none",
@@ -186,6 +224,8 @@ fn names_any(text: &str, words: &[&str]) -> bool {
         "statue",
         "poster",
         "mannequin",
+        "teddy",
+        "stuffed",
     ];
     // Another article begins another thing.
     const BETWEEN: [&str; 16] = [
@@ -213,7 +253,7 @@ fn names_any(text: &str, words: &[&str]) -> bool {
 /// the kind have to say so. Otherwise the event only counts as doubtful.
 fn instead(kind: &str, text: &str, object: Object) -> Option<Object> {
     let seen = Object::from_name(kind).filter(|k| *k != object)?;
-    let animal = matches!(seen, Object::Cat | Object::Dog) && names_any(text, &["animal"]);
+    let animal = track::kind(seen) == track::kind(Object::Cat) && names_any(text, &["animal"]);
     (!names(text, object) && (names(text, seen) || animal)).then_some(seen)
 }
 
@@ -228,7 +268,7 @@ fn contradicts(text: &str, object: Object) -> bool {
 }
 
 fn agrees(kind: &str, object: Object) -> bool {
-    let vehicle = matches!(object, Object::Car | Object::Bicycle | Object::Motorcycle);
+    let vehicle = track::kind(object) == track::kind(Object::Car);
     kind == object.name() || vehicle && kind == OTHER_VEHICLE
 }
 
@@ -526,6 +566,10 @@ mod tests {
         let question = question(Some("small"), &chosen(&sights, None)).to_string();
         assert!(question.contains("data:image/jpeg;base64,AA=="));
         assert!(question.contains(r#""enum":["person","car""#));
+        let told = |kind: &str| question.contains(&format!(r#"\"{kind}\""#));
+        for kind in Object::ALL.iter().map(|o| o.name()).chain(OTHERS) {
+            assert!(told(kind), "the model has to know that it may say {kind}");
+        }
         assert!(
             !question.contains("detector"),
             "it must not be told what to see"
@@ -548,6 +592,9 @@ mod tests {
         assert!(!confirmed("No person is visible.", Object::Person));
         assert!(!confirmed("A person sits on a bench.", Object::Dog));
         assert!(!confirmed("A carpet on the floor.", Object::Car));
+        assert!(confirmed("A white delivery van is parked.", Object::Truck));
+        assert!(confirmed("A black crow stands on grass.", Object::Bird));
+        assert!(!confirmed("A teddy bear sits on a bed.", Object::Bear));
         for wrong in [
             "A shadow of a person.",
             "A person's shadow on a wall.",

@@ -322,6 +322,8 @@ struct Detect {
     state: DetectState,
     error: Option<String>,
     zones: Vec<String>,
+    /// What is looked for.
+    objects: Vec<Object>,
     motion_ms: i64,
     /// What it sees right now.
     present: Vec<Object>,
@@ -407,6 +409,7 @@ async fn cameras(
                     state: status.state,
                     error: status.error,
                     zones: d.zones.iter().map(|z| z.name.clone()).collect(),
+                    objects: d.objects.keys().copied().collect(),
                     motion_ms: status.motion_ms,
                     present: present
                         .iter()

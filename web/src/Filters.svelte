@@ -7,9 +7,9 @@
     cutTo,
     dateText,
     hoursText,
+    kindsOf,
     lastNight,
     type ObjectName,
-    OBJECTS,
     parseChoice,
     parseDay,
     timeText,
@@ -113,12 +113,12 @@
 
 <div class="filters">
   <div class="objects" role="group" aria-label="What to show">
-    {#each Object.entries(OBJECTS) as [name, [, many]] (name)}
+    {#each kindsOf(overview, choice.objects) as [name, many] (name)}
       <button
-        class={["button", choice.objects.includes(name as ObjectName) && "main"]}
+        class={["button", choice.objects.includes(name) && "main"]}
         type="button"
-        aria-pressed={choice.objects.includes(name as ObjectName)}
-        onclick={() => toggle(name as ObjectName)}>{many}</button
+        aria-pressed={choice.objects.includes(name)}
+        onclick={() => toggle(name)}>{many}</button
       >
     {/each}
   </div>

@@ -5,13 +5,13 @@
 //! a new one. Because pictures are only a few per second, boxes are enlarged
 //! before they are compared, so that a fast object still overlaps itself.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 
 use config::{CameraDetect, Object};
 use events::{Area, Change, Event, Point};
 
 use crate::assign::assign;
-use crate::detect::{Detection, USUAL_SCORE, overlap};
+use crate::detect::{Detection, LOWEST_SCORE, USUAL_SCORE, overlap};
 
 /// Detections above this can start following an object.
 const CERTAIN: f32 = 0.5;
@@ -106,12 +106,39 @@ pub struct Update {
 const VEHICLE: u8 = 1;
 
 /// Classes that are often confused for more than a moment.
-fn kind(object: Object) -> u8 {
+pub fn kind(object: Object) -> u8 {
     match object {
         Object::Person => 0,
-        Object::Car | Object::Bicycle | Object::Motorcycle => VEHICLE,
-        Object::Dog | Object::Cat => 2,
+        Object::Car | Object::Truck | Object::Bus | Object::Bicycle | Object::Motorcycle => VEHICLE,
+        Object::Dog
+        | Object::Cat
+        | Object::Bird
+        | Object::Horse
+        | Object::Cow
+        | Object::Sheep
+        | Object::Bear => 2,
     }
+}
+
+/// A pickup is a car in one picture and a truck in the next one. Neither is doubt
+/// that something is there.
+fn alike(a: Object, b: Object) -> bool {
+    let large = |o| matches!(o, Object::Car | Object::Truck | Object::Bus);
+    a == b || large(a) && large(b)
+}
+
+/// What a detection means for a camera, or `None` for nothing. Where trucks are not
+/// looked for but cars are, only as much as it looks like a car counts.
+fn meant(d: &Detection, wanted: &BTreeMap<Object, Option<f32>>) -> Option<Detection> {
+    let large = matches!(d.object, Object::Truck | Object::Bus);
+    if !large || wanted.contains_key(&d.object) || !wanted.contains_key(&Object::Car) {
+        return Some(*d);
+    }
+    (d.as_car >= LOWEST_SCORE).then_some(Detection {
+        object: Object::Car,
+        score: d.as_car,
+        ..*d
+    })
 }
 
 fn centre(a: &Area) -> (f32, f32) {
@@ -375,8 +402,10 @@ impl Track {
         let all: f32 = self.votes.iter().sum();
         let votes = Object::ALL.into_iter().zip(self.votes);
         let agreed = votes
-            .filter(|(o, _)| *o == object)
-            .any(|(_, v)| v >= AGREED * all);
+            .filter(|(o, _)| alike(*o, object))
+            .map(|(_, v)| v)
+            .sum::<f32>()
+            >= AGREED * all;
         let stayed = kind(object) != VEHICLE
             && !self.had_event
             && self.last.mono_ms - self.first.mono_ms >= NOTICED_MS;
@@ -441,15 +470,16 @@ impl Tracker {
 
         // Also what nobody asked for: a cat that the model takes for a person now
         // and then would otherwise be left with the votes for a person only.
-        let usable: Vec<&Detection> = detections
+        let usable: Vec<Detection> = detections
             .iter()
+            .filter_map(|d| meant(d, &self.settings.objects))
             .filter(|d| {
                 let (x, y) = foot(&d.area);
                 !self.settings.masks.iter().any(|m| m.contains(x, y))
             })
             .collect();
         let (certain, uncertain): (Vec<_>, Vec<_>) =
-            usable.into_iter().partition(|d| d.score >= CERTAIN);
+            usable.iter().partition(|d| d.score >= CERTAIN);
 
         let all: Vec<usize> = (0..self.tracks.len()).collect();
         let (left_tracks, new) = self.pair(at, &all, &certain, SAME, &mut result);
@@ -595,6 +625,7 @@ impl Tracker {
             track.thumbnail_quality = quality(&Detection {
                 object: event.object,
                 score: last_point.score,
+                as_car: 0.0,
                 area: last_point.area,
             });
             track.had_event = true;
@@ -758,8 +789,6 @@ fn remember(places: &mut VecDeque<Place>, track: &Track, at: Taken) {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-
     use config::{Polygon, Zone};
 
     use super::*;
@@ -787,6 +816,7 @@ mod tests {
         Detection {
             object,
             score,
+            as_car: 0.0,
             area,
         }
     }
@@ -878,6 +908,34 @@ mod tests {
         assert_eq!(b.points[0].1.time_ms, 1_000_200);
         assert_eq!(b.points.len(), 18);
         assert_eq!(b.thumbnails[0], 1);
+    }
+
+    #[test]
+    fn a_pickup_is_found_though_the_model_cannot_decide() {
+        let mut b = Bench::new(settings());
+        for i in 0..20 {
+            let object = [Object::Truck, Object::Car][i % 2];
+            b.step(&[see(object, 0.8, 0.1 + i as f32 * 0.03, 0.4)]);
+        }
+        assert_eq!(b.events.len(), 1);
+    }
+
+    #[test]
+    fn where_only_cars_are_wanted_a_truck_counts_as_much_as_it_is_like_one() {
+        let found = |wanted: &[Object], as_car| {
+            let mut only = settings();
+            only.objects.retain(|o, _| wanted.contains(o));
+            let mut b = Bench::new(only);
+            for i in 0..20 {
+                let truck = see(Object::Truck, 0.9, 0.1 + i as f32 * 0.03, 0.4);
+                b.step(&[Detection { as_car, ..truck }]);
+            }
+            b.events.values().map(|e| e.object).collect::<Vec<_>>()
+        };
+        assert_eq!(found(&[Object::Car], 0.7), [Object::Car]);
+        assert_eq!(found(&[Object::Car], 0.3), []);
+        assert_eq!(found(&[Object::Car, Object::Truck], 0.7), [Object::Truck]);
+        assert_eq!(found(&[Object::Person], 0.7), []);
     }
 
     #[test]
@@ -1148,6 +1206,7 @@ mod tests {
             let dog = Detection {
                 object: Object::Dog,
                 score: 0.8,
+                as_car: 0.0,
                 area,
             };
             b.step(&[see(Object::Person, 0.8, x, 0.4), dog]);

@@ -4,7 +4,7 @@
   import { sightOf } from "./accounts.ts";
   import { getStorage, type Overview, type Storage } from "./api.ts";
   import Days from "./Days.svelte";
-  import { type ObjectName, OBJECTS } from "./events.ts";
+  import { missesTrucks, type ObjectName, OBJECTS } from "./events.ts";
   import CameraChoice from "./CameraChoice.svelte";
   import Header from "./Header.svelte";
   import { KEYS } from "./keys.ts";
@@ -417,6 +417,7 @@
               </div>
             {/each}
           </div>
+          {#if missesTrucks(form.objects)}<p class="small mute">Vans and pickups are often taken for trucks. Choose trucks as well to miss none.</p>{/if}
           <label class="field narrow"
             >How sure it has to be
             <select class="button" bind:value={form.sure}>
@@ -448,7 +449,7 @@
         <div class="title">
           <div>
             <h2>Number plates</h2>
-            <p class="small mute">Reads the plates of cars and motorcycles, so that events can be found by them.</p>
+            <p class="small mute">Reads the plates of cars, trucks, buses and motorcycles, so that events can be found by them.</p>
           </div>
           <Switch on={form.plates} label="Number plates" onchange={(on) => form && (form.plates = on)} />
         </div>

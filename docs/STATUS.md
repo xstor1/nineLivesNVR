@@ -248,6 +248,18 @@ Not tried: a real phone, more than four minutes of motion, and all of it on real
 for everything of a hidden camera, one address after another, and looks for its name in all lists. Tried in a browser with
 invented cameras, light and dark, on the width of a phone. That an open live view ends after a change was not tried.
 
+### Trucks, buses and more animals
+
+Until now a truck was found only if the model took it for a car, and the program asked for six kinds only. **On photographs
+18 % of the trucks were found, now 77 %**, and 87 % of the buses instead of almost none ([measurement](reports/2026-12-24-kinds.md)).
+Trucks and buses are looked for unless the settings name the kinds themselves; then they have to be added there. Birds,
+horses, cows, sheep and bears have to be switched on. The model is the same, so it needs neither more memory nor more time,
+but the image for the analysis has to be built anew, which an update does. The new kinds were not tried with pictures from
+security cameras.
+
+The language model is now told which kinds there are. Before, it called most dogs and cats people, and only the words of its
+description saved the events. It names 121 of 182 things rightly instead of 58.
+
 ### Gaps in recordings
 
 In six hours on 23 December 2026, 258 gaps longer than 0.3 s with 316 s in all were in the index for one of the 16 real

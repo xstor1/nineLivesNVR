@@ -31,7 +31,8 @@ listen = "127.0.0.1:8080"
 [detect]
 # enabled = false
 # fps = 5                   # pictures per second and camera
-# objects = ["person", "car", "bicycle", "motorcycle", "dog", "cat"]
+# objects = ["person", "car", "truck", "bus", "bicycle", "motorcycle", "dog", "cat"]
+#                           # also: "bird", "horse", "cow", "sheep", "bear"
 # min_score = 0.6           # how sure the model has to be, from 0 to 1; usually the model knows best
 # min_scores = { dog = 0.7, cat = 0.7 }
 # min_size = 0.03           # leaves out smaller objects; the longer side, as a part of the picture

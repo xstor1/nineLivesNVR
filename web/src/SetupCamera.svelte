@@ -2,7 +2,7 @@
   /** Adding a camera or changing one. */
   import { untrack } from "svelte";
   import type { Overview } from "./api.ts";
-  import { type ObjectName, OBJECTS } from "./events.ts";
+  import { missesTrucks, type ObjectName, OBJECTS } from "./events.ts";
   import Days from "./Days.svelte";
   import Header from "./Header.svelte";
   import Icon from "./Icon.svelte";
@@ -416,6 +416,7 @@
               >
             {/each}
           </div>
+          {#if missesTrucks(form.objects)}<span class="small mute">Vans and pickups are often taken for trucks. Choose trucks as well to miss none.</span>{/if}
         </div>
         <label class="field narrow"
           >How sure it has to be
