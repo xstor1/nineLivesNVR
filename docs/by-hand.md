@@ -5,6 +5,7 @@
 ```bash
 git clone https://github.com/xstor1/nineLivesNVR.git ninelives && cd ninelives
 mkdir -p data exports /path/to/a/big/disk/recordings
+chmod 700 data exports /path/to/a/big/disk/recordings
 cp nvr.example.toml nvr.toml && chmod 600 nvr.toml
 ```
 

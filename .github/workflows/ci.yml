@@ -69,6 +69,10 @@ jobs:
             -d "{\"name\":\"me\",\"password\":\"$NINELIVES_PASSWORD\"}"
           curl -fsS -b cookies $url/cameras | grep '"running":true'
           test "$(stat -c %a nvr.toml .env | sort -u)" = 600
+      - name: Other users of the computer see no recordings and no passwords
+        run: |
+          test "$(stat -c %a /tmp/videos/recordings /tmp/videos/exports data | sort -u)" = 700
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:1984/api/config)" = 401
       - name: A second run is an update and keeps the settings
         run: |
           sha256sum nvr.toml .env > before

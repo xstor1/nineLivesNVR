@@ -41,7 +41,8 @@ enum Command {
         /// Directory with the web pages.
         #[arg(long, default_value = "/usr/share/nvr/web", env = "NVR_WEB")]
         web: PathBuf,
-        /// Configuration of go2rtc, kept up to date when cameras change.
+        /// Configuration of go2rtc, kept up to date when cameras change. It also has
+        /// the password for it, so the live view needs it.
         #[arg(long, env = "NVR_GO2RTC")]
         go2rtc: Option<PathBuf>,
     },
@@ -134,7 +135,8 @@ fn execute(cli: Cli) -> Result<()> {
             Ok(())
         }
         Command::Go2rtcConfig { output } => {
-            let text = api::go2rtc_config(&config.api, &config.cameras);
+            let key = api::go2rtc_key(&output)?;
+            let text = api::go2rtc_config(&config.api, &config.cameras, &key);
             config::write_private(&output, &text)
                 .with_context(|| format!("cannot write {}", output.display()))
         }

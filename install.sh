@@ -373,6 +373,8 @@ choose_disk() {
     if ! mkdir -p "$dir" 2>/dev/null; then as_root mkdir -p "$dir"; fi
     # Only a new and empty directory changes its owner.
     if [ -z "$(ls -A "$dir" 2>/dev/null)" ] && [ "$(stat -c %u "$dir")" != "$uid" ]; then as_root chown "$uid:$gid" "$dir"; fi
+    # Other users of the computer have not logged in to the web.
+    if [ -z "$(ls -A "$dir" 2>/dev/null)" ]; then chmod 700 "$dir" 2>/dev/null || as_root chmod 700 "$dir"; fi
   done
   local space
   space=$(free_gb "$recordings")
