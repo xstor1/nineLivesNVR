@@ -60,8 +60,8 @@ pub struct Sender {
     fates: Arc<Mutex<HashMap<String, Fate>>>,
     /// Each address has its own turn, so a dead one holds up nobody else.
     turns: Arc<Mutex<HashMap<String, SyncSender<Waiting>>>>,
-    /// Names and addresses of the rules that are switched on, once they are known.
-    rules: Arc<Mutex<Option<Vec<(String, Secret)>>>>,
+    /// The rules that are switched on, once they are known.
+    rules: Arc<Mutex<Option<Vec<Notify>>>>,
 }
 
 impl Default for Sender {
@@ -87,14 +87,13 @@ impl Sender {
     /// The rules as they are now. What waits for another one is not sent any more:
     /// it was deleted, switched off or has got a better address.
     pub fn keep(&self, rules: &[Notify]) {
-        let rules = rules.iter().filter(|r| r.enabled);
-        let rules = rules.map(|r| (r.name.clone(), r.url.clone())).collect();
+        let rules = rules.iter().filter(|r| r.enabled).cloned().collect();
         *self.rules.lock().unwrap_or_else(PoisonError::into_inner) = Some(rules);
     }
 
     fn is_wanted(&self, rule: &Notify) -> bool {
         let rules = self.rules.lock().unwrap_or_else(PoisonError::into_inner);
-        let same = |(name, url): &(String, Secret)| *name == rule.name && *url == rule.url;
+        let same = |r: &Notify| r.name == rule.name && r.url == rule.url;
         rules.as_ref().is_none_or(|rules| rules.iter().any(same))
     }
 
