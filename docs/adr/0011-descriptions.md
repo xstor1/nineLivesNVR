@@ -34,6 +34,16 @@ marked as doubtful and can be hidden. It is never deleted, because the model mak
 treated as foreign: control characters are removed, it is cut to 400 characters, and the web shows it only as text.
 Writing in front of a camera can influence the model. The worst result is a wrong text or a wrong doubt.
 
+**What was worth knowing.** Added on 24 December 2026. When somebody comes home, or looks after a while, `nvr api` gives the
+descriptions of that time to the same model, without pictures, and asks for at most four of them in short words.
+
+- It chooses from numbered lines and does not write a text. In a trial with invented events free text made one person of two
+  who were dressed alike on two cameras, and with 32 lines the answer was cut off and useless. Camera and time now come
+  from the event, and each line opens it.
+- Only when a page asks, so it costs nothing otherwise, and no further memory. An answer is kept until the events change.
+- What the model doubts is left out. More than 32 lines are not read: people go first, then what lasted longest.
+- It can overlook something. So the pictures stay below, and the number of all events above.
+
 **Vulkan.** The ready image of llama.cpp for CUDA asks for CUDA 12.8; with driver 550 its kernels cannot be
 loaded. The one for Vulkan works with 550, is five times smaller and may work on cards of other makers (not tried).
 

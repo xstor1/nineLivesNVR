@@ -21,6 +21,7 @@ mod seen;
 mod settings;
 mod still;
 mod storage;
+mod summary;
 mod system;
 mod turning;
 
@@ -89,6 +90,7 @@ struct App {
     pace: clip::Pace,
     exports: exports::Exports,
     notices: notices::Notices,
+    summaries: summary::Summaries,
     seen: seen::Seen,
     mode: mode::Kept,
     home: home::Home,
@@ -594,6 +596,7 @@ fn router(config: Config, place: Place, web: &FilePath) -> Result<(Router, Share
         pace: clip::Pace::default(),
         exports: exports::Exports::new(config.storage.exports.clone()),
         notices: notices::Notices::default(),
+        summaries: summary::Summaries::default(),
         seen: seen::Seen::new(config.storage.seen_file()),
         mode: mode::Kept::new(config.storage.mode_file()),
         home: home::Home::new(config.storage.home_file()),
@@ -669,6 +672,7 @@ fn router(config: Config, place: Place, web: &FilePath) -> Result<(Router, Share
             post(found::compare_picture).layer(DefaultBodyLimit::max(question::LARGEST_PICTURE)),
         )
         .route("/api/activity", get(found::activity))
+        .route("/api/summary", get(summary::summary))
         .route("/api/events/{id}", get(found::one))
         .route("/api/events/{id}/thumbnail.jpg", get(found::thumbnail))
         .route("/api/events/{id}/face.jpg", get(people::face))
@@ -1413,6 +1417,102 @@ mod tests {
             let status = f.get(uri).await.status;
             assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}");
         }
+    }
+
+    /// Answers like a language model and tells what it was asked.
+    fn language_model(
+        answers: Vec<(u16, serde_json::Value)>,
+    ) -> (u16, std::sync::mpsc::Receiver<String>) {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (sender, asked) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for (status, content) in answers {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let (mut line, mut length) = (String::new(), 0);
+                while line != "\r\n" {
+                    line.clear();
+                    reader.read_line(&mut line).unwrap();
+                    let line = line.to_lowercase();
+                    if let Some(n) = line.strip_prefix("content-length:") {
+                        length = n.trim().parse().unwrap();
+                    }
+                }
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                sender.send(String::from_utf8(body).unwrap()).unwrap();
+                let content = content.to_string();
+                let body = json!({ "choices": [{ "message": { "content": content } }] });
+                let body = body.to_string();
+                let n = body.len();
+                let head = format!("HTTP/1.1 {status} X\r\nContent-Length: {n}\r\n");
+                write!(stream, "{head}Connection: close\r\n\r\n{body}").unwrap();
+            }
+        });
+        (port, asked)
+    }
+
+    #[tokio::test]
+    async fn what_happened_is_summed_up_once() {
+        let one = |line, text: &str| json!({ "highlights": [{ "line": line, "text": text }] });
+        let answers = vec![
+            (500, one(1, "")),
+            (200, one(2, "A dog.")),
+            (200, one(1, "A man.")),
+        ];
+        let (port, asked) = language_model(answers);
+        let f = Fixture::new(&format!("[describe]\nserver='http://127.0.0.1:{port}'"));
+        add_events(&f);
+        let file = f.dir.path().join("events.db");
+        let describe = |id, text: &str| {
+            let (text, confirmed) = (text.to_owned(), true);
+            let description = events::Description { text, confirmed };
+            let mut db = Events::open(&file).unwrap();
+            db.described(id, Some(&description), None).unwrap();
+        };
+        let uri = format!("/api/summary?from={}&to={}", T0 - 1000, T0 + 4_000_000);
+        let get = async || {
+            let a = f.get(&uri).await;
+            let value: serde_json::Value = serde_json::from_str(&a.body).unwrap();
+            let list = value["highlights"].as_array().cloned().unwrap_or_default();
+            let list = list
+                .iter()
+                .map(|h| (h["event"]["id"].clone(), h["text"].clone()));
+            (a.status, list.collect::<Vec<_>>())
+        };
+        describe(1, "A man with a box.");
+        describe(2, "A brown dog.");
+        // So few need no summary.
+        assert_eq!(get().await, (StatusCode::OK, vec![]));
+        assert!(asked.try_recv().is_err());
+        let mut db = Events::open(&file).unwrap();
+        let mut later = db.get(1).unwrap().unwrap();
+        (later.id, later.start_ms, later.last_ms) = (77, T0 + 3_000_000, T0 + 3_001_000);
+        (later.end_ms, later.description) = (Some(later.last_ms), None);
+        db.apply(&[events::Change::Event(later)]).unwrap();
+        drop(db);
+        describe(77, "A woman.");
+        // A model that fails is asked again the next time.
+        assert_eq!(get().await.0, StatusCode::SERVICE_UNAVAILABLE);
+        let dog = (StatusCode::OK, vec![(json!(2), json!("A dog"))]);
+        assert_eq!(get().await, dog);
+        assert_eq!(get().await, dog);
+        assert_eq!(asked.try_iter().count(), 2, "remembered");
+        describe(77, "A woman with a bag.");
+        assert_eq!(get().await.1, [(json!(1), json!("A man"))]);
+        let question = asked.try_recv().unwrap();
+        assert!(
+            question.contains("person: A woman with a bag."),
+            "{question}"
+        );
+        for bad in ["from=2&to=1", "from=0&to=9000000000", "from=0"] {
+            let status = f.get(&format!("/api/summary?{bad}")).await.status;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
+        }
+        let without = Fixture::new("");
+        assert_eq!(without.get(&uri).await.status, StatusCode::CONFLICT);
     }
 
     #[tokio::test]
