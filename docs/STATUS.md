@@ -311,6 +311,11 @@ a person it is 9, 0 and 17, and of 137 poor faces of strangers 5 instead of 31 g
 wrong, before it were 47 and 16. It is better and still not good: more than half stay without a name. See the
 [report](reports/2026-12-23-plates-and-faces.md).
 
+With 53 named faces new ones still asked for a name. Now the faces of an event are put together and what all faces share is
+taken away: **of 52 events 20 get the right name instead of 12**, 2 a wrong one instead of 0, and 0.3 instead of 4.3 % of the
+strangers get one ([measurement](reports/2026-12-24-names-for-faces.md)). Events from before keep one face and gain nothing.
+A face that is blurred or on a television can be deleted and is not looked for again.
+
 **Memory of recording:** in the first half an hour with 16 real cameras it grew from 113 to 126 MB and then stood still for
 8 minutes. The C library keeps memory for each thread. With the settings that the analysis already had, two recorders side
 by side on the same 16 simulated 4K streams took 34 instead of 62 MB after 7 minutes, with the same processor time (14.7

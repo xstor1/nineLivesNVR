@@ -90,7 +90,8 @@ The weights are downloaded and converted when the image is built (`models/export
 repository contains none.
 Python, PyTorch, Transformers and ONNX are used only for that. See [ADR 0003](docs/adr/0003-detection-model.md).
 
-[COCO](https://cocodataset.org) val2017 is used to measure the accuracy (annotations CC BY 4.0; the pictures belong
+The average of the faces in the pictures of [COCO](https://cocodataset.org), 128 numbers, is part of the program
+(`crates/recognise/src/common.rs`); no picture and no single face is. COCO val2017 is used to measure the accuracy (annotations CC BY 4.0; the pictures belong
 to their authors on Flickr). It is downloaded separately and not part of the repository.
 [Crossmodal-3600](https://google.github.io/crossmodal-3600/) (CC BY 4.0, pictures from Open Images under CC BY 2.0) is
 used in the same way to choose the model for searching. The European photographs of

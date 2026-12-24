@@ -23,8 +23,11 @@ the detection, and graphics cards with little memory are no obstacle.
 - **A person is the average of their faces**, not the most similar one of them. Each face carries the light and the blur of
   its moment, and with every picture more strangers found one that suited them. The average keeps what the faces have in
   common. Poor faces of strangers still resemble everybody, so a face has to be at least half as clear as one that asks
-  for a name. Weights by quality, taking away what all faces share, and [AuraFace](https://huggingface.co/fal/AuraFace-v1)
+  for a name. Weights by quality and [AuraFace](https://huggingface.co/fal/AuraFace-v1)
   (Apache-2.0, 249 MB) were tried and were not clearly better, see the [report](../reports/2026-12-23-plates-and-faces.md).
+- **What all faces share is taken away** before comparing, and **the faces of one event are put together**. Two people of one
+  home were so alike for the model that most new faces belonged to nobody. Alone the first had changed little, together
+  they give 20 instead of 12 right names of 52, and fewer strangers get one ([report](../reports/2026-12-24-names-for-faces.md)).
 - **The name belongs to the one in the event.** A picture often shows two people. Only a face at the place of a head
   within the object counts, others who were seen at that moment are left out, and two similar faces give no name. The same
   holds for plates of cars that stand behind.
@@ -37,6 +40,8 @@ the detection, and graphics cards with little memory are no obstacle.
 - **Only clear faces ask for a name:** the model for comparing has to be certain that it is a face, and there has to be
   detail around the eyes and the mouth. Both limits were chosen by looking at 51 faces from one home, so they may have to
   change. The filter for unknown faces finds the others.
+- **Somebody can delete a face**, because it is blurred or on a television. The web server notes the event in `known.db`, and
+  the analysis, which alone writes the events, deletes the face and does not look for another one in this event.
 
 ## Models
 

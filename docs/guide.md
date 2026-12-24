@@ -143,8 +143,10 @@ computer, and only people you add on the page *People* get a name.
   from the front. A camera under the roof sees the top of a head.
 - If somebody is not recognised, open an event with their face and give it the name. One picture is
   rarely enough: with ten clear ones, from the cameras where they should be recognised, it gets better.
+- A face that is still too blurred, or on a television, can be deleted with the cross on it. It does not ask again, and the
+  event stays. If a television keeps being seen, draw an area where nothing is looked for over it in *Zones*.
 - Blurred faces are not offered under "Faces without a name". They are in the events, with the filter "Unknown faces".
-- [What was measured](reports/2026-12-23-plates-and-faces.md): on cameras most faces stay without a name, and a
+- What was measured ([first](reports/2026-12-23-plates-and-faces.md), [then](reports/2026-12-24-names-for-faces.md)): on cameras most faces stay without a name, and a
   stranger can get the name of somebody else. Do not rely on it for security.
 
 ## Messages to your phone
