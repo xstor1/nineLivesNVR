@@ -421,7 +421,10 @@ async fn recordings(
     period.check(MAX_RANGES_MS)?;
     let run = move |index: &Index| index.between(&camera, period.from, period.to);
     let segments = app.index.query(run).await?;
-    Ok(Json(json!({ "ranges": playlist::ranges(&segments) })))
+    Ok(Json(json!({
+        "ranges": playlist::ranges(&segments),
+        "damaged": playlist::damaged(&segments),
+    })))
 }
 
 async fn hls(
@@ -838,7 +841,7 @@ mod tests {
             .await;
         assert_eq!(
             found.body,
-            format!("{{\"ranges\":[[{T0},{}]]}}", T0 + 10_000)
+            format!("{{\"ranges\":[[{T0},{}]],\"damaged\":[]}}", T0 + 10_000)
         );
         let list = f
             .get(&format!("{base}/playlist.m3u8?from={from}&to={to}"))

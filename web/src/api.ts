@@ -172,10 +172,17 @@ export async function logOut(): Promise<void> {
 /** Players report fractions of a millisecond, the server takes whole ones. */
 const period = (from: number, to: number) => `from=${Math.floor(from)}&to=${Math.ceil(to)}`;
 
-export async function getRanges(camera: string, from: number, to: number): Promise<Range[]> {
-  const response = await request(rangesUrl(camera, from, to));
-  return (await response.json()).ranges;
+export interface Recorded {
+  ranges: Range[];
+  /** Where packets were lost, so that the picture stands still or falls apart. */
+  damaged: Range[];
 }
+
+export async function getRecorded(camera: string, from: number, to: number): Promise<Recorded> {
+  return (await request(rangesUrl(camera, from, to))).json();
+}
+export const getRanges = async (camera: string, from: number, to: number): Promise<Range[]> =>
+  (await getRecorded(camera, from, to)).ranges;
 
 export const rangesUrl = (camera: string, from: number, to: number): string =>
   `/api/cameras/${camera}/recordings?${period(from, to)}`;

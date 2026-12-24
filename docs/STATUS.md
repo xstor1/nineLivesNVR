@@ -250,6 +250,16 @@ In the first minutes on the real cameras a broken packet came and was left out, 
 The cameras themselves pause for 0.32 s at such a change. That stays, and so does what the first camera loses on its own. After the change the scenario `nvr-smoke` with 16
 cameras passed.
 
+The night after that, all 16 cameras were recorded for 8.3 hours, 133 hours of video together. The index has one gap, of
+5.0 s. Three cameras lost packets, 57,000 together, in 26 of 57,663 files; the other 13 lost none. Whether the network or
+the computer is the reason is not known.
+
+Such a file is there from beginning to end, but the picture in it stands still or falls apart. The page did not say so.
+Now it hatches these files on the time bar of a camera and says over the picture that a part did not arrive. It knows the
+file, usually 8 seconds or more, not the moment. Tried with two simulated cameras, one of which lost packets for eight
+seconds of every minute: three of three such times were marked, and nothing for the other camera. Looked at light, dark
+and on the width of a phone. The view of several cameras side by side and exports do not tell it yet.
+
 ### A review of everything
 
 Three language models read the code for recording, detection and the web on 23 December 2026, each looking for what could
