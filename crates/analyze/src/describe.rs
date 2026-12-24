@@ -541,6 +541,93 @@ mod tests {
         assert_eq!(judge(shadow, "thing", Object::Car), doubt);
     }
 
+    #[test]
+    fn a_missing_word_is_no_doubt() {
+        use Object::{Bicycle, Bird, Car, Cat, Cow, Dog, Horse, Motorcycle, Person, Truck};
+        let confirmed = |text, kind, object| {
+            let (d, instead) = understand(&said(text, kind), object).unwrap();
+            d.confirmed && instead.is_none()
+        };
+        // Other words for the same, although the kind that was chosen does not fit.
+        for (text, object) in [
+            ("A cyclist rides along the road.", Person),
+            ("A cyclist rides along the road.", Bicycle),
+            ("A young boy runs.", Person),
+            ("A delivery driver carries a box.", Person),
+            ("A silver hatchback estate is parked.", Car),
+            ("A dark pickup is parked.", Car),
+            ("A yellow taxi waits.", Car),
+            ("An ambulance drives past.", Truck),
+            ("A black motorbike is parked.", Motorcycle),
+            ("A brown labrador lies on grass.", Dog),
+            ("A striped tabby sits on a wall.", Cat),
+            ("Two grey pigeons walk.", Bird),
+            ("A white mare stands in a field.", Horse),
+            ("A herd of cows.", Cow),
+        ] {
+            assert!(confirmed(text, "thing", object), "{text} {object:?}");
+        }
+        // Other ways to say it.
+        for (text, object) in [
+            ("People are walking on the pavement.", Person),
+            ("Someone in a dark jacket walks by.", Person),
+            ("Several cars are parked.", Car),
+            ("Red car driving on a wet road.", Car),
+            ("There is a red car on the road.", Car),
+            ("It is a black dog.", Dog),
+            ("The image shows a man in a coat.", Person),
+            ("A group of people stands at a gate.", Person),
+            ("A man and a dog walk.", Dog),
+            ("A small, orange and white, very long haired cat walks.", Cat),
+            ("A silver car is parked, its lights are not on.", Car),
+            ("A man without a hat walks.", Person),
+            ("A white car drives, its reflection is on the wet road.", Car),
+        ] {
+            assert!(confirmed(text, "thing", object), "{text} {object:?}");
+        }
+        // The kind is right and the text only names it more exactly.
+        assert!(confirmed("A white truck drives past.", "car", Car));
+        assert!(confirmed("A bike rider waits.", "person", Person));
+        // Somebody on a bicycle was detected, and that is right.
+        assert!(confirmed("A bike rider waits.", "bicycle", Person));
+    }
+
+    #[test]
+    fn real_doubt_stays() {
+        use Object::{Bird, Car, Cat, Dog, Person};
+        for (text, object) in [
+            ("A dark coat hangs on a hook.", Person),
+            ("Something that looks like a person.", Person),
+            ("A scarecrow stands in a field.", Person),
+            ("A man's coat hangs on a hook.", Person),
+            ("A dog statue stands on a step.", Dog),
+            ("Dog food is in a bowl.", Dog),
+            ("Cat tree next to a window.", Cat),
+            ("There is no car on the road.", Car),
+            ("There are no people.", Person),
+            ("Nobody is there.", Person),
+            ("A person cannot be seen.", Person),
+            ("A car is not visible.", Car),
+            ("A car seat stands on the floor.", Car),
+            ("The shadow of a car on a wall.", Car),
+            ("A picture of a man.", Person),
+            ("A bird house hangs in a tree.", Bird),
+            ("A bush moves in front of a car.", Car),
+            ("A bin is blocking cars.", Car),
+            ("Car headlights light up the road.", Car),
+        ] {
+            let (d, instead) = understand(&said(text, "thing"), object).unwrap();
+            assert_eq!((d.confirmed, instead), (false, None), "{text} {object:?}");
+        }
+        // What was wrongly detected still gets its right kind.
+        let instead = |text, kind, object| understand(&said(text, kind), object).unwrap().1;
+        assert_eq!(
+            instead("A white truck drives past.", "truck", Car),
+            Some(Object::Truck)
+        );
+        assert_eq!(instead("A black cat sits.", "cat", Dog), Some(Cat));
+    }
+
     fn said(description: &str, kind: &str) -> String {
         let content = json!({ "description": description, "kind": kind });
         json!({ "choices": [{ "message": { "content": content.to_string() } }] }).to_string()
