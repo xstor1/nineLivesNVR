@@ -2645,4 +2645,66 @@ mod tests {
             400
         );
     }
+
+    #[tokio::test]
+    async fn the_login_stays_as_long_as_the_network_can_ask() {
+        let listen = "[api]\nlisten='0.0.0.0:8080'\n";
+        let f = Fixture::new(&format!("{listen}{}", with_user()));
+        let cookie = f.app.logins.open("eva").unwrap();
+        let cookie = [
+            ("content-type", "application/json"),
+            ("cookie", cookie.split(';').next().unwrap()),
+        ];
+        // Somebody edits the file, but does not start the program again.
+        let text = std::fs::read_to_string(&f.app.place.config).unwrap();
+        let local = text.replace("0.0.0.0", "127.0.0.1");
+        std::fs::write(&f.app.place.config, &local).unwrap();
+        let save = r#"{"storage":{"keep_days":9}}"#;
+        let saved = f.send("PATCH", "/api/settings", &cookie, save).await;
+        assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
+        let gone = f
+            .send("DELETE", "/api/settings/users/eva", &cookie, "")
+            .await;
+        assert_eq!(gone.status, StatusCode::BAD_REQUEST, "{}", gone.body);
+
+        let nobody = local.split("[[api.user]]").next().unwrap().to_owned();
+        let camera = &local[local.find("[[camera]]").unwrap()..];
+        std::fs::write(&f.app.place.config, nobody + camera).unwrap();
+        let saved = f.send("PATCH", "/api/settings", &cookie, save).await;
+        assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
+        let stranger = f.get("/api/settings").await;
+        assert_eq!(stranger.status, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn one_device_cannot_keep_the_others_from_logging_in() {
+        let f = Fixture::new(&with_user());
+        let log_in = |from: [u8; 4], password: &str| {
+            let request = Request::builder()
+                .method("POST")
+                .uri("/api/login")
+                .header("host", "nvr:8080")
+                .header("content-type", "application/json")
+                .extension(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+                    from, 5000,
+                ))))
+                .body(Body::from(format!(
+                    "{{\"name\":\"eva\",\"password\":\"{password}\"}}"
+                )))
+                .unwrap();
+            let router = f.router.clone();
+            async move { router.oneshot(request).await.unwrap().status() }
+        };
+        let bad: Vec<_> = (0..20)
+            .map(|_| tokio::spawn(log_in([10, 0, 0, 66], "no")))
+            .collect();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(log_in([10, 0, 0, 5], "pw").await, StatusCode::NO_CONTENT);
+        let mut refused = 0;
+        for one in bad {
+            let status = one.await.unwrap();
+            refused += i32::from(status == StatusCode::TOO_MANY_REQUESTS);
+        }
+        assert!(refused >= 15, "{refused}");
+    }
 }
