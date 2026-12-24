@@ -193,6 +193,11 @@ impl Shared {
         self.index_may_finish.load(Ordering::SeqCst)
     }
 
+    /// Files that may hold video that is not on the disk yet.
+    pub fn to_sync(&self) -> Vec<Arc<File>> {
+        lock(&self.open_files).values().cloned().collect()
+    }
+
     pub fn own(&self, path: PathBuf) {
         lock(&self.owned).insert(path);
     }
