@@ -919,4 +919,80 @@ mod tests {
         assert_eq!(Run::to(&list, 500).unwrap(), None, "before the beginning");
         assert_eq!(Run::to(&[], 500).unwrap(), None);
     }
+
+    /// The same with one piece of sound for each second.
+    fn with_sound(dir: &Path, start_ms: i64) -> (PathBuf, Segment) {
+        let (path, silent) = segment(dir, start_ms, 90_000, 1, b"a");
+        let info = StreamInfo {
+            entry: b"\0\0\0\x09avc1a".to_vec(),
+            codec: silent.codec.clone(),
+            width: 640,
+            height: 480,
+            sound: Some(mp4::Sound {
+                entry: b"\0\0\0\x08mp4a".to_vec(),
+                codec: "mp4a.40.2".into(),
+            }),
+        };
+        let sample = |byte| Sample {
+            duration: TICKS_PER_S as u32,
+            offset: 0,
+            key: true,
+            data: vec![byte; 30],
+        };
+        let mut data = mp4::header(&info);
+        let init_len = data.len() as i64;
+        let (video, sound) = ([sample(1)], [sample(2)]);
+        let both = mp4::fragment_with_sound(1, 90_000, &video, 90_000, &sound);
+        data.extend(both);
+        std::fs::write(&path, &data).unwrap();
+        let bytes = data.len() as i64;
+        let segment = Segment {
+            bytes,
+            init_len,
+            ..silent
+        };
+        (path, segment)
+    }
+
+    #[test]
+    fn a_clip_may_last_a_whole_day() {
+        const HOUR: i64 = 3_600_000;
+        let dir = tempfile::tempdir().unwrap();
+        // Somebody switched the sound on in the afternoon.
+        let list = [
+            segment(dir.path(), 0, 90_000, 1, b"a"),
+            segment(dir.path(), 10 * HOUR, 90_000, 1, b"a"),
+            with_sound(dir.path(), 20 * HOUR),
+        ];
+        let clip = Clip::cut(&list, 0, 24 * HOUR).unwrap().unwrap();
+        let file = whole(&clip);
+        assert_eq!(file.len() as u64, clip.bytes());
+        let ticks = (20 * HOUR + 1000) * TICKS_PER_MS;
+        // The second version of these boxes, with long numbers.
+        let long = |data: &[u8], at: usize| {
+            assert_eq!(data[0], 1);
+            i64::from_be_bytes(data[at..at + 8].try_into().unwrap())
+        };
+        let moov = find(&file, &[b"moov"]).unwrap();
+        assert_eq!(long(find(moov, &[b"mvhd"]).unwrap(), 24), ticks);
+        for kind in [Kind::Video, Kind::Sound] {
+            let trak = track(moov, b"trak", kind).unwrap();
+            assert_eq!(long(find(trak, &[b"tkhd"]).unwrap(), 28), ticks);
+        }
+        let video = track(moov, b"trak", Kind::Video).unwrap();
+        assert_eq!(long(find(video, &[b"mdia", b"mdhd"]).unwrap(), 24), ticks);
+        let sound = track(moov, b"trak", Kind::Sound).unwrap();
+        let late = find(sound, &[b"edts", b"elst"]).unwrap();
+        assert_eq!(long(late, 8), 20 * HOUR * TICKS_PER_MS);
+        assert_eq!(late[16..24], [0xFF; 8], "nothing until then");
+        assert_eq!(late.len(), 8 + 2 * 20);
+        // A single pause that is longer than the table can say.
+        let list = [
+            segment(dir.path(), 0, 90_000, 1, b"a"),
+            segment(dir.path(), 14 * HOUR, 90_000, 1, b"a"),
+        ];
+        let clip = Clip::cut(&list, 0, 24 * HOUR).unwrap().unwrap();
+        let stts = numbers(table(&clip.header, b"stts"));
+        assert_eq!(stts, [0, 3, 9, FRAME, 1, u32::MAX, 10, FRAME]);
+    }
 }
