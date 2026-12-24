@@ -287,6 +287,7 @@ impl Writer {
             if let Err(e) = open.file.set_len(bytes) {
                 warn!(camera = %self.camera.name, "cannot trim a segment: {e}");
             }
+            self.shared.closed(open.file);
             self.finish(open.segment);
         }
         self.fragments = 0;
@@ -365,6 +366,7 @@ impl Writer {
                 && let Some(mut open) = self.open.take()
             {
                 open.segment.done = true;
+                self.shared.closed(open.file);
                 self.finish(open.segment);
             }
             self.shared.need_space.raise();
