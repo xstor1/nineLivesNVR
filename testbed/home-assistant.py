@@ -42,8 +42,13 @@ def ask(path, data=None, token=None, form=False):
     if data is not None:
         headers["Content-Type"] = "application/x-www-form-urlencoded" if form else "application/json"
         data = (urllib.parse.urlencode(data) if form else json.dumps(data)).encode()
-    with urllib.request.urlopen(urllib.request.Request(HOME + path, data, headers), timeout=20) as answer:
-        body = answer.read()
+    try:
+        with urllib.request.urlopen(urllib.request.Request(HOME + path, data, headers), timeout=20) as answer:
+            body = answer.read()
+    except urllib.error.HTTPError as e:
+        if e.code == 400:
+            raise SystemExit(f"{path}: {e.read()[:500]}") from e
+        raise
     return json.loads(body) if "json" in answer.headers.get("Content-Type", "") else body
 
 
@@ -78,7 +83,9 @@ def add_broker(token):
     step = ask(flows, {"handler": "mqtt"}, token)
     if step["type"] == "menu":
         step = ask(f"{flows}/{step['flow_id']}", {"next_step_id": "broker"}, token)
-    step = ask(f"{flows}/{step['flow_id']}", {"broker": "127.0.0.1", "port": 1883}, token)
+    # What has to be there differs from version to version.
+    fields = {f["name"]: f.get("default", {}) for f in step["data_schema"] if f.get("required")}
+    step = ask(f"{flows}/{step['flow_id']}", fields | {"broker": "127.0.0.1", "port": 1883}, token)
     assert step["type"] == "create_entry", step
 
 
