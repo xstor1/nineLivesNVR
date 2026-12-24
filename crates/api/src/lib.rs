@@ -2524,10 +2524,10 @@ mod tests {
             assert_eq!(get("nobody", uri).await.0, 404, "{uri}");
         }
         // The computer works for all cameras, so its load tells of the hidden ones.
-        let status = RecorderStatus {
+        let status = index::RecorderStatus {
             free_bytes: 5,
             error: Some("camera \"cam\" has no address".into()),
-            ..RecorderStatus::default()
+            ..index::RecorderStatus::default()
         };
         let mut index = Index::open(&f.app.config().storage.recorder_db()).unwrap();
         index.save_status(&status, &[]).unwrap();
