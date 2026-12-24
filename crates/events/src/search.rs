@@ -19,10 +19,13 @@ const SCENE: f32 = 0.9;
 /// How much an example of what is not meant counts. Measured with a real home, see
 /// `examples/alike_quality.rs`; more or less than that finds less.
 const AGAINST: f32 = 0.5;
-/// How much the figure of a person counts beside what the model for searching sees, and
-/// how alike the figures of any two people are. Who was not looked at gets the latter.
+/// How much the figure of a person counts beside what the model for searching sees: so
+/// much that both have the same say, measured in the same home. Half or twice as much
+/// finds nearly the same.
 const FIGURE: f32 = 0.5;
-const STRANGERS: f32 = 0.5;
+/// How alike the figures of two people on different cameras are on average. Who was not
+/// looked at gets that, so it is neither better nor worse for them.
+const STRANGERS: f32 = 0.35;
 
 /// A picture that waits.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -463,8 +466,14 @@ mod tests {
         events
             .figured(2, &[(1, towards(9)), (2, towards(1))])
             .unwrap();
-        events.figured(3, &[(1, towards(2))]).unwrap();
-        events.figured(5, &[(1, towards(3))]).unwrap();
+        // Less alike than two people usually are.
+        let other = |direction: usize| {
+            let mut vector = vec![0.0_f32; 20];
+            vector[direction] = 1.0;
+            vector
+        };
+        events.figured(3, &[(1, other(2))]).unwrap();
+        events.figured(5, &[(1, other(3))]).unwrap();
         // The best moment counts, and who was not looked at is neither like nor unlike.
         assert_eq!(find(&events, &like(&[1])), [2, 4, 5, 3]);
         let not = Examples {

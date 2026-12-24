@@ -208,8 +208,9 @@ phone, light and dark, and in Safari of an iPhone simulator:
 and make a trail from camera to camera. Tried with simulated cameras in Chromium, on the width of a phone as well: an answer
 came in 16 to 43 ms, for a drawn picture in 0.15 to 0.43 s, with 300 events. On real cameras the search itself was
 [measured](reports/2026-12-23-similar.md) and finds the same person on another camera badly; answers help, but not enough. A model
-made for people was [measured](reports/2026-12-24-people.md) and is not built in: with it somebody right is among the first
-twelve in 28 % of the questions instead of 15 %.
+made for people now [looks at them as well](reports/2026-12-24-people.md#built-in): somebody right is among the first twelve in
+26 % of the questions instead of 14 %. That is better and still not good. Measured with a copy of the events of the
+reference server, for 1596 events of people in 15.5 hours; it has **not run there beside the cameras**.
 
 **Home and away switch by themselves**, by phones or by a plan of the week, and the first page tells what happened while nobody was
 at home. Tried on the reference server with a container that had a network card of its own in place of a phone: it was away
