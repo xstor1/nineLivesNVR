@@ -292,8 +292,11 @@ fn understand(answer: &str, object: Object) -> Result<(Description, Option<Objec
     let text: String = words.join(" ").chars().take(LONGEST_TEXT).collect();
     ensure!(!text.is_empty(), "the description is empty");
     let instead = instead(&said.kind, &text, object);
+    // It may be any of these, so this is no word that tells them apart.
+    let large = matches!(object, Object::Car | Object::Truck | Object::Bus);
     let confirmed = instead.is_some()
         || names(&text, object)
+        || large && names_any(&text, &["vehicle", "vehicles"])
         || agrees(&said.kind, object) && !contradicts(&text, object);
     Ok((Description { text, confirmed }, instead))
 }
@@ -529,13 +532,13 @@ mod tests {
         let (doubt, sure) = ((false, None), (true, None));
         let text = "A red vehicle with a bright headlight is crossing a zebra crossing.";
         for object in [Object::Car, Object::Truck, Object::Bus] {
-            assert_eq!(judge(text, "nothing", object), sure, "{object:?}");
+            assert_eq!(judge(text, "thing", object), sure, "{object:?}");
         }
         // It says nothing about these.
-        assert_eq!(judge(text, "nothing", Object::Bicycle), doubt);
-        assert_eq!(judge(text, "nothing", Object::Person), doubt);
+        assert_eq!(judge(text, "thing", Object::Bicycle), doubt);
+        assert_eq!(judge(text, "thing", Object::Person), doubt);
         let shadow = "The shadow of a vehicle is on the road.";
-        assert_eq!(judge(shadow, "nothing", Object::Car), doubt);
+        assert_eq!(judge(shadow, "thing", Object::Car), doubt);
     }
 
     fn said(description: &str, kind: &str) -> String {
