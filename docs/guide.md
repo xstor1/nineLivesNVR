@@ -173,7 +173,9 @@ for this network, which is what iPhones and Android do unless you choose *rotati
 address each time. If yours does not, the phone counts as gone until this page is opened on it: reserve its address in the
 router. A phone that is left at home keeps everything at home, and so does one whose owner is asleep.
 
-After you come home, the first page begins with **what happened while nobody was there**.
+After you come home, the first page begins with **what happened while nobody was there**. If events are described, the model
+also chooses up to four things worth knowing, such as *20:45 Front gate: person carries a cardboard box*. Press one to see it.
+It can overlook something, so all events stay below.
 
 **How many messages would that be?** While you set up a rule, the page tries it on the last seven days: how many it would have
 sent, from which camera most, and the pictures of the latest. Change the zone or the hours and see the number change, before

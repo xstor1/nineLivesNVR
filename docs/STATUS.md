@@ -233,6 +233,11 @@ tried.
 
 Not tried: a real phone, more than four minutes of motion, and all of it on real cameras.
 
+**What was worth knowing.** The model that describes events also chooses up to four of them for the first page
+([decision](adr/0011-descriptions.md)). Tried with six lists of invented events and Qwen3-VL-4B on an RTX 2060 Super: 1.0 to
+2.2 s, no line that was not in the list, and the one person among 28 parked cars and cats was found. It repeats itself when
+there is nothing else to tell; the same words are shown once. How well it chooses among events of a real home was not measured.
+
 ### Gaps in recordings
 
 In six hours on 23 December 2026, 258 gaps longer than 0.3 s with 316 s in all were in the index for one of the 16 real

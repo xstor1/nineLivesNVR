@@ -210,6 +210,16 @@ export interface Page {
 }
 
 /** Newest first. With `after` (an event as `START-ID`) those that follow it, oldest first. */
+/** What was worth knowing, chosen and shortened by the language model. */
+export interface Highlight {
+  text: string;
+  event: Found;
+}
+export async function getSummary([from, to]: [number, number]): Promise<Highlight[]> {
+  const query = new URLSearchParams({ from: `${Math.round(from)}`, to: `${Math.round(to)}` });
+  return (await (await request(`/api/summary?${query}`)).json()).highlights;
+}
+
 export async function getEvents(
   query: string,
   more: { before?: string; after?: string; words?: string; limit?: number } = {},
