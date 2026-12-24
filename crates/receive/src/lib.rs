@@ -246,14 +246,17 @@ impl Receiver<'_> {
         let mut failures = 0u32;
         let sessions = Arc::new(SessionGroup::default().named(self.name.to_owned()));
         let mut hearing = Hearing::default();
+        let mut waited_for = 0;
         loop {
             sink.connecting();
             let started = tokio::time::Instant::now();
-            // Some servers keep sending over UDP until an old session expires.
+            // Some servers keep sending over UDP until an old session expires. A
+            // camera that is away does not answer, so waiting again is no use.
             let old = sessions.stale_sessions();
-            if old.num_sessions > 0 {
+            if old.num_sessions > waited_for {
                 let _ = timeout(Duration::from_secs(5), sessions.await_stale_sessions(&old)).await;
             }
+            waited_for = sessions.stale_sessions().num_sessions;
             let (text, wait) = match self.receive(&sessions, sink, &mut hearing).await {
                 Failure::Stopped => {
                     let _ = sink.ended(None).await;
