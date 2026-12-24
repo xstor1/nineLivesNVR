@@ -488,12 +488,15 @@ images() {
 # With its older way to store images, Docker keeps what an update has replaced, up to 4 GB
 # each time, until the disk is full.
 remove_replaced() {
-  local image present
+  local image names present
   present=$(images)
   [ -n "$present" ] || return 0
   for image in $1; do
     case $present in *"$image"*) continue ;; esac
-    # It refuses if a container still uses the image or it has another name.
+    # Somebody may have given it a name to be able to go back.
+    names=$("${docker[@]}" image inspect -f '{{join .RepoTags " "}}' "$image" 2>/dev/null) || continue
+    [ -z "$names" ] || continue
+    # It refuses if a container still uses it.
     "${docker[@]}" image rm "$image" >>"$log" 2>&1 || true
   done
 }
