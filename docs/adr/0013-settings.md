@@ -50,4 +50,5 @@ into the system disk.
 
 - With `auto` the disk is always nearly full. That is the point, but another program on the same disk needs `max_gb`
   or enough `min_free_gb`.
-- A person is an *admin*, or a *viewer* who can watch everything and change nothing.
+- A person is an *admin*, or a *viewer* who can watch and change nothing. A viewer can be limited to some cameras, see
+  [ADR 0009](0009-web-access.md).

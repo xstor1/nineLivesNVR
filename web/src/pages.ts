@@ -16,7 +16,7 @@ export const SETTINGS = [
 ] as const;
 
 /** Where one looks, and where one sets something up. Only what there is on this installation. */
-export function menuOf({ analyzer, exports }: Overview, watches: boolean): { look: Item[]; setup: Item[] } {
+export function menuOf({ analyzer, exports }: Overview, watches: boolean, limited: boolean): { look: Item[]; setup: Item[] } {
   const detected = Boolean(analyzer?.seen_ms);
   const [faces, plates] = [analyzer?.faces ?? false, analyzer?.plates ?? false];
   const people = faces && plates ? "People and plates" : plates ? "Number plates" : "People";
@@ -32,15 +32,15 @@ export function menuOf({ analyzer, exports }: Overview, watches: boolean): { loo
     setup: some([
       !watches && ["setup", "Camera setup", "add new edit frigate import"],
       !watches && ["zones", "Zones", "areas masks ignore"],
-      ["storage", "Storage", "disk space"],
-      ["system", "System", "processor memory graphics card load"],
+      !limited && ["storage", "Storage", "disk space"],
+      !limited && ["system", "System", "processor memory graphics card load"],
       ["settings", "Settings", ""],
     ]),
   };
 }
 
-export function pagesOf(overview: Overview, watches: boolean): Entry[] {
-  const { look, setup } = menuOf(overview, watches);
+export function pagesOf(overview: Overview, watches: boolean, limited: boolean): Entry[] {
+  const { look, setup } = menuOf(overview, watches, limited);
   const pages = [...look, ...setup].map(([name, title, words]) => ({ title, kind: "Page", href: `#${name}`, words }));
   const wall = { title: "Pictures only", kind: "Page", href: "#wall", words: "wall full screen" };
   const together = { title: "Side by side", kind: "Page", href: "#together", words: "several cameras at the same time synchronous" };

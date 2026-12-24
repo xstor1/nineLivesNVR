@@ -50,6 +50,7 @@ repository, so anybody can repeat it.
 | Similar events | the most similar ones | answers *same* and *different* make the next search better, and those that are the same become a trail from camera to camera. In [one home](reports/2026-12-23-similar.md) the answers made it 2.5 times as good, but it stays rough |
 | [Motion in a part of the picture](https://docs.frigate.video/usage/review) | recordings are read again when somebody asks; a list of times | written down while recording, so the answer comes at once, but only for the time since then; every time with its picture |
 | When something came or was gone | the same search | a search of its own that halves the time again and again: some dozens of pictures for a day; a change of light is left out |
+| [Rights for single cameras](https://docs.frigate.video/configuration/authentication) | roles with lists of cameras | a list of cameras for each person who only watches |
 | Licence | MIT | Apache-2.0 |
 
 ## What Frigate has and Ninelives does not
@@ -65,7 +66,6 @@ repository, so anybody can repeat it.
 | [Summaries](https://docs.frigate.video/configuration/genai/genai_review) of what happened | single events are described |
 | [Profiles](https://docs.frigate.video/configuration/profiles) that change detection and recording | home and away exist for messages. They switch by themselves, by phones in the network or by a plan; Frigate [leaves that](https://docs.frigate.video/configuration/profiles) to other programs |
 | [One picture of all cameras](https://docs.frigate.video/configuration/birdseye) as a stream for others | a page with all cameras exists |
-| [Rights for single cameras](https://docs.frigate.video/configuration/authentication) | two roles: may change, may watch |
 | Page in other languages | English |
 
 ## What Ninelives has and we did not find in Frigate's documentation

@@ -1,9 +1,11 @@
 <script lang="ts">
   /** Everything that can be set for the whole program, and what this browser remembers. */
   import { untrack } from "svelte";
+  import { sightOf } from "./accounts.ts";
   import { getStorage, type Overview, type Storage } from "./api.ts";
   import Days from "./Days.svelte";
   import { type ObjectName, OBJECTS } from "./events.ts";
+  import CameraChoice from "./CameraChoice.svelte";
   import Header from "./Header.svelte";
   import { KEYS } from "./keys.ts";
   import HomeAway from "./HomeAway.svelte";
@@ -117,6 +119,10 @@
   let role = $state<"admin" | "viewer">("viewer");
   let personProblem = $state("");
   let personNote = $state("");
+  /** What a new person may see, and what is being changed for a known one. */
+  let sight = $state<string[] | null>(null);
+  let limiting = $state<{ name: string; seen: string[] | null }>();
+  let limits = $state<HTMLDialogElement>();
   let leaving = $state<string>();
   let asking = $state<HTMLDialogElement>();
   async function people(change: Promise<General>, done: string) {
@@ -126,7 +132,7 @@
       const now = await change;
       // What is written in the other parts stays.
       general = general && { ...general, users: now.users };
-      [person, password, personNote] = ["", "", done];
+      [person, password, personNote, sight] = ["", "", done, null];
       void onsaved();
     } catch (e) {
       personProblem = sentence(e);
@@ -140,7 +146,7 @@
     if (!name) return void (personProblem = "Enter a name.");
     if (password.length < 8) return void (personProblem = "The password needs at least 8 characters.");
     const known = general?.users.some((u) => u.name === name);
-    void people(setPerson(name, known ? { password } : { password, role: general?.users.length ? role : "admin" }), known ? `${name} has a new password.` : `${name} can log in now.`);
+    void people(setPerson(name, known ? { password } : !general?.users.length || role === "admin" ? { password, role: "admin" } : { password, role, cameras: sight }), known ? `${name} has a new password.` : `${name} can log in now.`);
   }
 
   let theme = $state(getTheme());
@@ -221,9 +227,21 @@
     <h2>Who can log in</h2>
     {#if general.users.length}
       <ul>
-        {#each general.users as { name, role } (name)}
+        {#each general.users as { name, role, cameras } (name)}
           <li>
             <span>{name}</span>
+            {#if role === "viewer"}
+              <button
+                class="button sees"
+                type="button"
+                title="Which cameras {name} may see"
+                disabled={busy}
+                onclick={() => {
+                  limiting = { name, seen: cameras };
+                  limits?.showModal();
+                }}>{sightOf(cameras, overview.cameras)}</button
+              >
+            {/if}
             <select
               class="button"
               aria-label="What {name} may do"
@@ -273,12 +291,13 @@
         <button type="button" aria-pressed={role === "viewer"} onclick={() => (role = "viewer")}>May only watch</button>
         <button type="button" aria-pressed={role === "admin"} onclick={() => (role = "admin")}>May change everything</button>
       </div>
+      {#if role === "viewer"}<CameraChoice cameras={overview.cameras} bind:seen={sight} />{/if}
     {/if}
     <p class="small mute">
       {isKnown
         ? "A new password logs this person out in all other browsers."
         : general.users.length
-          ? "Who may only watch sees all cameras, recordings and events, but cannot change, export or delete anything."
+          ? "Who may only watch cannot change, export or delete anything. Who sees only some cameras finds nothing of the others, also not in events and exports."
           : "The first person may change everything. From then on, everybody has to log in."}
     </p>
     {#if personProblem}<p class="red" role="alert">{personProblem}</p>{/if}
@@ -551,7 +570,37 @@
   </div>
 </dialog>
 
+<dialog class="card" aria-label="Which cameras" bind:this={limits} onclose={() => (limiting = undefined)}>
+  {#if limiting}
+    <h2>What {limiting.name} may see</h2>
+    <div class="sight"><CameraChoice cameras={overview.cameras} bind:seen={limiting.seen} /></div>
+    <p class="small mute">
+      {limiting.seen ? "Nothing of the other cameras can be found, and those you add later stay hidden, too." : "Cameras you add later can be seen as well."}
+    </p>
+    <div class="row end">
+      <button class="button" type="button" onclick={() => limits?.close()}>Cancel</button>
+      <button
+        class="button main"
+        type="button"
+        onclick={() => {
+          if (limiting) {
+            const { name, seen } = limiting;
+            void people(setPerson(name, { cameras: seen }), `What ${name} may see was changed.`);
+          }
+          limits?.close();
+        }}>Save</button
+      >
+    </div>
+  {/if}
+</dialog>
+
 <style>
+  .sight {
+    display: grid;
+    justify-items: start;
+    gap: 12px;
+    margin-top: 16px;
+  }
   .parts {
     display: flex;
     gap: 8px;
@@ -650,7 +699,7 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 16px;
+    gap: 8px;
     min-height: 60px;
     border-bottom: 1px solid var(--line);
     font-weight: 500;
@@ -658,6 +707,9 @@
   }
   li:last-child {
     border-bottom: 0;
+  }
+  li span {
+    flex: 1;
   }
   dl {
     display: grid;
@@ -729,6 +781,17 @@
     }
     .desk {
       display: none;
+    }
+    li {
+      flex-wrap: wrap;
+      justify-content: flex-start;
+      padding: 12px 0;
+    }
+    li span {
+      flex-basis: 100%;
+    }
+    .sees {
+      order: 1;
     }
   }
 </style>

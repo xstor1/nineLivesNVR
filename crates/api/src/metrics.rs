@@ -9,6 +9,7 @@ use axum::response::{IntoResponse, Response};
 use events::{AnalyzerStatus, DetectState, DetectStatus, Events, Histogram};
 use index::{CameraStatus, Index, RecorderStatus, State as RecordState};
 
+use crate::login::Sight;
 use crate::{Failure, HEARTBEAT_MS, Shared, now_ms};
 
 /// Text in the format of Prometheus. A metric is written with all its series.
@@ -392,20 +393,24 @@ fn analysis(p: &mut Page, now: i64, a: &AnalyzerStatus, cameras: &BTreeMap<Strin
 
 /// Programs cannot fill in a login form, so a name and password are also taken
 /// with the request itself.
-async fn allowed(app: &Shared, headers: &HeaderMap) -> bool {
+/// Tells what the sender may see.
+async fn allowed(app: &Shared, headers: &HeaderMap) -> Option<Sight> {
     if !app.logins.required() || app.logins.user(headers).is_some() {
-        return true;
+        return Some(app.logins.sight(headers));
     }
-    let Some((name, password)) = crate::login::basic(headers) else {
-        return false;
-    };
-    crate::check_password(app, name, password).await == Some(true)
+    let (name, password) = crate::login::basic(headers)?;
+    let right = crate::check_password(app, name.clone(), password).await == Some(true);
+    right.then(|| app.logins.sight_of(Some(&name)))
 }
 
 pub async fn metrics(State(app): State<Shared>, headers: HeaderMap) -> Response {
-    if !allowed(&app, &headers).await {
+    let Some(sight) = allowed(&app, &headers).await else {
         let ask = [(header::WWW_AUTHENTICATE, "Basic realm=\"metrics\"")];
         return (ask, Failure(StatusCode::UNAUTHORIZED, "login required")).into_response();
+    };
+    if !sight.all() {
+        let only = "only for people who may see all cameras";
+        return Failure(StatusCode::FORBIDDEN, only).into_response();
     }
     let names: Vec<_> = app.cameras().iter().map(|c| c.name.clone()).collect();
     let run = move |index: &Index| {

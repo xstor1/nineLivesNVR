@@ -151,7 +151,8 @@ select.button {
   background: var(--fill);
 }
 .choice button {
-  flex: 1;
+  /* Not narrower than its words. */
+  flex: 1 0 auto;
   height: 36px;
   min-width: 60px;
   padding: 0 12px;

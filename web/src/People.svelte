@@ -32,7 +32,7 @@
   } from "./people.ts";
   import { moment } from "./time.ts";
 
-  let { overview, watches }: { overview: Overview; watches: boolean } = $props();
+  let { overview, watches, limited }: { overview: Overview; watches: boolean; limited: boolean } = $props();
 
   const FACES = 60;
   const PLATES = 200;
@@ -167,9 +167,12 @@
               </span>
               <div class="text">
                 <b>{p.name}</b>
-                <span class={["small", usable.length ? "mute" : "red"]}
-                  >{usable.length ? `${usable.length} ${usable.length === 1 ? "picture" : "pictures"}` : "Needs a picture with a face"}</span
-                >
+                <!-- Who sees only some cameras gets no pictures, they may come from the others. -->
+                {#if !limited}
+                  <span class={["small", usable.length ? "mute" : "red"]}
+                    >{usable.length ? `${usable.length} ${usable.length === 1 ? "picture" : "pictures"}` : "Needs a picture with a face"}</span
+                  >
+                {/if}
               </div>
               <div class="row">
                 <a class="button" href="#events?person={p.id}">Events</a>

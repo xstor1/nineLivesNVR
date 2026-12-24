@@ -2,17 +2,18 @@
 
 use std::time::Duration;
 
-use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::IntoResponse;
+use axum::{Extension, Json};
 use config::Object;
 use events::{Event, Events, Examples, Filter};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::OwnedSemaphorePermit;
 
+use crate::login::Sight;
 use crate::people::named;
 use crate::question::{self, ask};
 use crate::{DAY_MS, Failure, MAX_RANGES_MS, NOT_FOUND, Period, Shared, check_camera};
@@ -132,7 +133,8 @@ impl Wanted {
         })
     }
 
-    fn filter(&self) -> Result<Filter, Failure> {
+    /// Only events that this person may see.
+    fn filter(&self, sight: &Sight) -> Result<Filter, Failure> {
         let object = |name: &str| Object::from_name(name).ok_or(BAD);
         let event = |text: &Option<String>| match text {
             Some(text) => pair(text).map(Some).ok_or(BAD),
@@ -173,7 +175,7 @@ impl Wanted {
             strangers,
             clear,
             plate: plate.filter(|p| !p.is_empty()).map(events::plain_plate),
-            cameras: cameras.into_iter().map(Into::into).collect(),
+            cameras: sight.of(cameras.into_iter().map(Into::into).collect()),
             objects: names(self.object.as_deref())?
                 .into_iter()
                 .map(object)
@@ -196,15 +198,16 @@ impl Wanted {
 
 pub async fn list(
     State(app): State<Shared>,
+    Extension(sight): Extension<Sight>,
     Query(wanted): Query<Wanted>,
 ) -> Result<Json<Value>, Failure> {
-    let mut filter = wanted.filter()?;
+    let mut filter = wanted.filter(&sight)?;
     let text = wanted.text.as_deref().map(str::trim).unwrap_or_default();
     if !text.is_empty() {
         return search(&app, filter, text).await;
     }
     if wanted.like.is_some() {
-        return compare(&app, filter, wanted.examples()?).await;
+        return compare(&app, &sight, filter, wanted.examples()?).await;
     }
     // Only little words, which are in every description.
     if wanted.words.is_some() && filter.words.is_empty() {
@@ -234,9 +237,24 @@ pub async fn list(
     Ok(Json(json!({ "events": events, "next": next })))
 }
 
-async fn compare(app: &Shared, filter: Filter, by: Examples) -> Result<Json<Value>, Failure> {
+async fn compare(
+    app: &Shared,
+    sight: &Sight,
+    filter: Filter,
+    by: Examples,
+) -> Result<Json<Value>, Failure> {
     if filter.before.is_some() || filter.after.is_some() {
         return Err(BAD);
+    }
+    if !sight.all() {
+        // Being alike would tell something about events of other cameras.
+        let ids = [&by.like[..], &by.unlike].concat();
+        let get = move |db: &Events| ids.iter().map(|id| db.get(*id)).collect();
+        let examples: Vec<Option<Event>> = app.events.query(get).await?;
+        let mut cameras = examples.iter().map(|e| e.as_ref().map(|e| &e.camera));
+        if !cameras.all(|c| c.is_some_and(|c| sight.sees(c))) {
+            return Err(NOT_FOUND);
+        }
     }
     let turn = turn(app).await?;
     let run = move |db: &Events| {
@@ -251,36 +269,38 @@ async fn compare(app: &Shared, filter: Filter, by: Examples) -> Result<Json<Valu
 /// detected. The picture is only looked at and not kept.
 pub async fn compare_picture(
     State(app): State<Shared>,
+    Extension(sight): Extension<Sight>,
     Query(wanted): Query<Wanted>,
     picture: Bytes,
 ) -> Result<Json<Value>, Failure> {
     if !picture.starts_with(&question::JPEG) {
         return Err(Failure(StatusCode::BAD_REQUEST, "not a JPEG"));
     }
-    let (filter, mut by) = (wanted.filter()?, wanted.examples()?);
+    let (filter, mut by) = (wanted.filter(&sight)?, wanted.examples()?);
     let socket = app.config().storage.questions_socket();
     by.look = Some(ask(&socket, &picture).await?);
-    compare(&app, filter, by).await
+    compare(&app, &sight, filter, by).await
 }
 
 impl Wanted {
     /// The filter and its time, which these answers need.
-    fn time(&self) -> Result<(Filter, Period), Failure> {
+    fn time(&self, sight: &Sight) -> Result<(Filter, Period), Failure> {
         let (Some(from), Some(to)) = (self.from, self.to) else {
             return Err(BAD);
         };
         let period = Period { from, to };
         period.check(MAX_OVERVIEW_MS)?;
-        Ok((self.filter()?, period))
+        Ok((self.filter(sight)?, period))
     }
 }
 
 /// For the time bar: every event, but those that touch each other as one.
 pub async fn marks(
     State(app): State<Shared>,
+    Extension(sight): Extension<Sight>,
     Query(wanted): Query<Wanted>,
 ) -> Result<Json<Value>, Failure> {
-    let (filter, time) = wanted.time()?;
+    let (filter, time) = wanted.time(&sight)?;
     let join = (time.to - time.from) / MAX_PARTS;
     let marks = app.search.query(move |db| db.marks(&filter, join)).await?;
     Ok(Json(json!({ "marks": marks })))
@@ -325,10 +345,11 @@ pub struct Step {
 /// How many events began when, by camera.
 pub async fn activity(
     State(app): State<Shared>,
+    Extension(sight): Extension<Sight>,
     Query(wanted): Query<Wanted>,
     Query(Step { step }): Query<Step>,
 ) -> Result<Json<Value>, Failure> {
-    let (filter, time) = wanted.time()?;
+    let (filter, time) = wanted.time(&sight)?;
     if step < 1000 || (time.to - time.from) / step > MAX_PARTS {
         return Err(BAD);
     }

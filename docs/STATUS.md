@@ -238,6 +238,10 @@ tried.
 
 Not tried: a real phone, more than four minutes of motion, and all of it on real cameras.
 
+**Some cameras only.** Somebody who only watches can be limited to some cameras ([decision](adr/0009-web-access.md)). A test asks
+for everything of a hidden camera, one address after another, and looks for its name in all lists. Tried in a browser with
+invented cameras, light and dark, on the width of a phone. That an open live view ends after a change was not tried.
+
 ### Gaps in recordings
 
 In six hours on 23 December 2026, 258 gaps longer than 0.3 s with 316 s in all were in the index for one of the 16 real

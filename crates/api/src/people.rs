@@ -1,15 +1,16 @@
 //! Names for faces and number plates. They are given here and nowhere else.
 
-use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::{StatusCode, header};
 use axum::response::IntoResponse;
+use axum::{Extension, Json};
 use events::{Event, Events, People, plain_plate};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tracing::warn;
 
+use crate::login::Sight;
 use crate::{Failure, NOT_FOUND, Shared};
 
 /// A photograph of a phone. Larger ones are made smaller by the page.
@@ -77,13 +78,21 @@ pub async fn named(app: &Shared, mut events: Vec<Event>) -> Vec<Event> {
     events
 }
 
-pub async fn list(State(app): State<Shared>) -> Result<Json<Value>, Failure> {
-    let (people, plates) = if app.config().storage.known_db().exists() {
+pub async fn list(
+    State(app): State<Shared>,
+    Extension(sight): Extension<Sight>,
+) -> Result<Json<Value>, Failure> {
+    let (mut people, mut plates) = if app.config().storage.known_db().exists() {
         let read = |db: &People| Ok((db.list()?, db.plates()?));
         app.people.query(read).await?
     } else {
         Default::default()
     };
+    if !sight.all() {
+        // Names are on the events they see. Pictures may come from any camera.
+        people.iter_mut().for_each(|p| p.pictures.clear());
+        plates.clear();
+    }
     let status = app.events.query(Events::status).await;
     let status = status.map(|(a, _)| a.recognise).unwrap_or_default();
     let wanted = &app.config().recognise;

@@ -169,7 +169,7 @@
 {#if session && !inside}
   <Login app={session.app} onsuccess={entered} />
 {:else if session && overview}
-  <Finder {overview} pages={pagesOf(overview, session.watches)} camera={camera?.name} />
+  <Finder {overview} pages={pagesOf(overview, session.watches, session.limited)} camera={camera?.name} />
   <Keys />
   {#if overview.mode && !session.watches}
     <ModeBox mode={overview.mode} onchanged={(mode) => overview && (overview = { ...overview, mode })} />
@@ -180,7 +180,7 @@
       <Wall {overview} {groups} />
     </div>
   {:else}
-    <Menu app={session.app} {overview} {page} {onlogout} watches={session.watches} />
+    <Menu app={session.app} {overview} {page} {onlogout} watches={session.watches} limited={session.limited} />
     <main class="beside">
       {@render alarms()}
       {#if camera}
@@ -192,7 +192,9 @@
       {:else if route[0] === "activity"}
         <Activity {overview} address={address[1] ?? ""} />
       {:else if route[0] === "people"}
-        <People {overview} watches={session.watches} />
+        <People {overview} watches={session.watches} limited={session.limited} />
+      {:else if session.limited && ["storage", "system"].includes(route[0] ?? "")}
+        <Home {overview} {groups} watches={session.watches} onseen={refresh} />
       {:else if route[0] === "storage"}
         <Storage {overview} />
       {:else if route[0] === "system"}
