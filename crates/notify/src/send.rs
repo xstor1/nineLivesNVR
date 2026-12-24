@@ -47,12 +47,15 @@ struct Fate {
     error: Option<String>,
 }
 
+/// A message and when there was something to tell.
+type Waiting = (Message, Instant);
+
 #[derive(Clone)]
 pub struct Sender {
     agent: ureq::Agent,
     fates: Arc<Mutex<HashMap<String, Fate>>>,
     /// Each address has its own turn, so a dead one holds up nobody else.
-    turns: Arc<Mutex<HashMap<String, SyncSender<(Message, Instant)>>>>,
+    turns: Arc<Mutex<HashMap<String, SyncSender<Waiting>>>>,
 }
 
 impl Default for Sender {
