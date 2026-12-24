@@ -104,8 +104,8 @@ Frigate is switched off. The numbers below come from the first half hour, so the
   **For moments that was more than the limit of 1 GB**, up to 1083 MiB, because the decoder for a 4K picture comes on top
   when descriptions, plates and faces cut pictures from the recording. A quarter of the memory was never used: ONNX Runtime
   took it twice. In a trial with 16 simulated cameras the most is now 825 MiB instead of 1073, at the same speed
-  ([report](reports/2026-12-24-graphics-memory.md)). The server of the home does not run this version yet. Whether memory
-  grows over days has to be watched.
+  ([report](reports/2026-12-24-graphics-memory.md)). The server of the home took 713 MiB in the first minutes with this
+  version and 819 at most. Whether memory grows over days has to be watched.
 - **Cats were events of people**, for two reasons. The analysis threw away what a camera is not asked to look for
   before it followed objects, so a cat that the model took for a person now and then was left with only those votes. Now
   everything votes and the choice comes after. And the model itself was often wrong, so the server now uses RF-DETR
@@ -330,7 +330,8 @@ taken away: **of 52 events 20 get the right name instead of 12**, 2 a wrong one 
 strangers get one ([measurement](reports/2026-12-24-names-for-faces.md)). Events from before keep one face and gain nothing.
 **That was measured on the wrong faces:** only on those that people had named, which are the ones the program had not
 known. On the server of the home 204 of 530 faces lost their name on 24 December. With a limit of 0.25 instead of 0.35 it
-would have been 49, 45 others get one, and 2.9 % of the strangers. The server does not run that yet.
+is 49, 45 others got one, and 2.9 % of the strangers. The server runs that since the same afternoon: 547 of 819 faces have a
+name.
 A face that is blurred or on a television can be deleted and is not looked for again.
 
 **Memory of recording:** in the first half an hour with 16 real cameras it grew from 113 to 126 MB and then stood still for
