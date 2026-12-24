@@ -746,7 +746,7 @@ impl Observer {
 }
 
 /// Looking for people without a figure reads all events of some days.
-const NO_FIGURES: Duration = Duration::ZERO;
+const NO_FIGURES: Duration = Duration::from_secs(20);
 
 /// After nothing was found.
 #[derive(Default)]

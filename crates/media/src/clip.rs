@@ -225,7 +225,9 @@ fn gather(
     let mut previous: Option<&Segment> = None;
     let mut missing_ms = 0;
     for (file, (path, segment)) in segments.iter().enumerate() {
-        let _ = go_on();
+        if !go_on() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
         let wanted_ms = segment.end_ms().min(to_ms) - segment.start_ms.max(from_ms);
         let opened = match File::open(path) {
             Ok(opened) => opened,
