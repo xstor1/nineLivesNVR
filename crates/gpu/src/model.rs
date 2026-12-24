@@ -61,6 +61,10 @@ impl Model {
             .map_err(recover)?
             .with_intra_op_spinning(false)
             .map_err(recover)?
+            // Otherwise the second run takes all its memory again as one piece, and
+            // the pieces of the first run stay unused on the card.
+            .with_memory_pattern(false)
+            .map_err(recover)?
             .commit_from_file(file)
             .with_context(|| format!("cannot use the model {}", file.display()))?;
         let facts = session

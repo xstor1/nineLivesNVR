@@ -398,6 +398,43 @@ fn measures_motion_where_it_is() {
     assert_eq!(update(&still)[22 * 40 + 2], 0);
 }
 
+/// MiB in use on the whole card. Other programs may take some for a moment.
+fn memory() -> i64 {
+    let look = |_| {
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        let table = std::process::Command::new("nvidia-smi")
+            .args(["--query-gpu=memory.used", "--format=csv,noheader,nounits"])
+            .output();
+        let table = String::from_utf8(table.unwrap().stdout).unwrap();
+        table.trim().parse::<i64>().unwrap()
+    };
+    (0..12).map(look).min().unwrap()
+}
+
+/// Needs `NVR_MODEL`, `NVR_RUNTIME` and `NVR_SIZE`, the width of its pictures. One
+/// test at a time, because it looks at the whole card.
+#[test]
+#[ignore = "needs a graphics card, a model and ONNX Runtime"]
+fn a_model_does_not_take_its_memory_twice() {
+    let variable = |name: &str| std::env::var_os(name).map(std::path::PathBuf::from);
+    let (Some(file), Some(library)) = (variable("NVR_MODEL"), variable("NVR_RUNTIME")) else {
+        return eprintln!("NVR_MODEL or NVR_RUNTIME is not set");
+    };
+    let size = std::env::var("NVR_SIZE").map_or(640, |s| s.parse().unwrap());
+    let (cuda, _, _) = card();
+    let runtime = gpu::Runtime::load(&library).unwrap();
+    let mut model = gpu::Model::load(&runtime, &cuda, &file).unwrap();
+    let mut tensor = Tensor::new(&cuda, 4, size).unwrap();
+    model.run(&mut tensor).unwrap();
+    let first = memory();
+    for _ in 0..3 {
+        model.run(&mut tensor).unwrap();
+    }
+    let more = memory() - first;
+    eprintln!("{more} MiB more after the first run");
+    assert!(more < 40, "{more} MiB more after the first run");
+}
+
 /// Speed and memory of a model: `NVR_MODEL=… NVR_RUNTIME=… cargo test -p gpu
 /// --release --test card speed -- --ignored --nocapture`.
 #[test]
