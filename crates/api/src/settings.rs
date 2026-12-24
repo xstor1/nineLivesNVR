@@ -14,7 +14,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
-use config::{Api, Config, General, Problems, Role, Settings, Stream, Watch};
+use config::{Api, Config, General, Problems, Role, Secret, Settings, Stream, Watch};
 use media::mp4::{Sample, StreamInfo};
 use receive::Glance;
 use serde::{Deserialize, Deserializer};
@@ -221,8 +221,11 @@ pub async fn attempt(
     let camera = tokio::task::spawn_blocking(read).await;
     let camera = camera.map_err(|_| internal())??;
     let api = app.config().api.clone();
+    let login = live::login(app.place.go2rtc.as_deref()).await;
     let look = async |stream: Option<&Stream>| match stream {
-        Some(stream) if stream.relayed.is_some() => Some(relayed(&api, stream).await),
+        Some(stream) if stream.relayed.is_some() => {
+            Some(relayed(&api, login.as_ref(), stream).await)
+        }
         Some(stream) => Some(receive::glance(stream).await),
         None => None,
     };
@@ -233,7 +236,7 @@ pub async fn attempt(
 }
 
 /// Looks at a stream that go2rtc fetches, before it has it in its file.
-async fn relayed(api: &Api, stream: &Stream) -> Result<Glance, String> {
+async fn relayed(api: &Api, login: Option<&Secret>, stream: &Stream) -> Result<Glance, String> {
     // Several people may try cameras at once.
     static COUNT: AtomicU64 = AtomicU64::new(0);
     let name = &format!("try.{}", COUNT.fetch_add(1, Ordering::Relaxed));
@@ -243,7 +246,7 @@ async fn relayed(api: &Api, stream: &Stream) -> Result<Glance, String> {
         .append_pair("name", name)
         .append_pair("src", address.reveal())
         .finish();
-    order(api, "PATCH", &format!("/api/streams?{query}"))
+    order(api, login, "PATCH", &format!("/api/streams?{query}"))
         .await
         .map_err(away)?;
     let there = Stream {
@@ -252,7 +255,7 @@ async fn relayed(api: &Api, stream: &Stream) -> Result<Glance, String> {
     };
     let glance = receive::glance(&there).await;
     // It cannot remove the name from its file, where it never was, and says so.
-    let _ = order(api, "DELETE", &format!("/api/streams?src={name}")).await;
+    let _ = order(api, login, "DELETE", &format!("/api/streams?src={name}")).await;
     glance
 }
 
@@ -587,18 +590,19 @@ async fn take_over(app: &Shared, config: Config, headers: Option<&HeaderMap>) {
     }
     app.set_config(config);
     if let Some(file) = app.place.go2rtc.clone() {
-        let text = live::go2rtc_config(&app.config().api, &app.cameras());
+        let (api, cameras) = (app.config().api.clone(), app.cameras());
         let written = tokio::task::spawn_blocking(move || {
+            let key = live::go2rtc_key(&file)?;
+            let text = live::go2rtc_config(&api, &cameras, &key);
             // An unchanged file would interrupt all live views for nothing.
             let same = std::fs::read_to_string(&file).is_ok_and(|old| old == text);
-            (!same)
-                .then(|| config::write_private(&file, &text))
-                .transpose()
+            let written = (!same).then(|| config::write_private(&file, &text));
+            anyhow::Ok(written.transpose()?)
         });
         match written.await {
             Ok(Ok(None)) => {}
             Ok(Ok(Some(()))) => {
-                if let Err(e) = restart(&app.config().api).await {
+                if let Err(e) = restart(app).await {
                     warn!("go2rtc does not take over the new cameras: {e}");
                 }
             }
@@ -609,18 +613,21 @@ async fn take_over(app: &Shared, config: Config, headers: Option<&HeaderMap>) {
 }
 
 /// go2rtc starts itself again and reads its file.
-async fn restart(api: &Api) -> std::io::Result<()> {
-    order(api, "POST", "/api/restart").await
+async fn restart(app: &Shared) -> std::io::Result<()> {
+    let login = live::login(app.place.go2rtc.as_deref()).await;
+    order(&app.config().api, login.as_ref(), "POST", "/api/restart").await
 }
 
-async fn order(api: &Api, method: &str, path: &str) -> std::io::Result<()> {
+async fn order(api: &Api, login: Option<&Secret>, method: &str, path: &str) -> std::io::Result<()> {
     let host = api.go2rtc.host_str().unwrap_or("127.0.0.1");
     let port = api.go2rtc.port().unwrap_or(80);
     let ask = async {
         let mut server =
             tokio::net::TcpStream::connect((host.trim_matches(['[', ']']), port)).await?;
+        let login = login.map(|l| format!("Authorization: {}\r\n", l.reveal()));
+        let login = login.unwrap_or_default();
         let request = format!(
-            "{method} {path} HTTP/1.1\r\nHost: {host}:{port}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            "{method} {path} HTTP/1.1\r\nHost: {host}:{port}\r\n{login}Content-Length: 0\r\nConnection: close\r\n\r\n"
         );
         server.write_all(request.as_bytes()).await?;
         let mut answer = [0; 12];

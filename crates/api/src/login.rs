@@ -118,6 +118,13 @@ pub struct Logins {
     writing: Mutex<()>,
 }
 
+/// Nobody can guess it.
+pub fn random() -> Result<String> {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).map_err(|e| anyhow!("no random numbers: {e}"))?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
 impl Logins {
     pub fn new(users: Vec<User>, https: bool, path: PathBuf) -> Result<Self> {
         Ok(Self {
@@ -190,9 +197,7 @@ impl Logins {
 
     /// Creates a session and returns the cookie to set.
     pub fn open(&self, user: &str) -> Result<String> {
-        let mut bytes = [0u8; 32];
-        getrandom::fill(&mut bytes).map_err(|e| anyhow!("no random numbers: {e}"))?;
-        let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        let token = random()?;
         let password = password_of(&self.users(), user);
         let now = now_ms();
         let session = Session {
