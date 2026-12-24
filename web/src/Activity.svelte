@@ -2,7 +2,7 @@
   /** When and where something happened on one day. */
   import { getActivity, type Overview, type Part } from "./api.ts";
   import Cat from "./Cat.svelte";
-  import { choiceAddress, dateText, hoursText, type ObjectName, OBJECTS, parseDay, timeText } from "./events.ts";
+  import { choiceAddress, dateText, hoursText, kindsOf, type ObjectName, OBJECTS, parseDay, timeText } from "./events.ts";
   import Header from "./Header.svelte";
   import Icon from "./Icon.svelte";
   import { time } from "./now.svelte.ts";
@@ -120,7 +120,7 @@
     onchange={(e) => choose(day, (e.currentTarget.value || undefined) as ObjectName | undefined)}
   >
     <option value="">Everything</option>
-    {#each Object.entries(OBJECTS) as [name, [, many]] (name)}<option value={name}>{many}</option>{/each}
+    {#each kindsOf(overview, object && [object]) as [name, many] (name)}<option value={name}>{many}</option>{/each}
   </select>
 </div>
 

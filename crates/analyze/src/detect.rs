@@ -8,11 +8,15 @@ use config::Object;
 use events::Area;
 use gpu::{Cuda, Image, Kernels, Model, Normalisation, Outputs, Runtime, Tensor};
 use serde::Deserialize;
+use tracing::warn;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Detection {
     pub object: Object,
     pub score: f32,
+    /// How much a truck or a bus looks like a car, for cameras that look for cars
+    /// only. The model often cannot tell a van from a truck.
+    pub as_car: f32,
     pub area: Area,
 }
 
@@ -27,7 +31,7 @@ pub trait Detector: Send {
 
 /// Uncertain detections are useful for following a known object, but these are
 /// just noise.
-const LOWEST_SCORE: f32 = 0.15;
+pub const LOWEST_SCORE: f32 = 0.15;
 /// For models that do not say what suits them.
 pub const USUAL_SCORE: f32 = 0.6;
 /// Boxes that overlap more than this are the same object.
@@ -81,6 +85,12 @@ impl CardDetector {
             (32..=2048).contains(&facts.size),
             "the model has a wrong size"
         );
+        let known: Vec<_> = facts.classes.iter().map(|c| Object::from_name(c)).collect();
+        let unknown = Object::ALL.iter().filter(|o| !known.contains(&Some(**o)));
+        let unknown: Vec<_> = unknown.map(|o| o.name()).collect();
+        if !unknown.is_empty() {
+            warn!("the model cannot find these: {}", unknown.join(", "));
+        }
         let mut detector = Self {
             name: facts.model,
             min_score: facts.min_score.unwrap_or(USUAL_SCORE),
@@ -93,7 +103,7 @@ impl CardDetector {
                 model: Model::load(runtime, cuda, file)?,
                 tensor: Tensor::new(cuda, batch, facts.size)?,
             },
-            classes: facts.classes.iter().map(|c| Object::from_name(c)).collect(),
+            classes: known,
             normalisation: Normalisation {
                 mean: facts.mean,
                 deviation: facts.deviation,
@@ -151,9 +161,13 @@ fn detections(out: &Outputs, picture: usize, classes: &[Option<Object>]) -> Vec<
                 return None;
             };
             let area = area(x, y, w, h)?;
+            let car = classes.iter().position(|o| *o == Some(Object::Car));
+            let car = car.and_then(|i| scores.get(i)).copied();
+            let large = matches!(object, Object::Truck | Object::Bus);
             (score >= LOWEST_SCORE).then_some(Detection {
                 object,
                 score,
+                as_car: car.filter(|_| large).unwrap_or(0.0),
                 area,
             })
         })
@@ -229,6 +243,20 @@ mod tests {
         // Cut at the right edge.
         let a = found[1].area;
         assert!((a.x - 0.85).abs() < 1e-5 && (a.x + a.w - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn a_truck_tells_how_much_it_is_like_a_car() {
+        let classes = [Some(Object::Car), Some(Object::Truck)];
+        let out = Outputs {
+            scores: vec![0.4, 0.8, 0.9, 0.3],
+            boxes: vec![0.2, 0.5, 0.2, 0.2, 0.8, 0.5, 0.2, 0.2],
+            candidates: 2,
+            classes: 2,
+        };
+        let found = detections(&out, 0, &classes);
+        let summary: Vec<_> = found.iter().map(|d| (d.object, d.as_car)).collect();
+        assert_eq!(summary, [(Object::Car, 0.0), (Object::Truck, 0.4)]);
     }
 
     #[test]

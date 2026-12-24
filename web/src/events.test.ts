@@ -14,11 +14,13 @@ import {
   isEmpty,
   isGoingOn,
   isRanked,
+  kindsOf,
   lastNight,
   length,
   markNear,
   markTitle,
   merge,
+  missesTrucks,
   nameOf,
   namesOf,
   nearbyQuery,
@@ -306,4 +308,18 @@ test("an exact time can be shown until a day is chosen", () => {
   assert.equal(choiceQuery(choice, to), `periods=${from}-${to}`);
   assert.equal(parseChoice(`during=${from}-${to}&day=2026-12-01`).during, undefined);
   for (const wrong of [`${to}-${from}`, "1-2", "x"]) assert.equal(parseChoice(`during=${wrong}`).during, undefined);
+});
+
+test("only kinds that a camera looks for are offered, and what is chosen", () => {
+  const camera = (objects?: string[]) => ({ detect: objects ? { objects } : null }) as unknown as Camera;
+  const names = (cameras: Camera[], chosen?: "bear"[]) => kindsOf({ cameras }, chosen).map(([name]) => name);
+  assert.deepEqual(names([camera(["car", "person"]), camera(["bird", "car"]), camera()]), ["person", "car", "bird"]);
+  assert.deepEqual(names([camera(["person"])], ["bear"]), ["person", "bear"]);
+  // Without detection there may still be older events.
+  assert.equal(names([camera()]).length, 13);
+});
+
+test("who looks for cars only is told about trucks", () => {
+  assert.ok(missesTrucks(["person", "car"]));
+  assert.ok(!missesTrucks(["car", "truck"]) && !missesTrucks(["person"]));
 });

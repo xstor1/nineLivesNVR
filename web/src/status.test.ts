@@ -91,7 +91,7 @@ test("history reaches to the oldest recording of any camera", () => {
 });
 
 test("what is in front of a camera is one short text", () => {
-  const detect = { state: "running" as const, error: null, zones: [], motion_ms: 0, present: ["person" as const, "car" as const] };
+  const detect = { state: "running" as const, error: null, zones: [], objects: [], motion_ms: 0, present: ["person" as const, "car" as const] };
   assert.equal(present(camera("Gate", { detect })), "Person, car");
   assert.equal(present(camera("Gate")), "");
 });

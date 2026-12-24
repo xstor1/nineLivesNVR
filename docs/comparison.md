@@ -61,7 +61,7 @@ repository, so anybody can repeat it.
 | Talking through the camera, WebRTC | |
 | [Recognising sounds](https://docs.frigate.video/configuration/audio_detectors) and transcription | sound is only recorded |
 | [Following with a camera that turns](https://docs.frigate.video/configuration/autotracking) | turning by hand and saved positions exist |
-| More kinds of objects, parcels, [birds](https://docs.frigate.video/configuration/bird_classification), [classes of your own](https://docs.frigate.video/configuration/custom_classification/object_classification) | six kinds here |
+| Parcels, [species of birds](https://docs.frigate.video/configuration/bird_classification), [classes of your own](https://docs.frigate.video/configuration/custom_classification/object_classification), and [more kinds of objects](https://docs.frigate.video/configuration/objects) | 13 kinds here. Trucks are a kind of their own; Frigate calls them cars by default |
 | [Summaries](https://docs.frigate.video/configuration/genai/genai_review) of what happened | single events are described |
 | [Profiles](https://docs.frigate.video/configuration/profiles) that change detection and recording | home and away exist for messages. They switch by themselves, by phones in the network or by a plan; Frigate [leaves that](https://docs.frigate.video/configuration/profiles) to other programs |
 | [One picture of all cameras](https://docs.frigate.video/configuration/birdseye) as a stream for others | a page with all cameras exists |

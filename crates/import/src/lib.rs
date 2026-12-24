@@ -6,11 +6,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use config::Object;
 use serde_json::{Map, Value, json};
 use url::Url;
 
-/// What can be looked for here, too.
-const OBJECTS: [&str; 6] = ["person", "car", "bicycle", "motorcycle", "dog", "cat"];
 /// go2rtc inside Frigate.
 const LOCAL: [&str; 4] = ["127.0.0.1", "localhost", "::1", "[::1]"];
 
@@ -379,7 +378,13 @@ fn detect(all: &Value, c: &Value, has_sub: bool, notes: &mut Vec<String>) -> Val
     } else {
         tracked
     };
-    let (known, unknown): (Vec<_>, Vec<_>) = tracked.into_iter().partition(|o| OBJECTS.contains(o));
+    let (mut known, unknown): (Vec<_>, Vec<_>) = tracked
+        .into_iter()
+        .partition(|o| Object::from_name(o).is_some());
+    // Frigate calls trucks cars.
+    if known.contains(&"car") && !known.contains(&"truck") {
+        known.push("truck");
+    }
     if !unknown.is_empty() && wanted {
         notes.push(format!("Not looked for here: {}.", list(&unknown)));
     }
@@ -448,7 +453,7 @@ version: 0.15-1
 mqtt: { enabled: false }
 detect: { width: 640, height: 480 }
 record: { enabled: true, retain: { days: 7, mode: all } }
-objects: { track: [person, cat, horse] }
+objects: { track: [person, cat, elephant] }
 go2rtc:
   streams:
     gate:
@@ -471,7 +476,7 @@ cameras:
         - path: rtsp://viewer:{FRIGATE_RTSP_PASSWORD}@10.0.0.2/cam?channel=1&subtype=0
           roles: [record, detect]
     record: { retain: { days: 3, mode: motion } }
-    objects: { track: [horse] }
+    objects: { track: [elephant] }
   gate:
     friendly_name: Front gate
     ui: { order: 1 }
@@ -526,6 +531,22 @@ cameras:
     }
 
     #[test]
+    fn trucks_are_cars_in_frigate() {
+        let tracked = |list: &str| {
+            let config = format!(
+                "cameras: {{ a: {{ ffmpeg: {{ inputs: [{{ path: rtsp://10.0.0.1/a, roles: [record, detect] }}] }}, \
+                 objects: {{ track: [{list}] }} }} }}"
+            );
+            read(&config).cameras[0].settings.as_ref().unwrap()["detect"]["objects"].clone()
+        };
+        assert_eq!(
+            tracked("person, car, bird"),
+            json!(["person", "car", "bird", "truck"])
+        );
+        assert_eq!(tracked("person"), json!(["person"]));
+    }
+
+    #[test]
     fn cameras_are_translated() {
         let import = read(CONFIG);
         assert_eq!(import.missing, ["FRIGATE_RTSP_PASSWORD"]);
@@ -555,7 +576,7 @@ cameras:
             expected
         );
         let notes = import.cameras[1].notes.join(" ");
-        for part in ["horse", "motion mask", "scores"] {
+        for part in ["elephant", "motion mask", "scores"] {
             assert!(notes.contains(part), "{part} missing in {notes}");
         }
 

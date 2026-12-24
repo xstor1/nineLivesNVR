@@ -15,12 +15,38 @@ pub enum Object {
     Motorcycle,
     Dog,
     Cat,
+    Truck,
+    Bus,
+    Bird,
+    Horse,
+    Cow,
+    Sheep,
+    Bear,
 }
 
 impl Object {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 13] = [
         Self::Person,
         Self::Car,
+        Self::Bicycle,
+        Self::Motorcycle,
+        Self::Dog,
+        Self::Cat,
+        Self::Truck,
+        Self::Bus,
+        Self::Bird,
+        Self::Horse,
+        Self::Cow,
+        Self::Sheep,
+        Self::Bear,
+    ];
+    /// What is looked for unless the owner says otherwise. The rest is for few
+    /// places, and would only be noise in most.
+    pub const USUAL: [Self; 8] = [
+        Self::Person,
+        Self::Car,
+        Self::Truck,
+        Self::Bus,
         Self::Bicycle,
         Self::Motorcycle,
         Self::Dog,
@@ -35,8 +61,16 @@ impl Object {
             Self::Motorcycle => "motorcycle",
             Self::Dog => "dog",
             Self::Cat => "cat",
+            Self::Truck => "truck",
+            Self::Bus => "bus",
+            Self::Bird => "bird",
+            Self::Horse => "horse",
+            Self::Cow => "cow",
+            Self::Sheep => "sheep",
+            Self::Bear => "bear",
         }
     }
+
     pub fn from_name(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|o| o.name() == name)
     }
@@ -77,7 +111,7 @@ impl Default for Detect {
             model: "/usr/share/nvr/models/detector.onnx".into(),
             runtime: "/usr/lib/onnxruntime/libonnxruntime.so".into(),
             fps: 5.0,
-            objects: Object::ALL.to_vec(),
+            objects: Object::USUAL.to_vec(),
             min_score: None,
             min_scores: BTreeMap::new(),
             motion_threshold: 20.0,

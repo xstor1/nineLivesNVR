@@ -61,7 +61,9 @@ disk.
 
 ## Detection
 
-People, cars, bicycles, motorcycles, dogs and cats are found on all cameras with a small stream. The model looks only at
+People, cars, trucks, buses, bicycles, motorcycles, dogs and cats are found on all cameras with a small stream. Birds,
+horses, cows, sheep and bears can be switched on, for all cameras or for one. Vans and pickups are sometimes cars and
+sometimes trucks for the model, so choose both. The model looks only at
 pictures with motion, and while it follows something. For all cameras or one you can choose what to look for, how sure the
 model has to be, and the smallest size.
 

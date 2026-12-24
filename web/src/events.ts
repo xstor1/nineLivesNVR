@@ -18,12 +18,29 @@ import {
 export const OBJECTS = {
   person: ["Person", "People"],
   car: ["Car", "Cars"],
+  truck: ["Truck", "Trucks"],
+  bus: ["Bus", "Buses"],
   bicycle: ["Bicycle", "Bicycles"],
   motorcycle: ["Motorcycle", "Motorcycles"],
   dog: ["Dog", "Dogs"],
   cat: ["Cat", "Cats"],
+  bird: ["Bird", "Birds"],
+  horse: ["Horse", "Horses"],
+  cow: ["Cow", "Cows"],
+  sheep: ["Sheep", "Sheep"],
+  bear: ["Bear", "Bears"],
 } as const;
 export type ObjectName = keyof typeof OBJECTS;
+
+/** Who chose cars before trucks could be chosen does not know what is missed. */
+export const missesTrucks = (objects: readonly ObjectName[]): boolean => objects.includes("car") && !objects.includes("truck");
+
+/** What is worth offering: what a camera looks for, and what is chosen already. Older events may be of any kind. */
+export function kindsOf({ cameras }: Pick<Overview, "cameras">, chosen: ObjectName[] = []): [ObjectName, string][] {
+  const wanted = new Set([...chosen, ...cameras.flatMap((c) => c.detect?.objects ?? [])]);
+  const all = Object.entries(OBJECTS).map(([name, [, many]]): [ObjectName, string] => [name as ObjectName, many]);
+  return cameras.some((c) => c.detect) ? all.filter(([name]) => wanted.has(name)) : all;
+}
 
 /** The other opinion is doubt, not proof. */
 export const isDoubtful = (e: Found): boolean => e.description?.confirmed === false;

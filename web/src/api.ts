@@ -32,7 +32,7 @@ export interface Camera {
   width: number;
   height: number;
   /** Missing if the camera is not meant to be analysed. */
-  detect: { state: "connecting" | "running" | "waiting"; error: string | null; zones: string[]; /** When there was motion for the last time, 0 for never. */ motion_ms: number; /** What it sees right now. */ present: ObjectName[] } | null;
+  detect: { state: "connecting" | "running" | "waiting"; error: string | null; zones: string[]; /** What is looked for. */ objects: ObjectName[]; /** When there was motion for the last time, 0 for never. */ motion_ms: number; /** What it sees right now. */ present: ObjectName[] } | null;
 }
 
 /** Something the analysis has found. */
