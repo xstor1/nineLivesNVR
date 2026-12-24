@@ -2645,4 +2645,40 @@ mod tests {
             400
         );
     }
+
+    #[tokio::test]
+    async fn go2rtc_answers_nobody_else() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let asked = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = vec![0; 4096];
+            let length = stream.read(&mut request).await.unwrap();
+            stream.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await.unwrap();
+            String::from_utf8_lossy(&request[..length]).into_owned()
+        });
+        let f = Fixture::new(&format!("[api]\ngo2rtc='http://127.0.0.1:{port}'\n"));
+        let key = || {
+            let text = std::fs::read_to_string(f.dir.path().join("go2rtc.json")).unwrap();
+            let api = serde_json::from_str::<serde_json::Value>(&text).unwrap()["api"].take();
+            // Otherwise it lets everybody in who is on the same computer.
+            assert_eq!(api["local_auth"], true);
+            let part = |name: &str| api[name].as_str().unwrap().to_owned();
+            assert!(part("password").len() >= 32);
+            format!("{}:{}", part("username"), part("password"))
+        };
+        let save = json!({ "storage": { "keep_days": 9 } });
+        assert_eq!(ask(&f, "PATCH", "/api/settings", save).await.0, 200);
+        let first = key();
+        let request = asked.await.unwrap();
+        assert!(request.starts_with("POST /api/restart "), "{request}");
+        let login = base64::Engine::encode(&base64::prelude::BASE64_STANDARD, &first);
+        let header = format!("Authorization: Basic {login}\r\n");
+        assert!(request.contains(&header), "{request}");
+        // A new one each time would interrupt the live view for nothing.
+        let save = json!({ "storage": { "keep_days": 8 } });
+        assert_eq!(ask(&f, "PATCH", "/api/settings", save).await.0, 200);
+        assert_eq!(key(), first);
+    }
 }
