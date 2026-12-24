@@ -5,7 +5,7 @@ use std::fs::File;
 use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -117,6 +117,9 @@ pub struct Shared {
     unwritten_since: Mutex<Option<Instant>>,
     /// Somebody found damage in the index.
     index_damaged: AtomicBool,
+    /// The index has everything that begins before this time. It has all there is,
+    /// unless it is being filled from the disk.
+    complete_until_ms: AtomicI64,
     /// Asks retention to look for space at once.
     pub need_space: Signal,
     stop: AtomicBool,
@@ -138,6 +141,7 @@ impl Shared {
             settings_error: Mutex::default(),
             unwritten_since: Mutex::default(),
             index_damaged: AtomicBool::new(false),
+            complete_until_ms: AtomicI64::new(i64::MAX),
             need_space: Signal::default(),
             stop: AtomicBool::new(false),
             index_may_finish: AtomicBool::new(false),
@@ -158,9 +162,20 @@ impl Shared {
         self.stop.store(true, Ordering::SeqCst);
         self.need_space.raise();
     }
-    /// The index has to be filled from the disk.
+    /// The index is empty and has to be filled from the disk. Until then nobody
+    /// knows what is the oldest.
     pub fn compare_anew(&self) {
-        let _ = &self.root;
+        self.complete_until_ms.store(i64::MIN, Ordering::SeqCst);
+    }
+    pub fn compared_until(&self, ms: i64) {
+        // A comparison of an index that was complete before changes nothing.
+        self.complete_until_ms.fetch_max(ms, Ordering::SeqCst);
+    }
+    pub fn compared(&self) {
+        self.compared_until(i64::MAX);
+    }
+    pub fn complete_until_ms(&self) -> i64 {
+        self.complete_until_ms.load(Ordering::SeqCst)
     }
 
     pub fn stopping(&self) -> bool {
