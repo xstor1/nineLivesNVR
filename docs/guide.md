@@ -208,6 +208,9 @@ be limited to some cameras: press *All cameras* beside the name and choose. The 
 bedroom, neither live nor in recordings, events, searches or exports. Such a person also does not see whether you are at home,
 and nothing about the computer. Cameras you add later stay hidden until you choose them.
 
+Whoever logs in stays logged in on that device for 30 days, also after an update. *Log out* ends it there, and a new password
+ends it everywhere else.
+
 In `nvr.toml` it is `cameras = ["garden"]` below `role = "viewer"`. Messages and MQTT know nothing of this: whoever gets them
 sees what the rule sends.
 
