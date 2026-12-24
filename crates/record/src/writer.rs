@@ -996,4 +996,18 @@ pub(crate) mod tests {
         assert!(lock(&f.shared.cameras)[0].get().write_errors > 0);
         assert_eq!(lock(&f.shared.cameras)[0].get().error, None);
     }
+
+    #[test]
+    fn a_broken_disk_does_not_hold_up_the_end() {
+        let mut f = Fixture::new();
+        // No directory for the camera can be made there.
+        std::fs::write(f.dir.path().join("cam"), "").unwrap();
+        f.shared.stop();
+        let started = Instant::now();
+        f.play(80, 10);
+        f.writer.end_run();
+        assert!(f.segments().is_empty());
+        let took = started.elapsed();
+        assert!(took < Duration::from_secs(9), "{took:?}");
+    }
 }

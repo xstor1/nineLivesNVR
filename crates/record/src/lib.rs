@@ -393,4 +393,65 @@ mod tests {
         let ended = tokio::time::timeout(Duration::from_secs(5), task).await;
         assert!(ended.is_ok());
     }
+
+    /// Settings with this directory for the data, and a camera that is not there.
+    fn settings(dir: &Path, data: &str) -> (Config, Watch) {
+        let root = dir.join("rec");
+        for made in [&root, &dir.join(data)] {
+            std::fs::create_dir_all(made).unwrap();
+        }
+        let text = format!(
+            "[storage]\nrecordings='{}'\ndata='{}'\n\
+             [[camera]]\nname='a'\nmain='rtsp://127.0.0.1:1/'",
+            root.display(),
+            dir.join(data).display()
+        );
+        let file = dir.join(format!("{data}.toml"));
+        std::fs::write(&file, text).unwrap();
+        Watch::start(&file).unwrap()
+    }
+
+    #[tokio::test]
+    async fn recording_begins_without_an_index_and_gets_one_later() {
+        let dir = tempfile::tempdir().unwrap();
+        let (config, watch) = settings(dir.path(), "data");
+        // Neither missing nor damaged, but nothing that can be opened.
+        let path = config.storage.recorder_db();
+        std::fs::create_dir(&path).unwrap();
+        let check = async {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            std::fs::remove_dir(&path).unwrap();
+            let started = Instant::now();
+            loop {
+                let status = Index::open_read_only(&path).and_then(|i| i.recorder_status());
+                if let Ok(Some(status)) = status {
+                    return status;
+                }
+                assert!(started.elapsed() < Duration::from_secs(30), "no index");
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        };
+        tokio::select! {
+            ended = run(config, watch, None) => panic!("it ended: {ended:?}"),
+            status = check => assert!(status.heartbeat_ms > 0),
+        }
+    }
+
+    #[tokio::test]
+    async fn two_recorders_do_not_share_the_recordings() {
+        let dir = tempfile::tempdir().unwrap();
+        let (config, watch) = settings(dir.path(), "one");
+        let second = async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let (config, watch) = settings(dir.path(), "two");
+            tokio::time::timeout(Duration::from_secs(5), run(config, watch, None)).await
+        };
+        tokio::select! {
+            ended = run(config, watch, None) => panic!("it ended: {ended:?}"),
+            second = second => {
+                let refused = second.expect("it runs").unwrap_err().to_string();
+                assert!(refused.contains("another recorder"), "{refused}");
+            }
+        }
+    }
 }
