@@ -1,6 +1,6 @@
 /** Numbers and lines of the page about the computer. */
 
-import type { Series, System } from "./api.ts";
+import type { Losses, Series, System } from "./api.ts";
 import { size } from "./storage.ts";
 
 /** What is not known is a dash everywhere. */
@@ -55,4 +55,55 @@ export function lines(values: Series, max: number): { line: string; area: string
     area += `M${left} 100L${points.join("L")}L${right} 100Z`;
   }
   return { line, area };
+}
+
+/** Fewer common times say nothing. */
+const FEWEST = 3;
+/** So rarely may chance alone put the losses of two cameras at the same times. */
+const CHANCE = 0.001;
+
+/**
+ * How likely `common` or more of `all` steps are the same if two cameras lose
+ * something in `a` and `b` of them and have nothing to do with each other.
+ */
+export function byChance(all: number, a: number, b: number, common: number): number {
+  // In how many ways k can be chosen from n, as a logarithm: the numbers are large.
+  const ways = (n: number, k: number): number => {
+    let sum = 0;
+    for (let i = 1; i <= k; i++) sum += Math.log((n - k + i) / i);
+    return sum;
+  };
+  let sum = 0;
+  for (let k = Math.max(common, a + b - all); k <= Math.min(a, b); k++) {
+    sum += Math.exp(ways(a, k) + ways(all - a, b - k) - ways(all, b));
+  }
+  return Math.min(sum, 1);
+}
+
+/** Groups of cameras that lose packets at the same times, so probably for the same reason. */
+export function sharing(cameras: Losses["cameras"]): string[][] {
+  const steps = cameras.map((c) => c.lost.flatMap((n, i) => (n ? [i] : [])));
+  const groups: Set<number>[] = [];
+  for (let i = 0; i < cameras.length; i++) {
+    for (let j = i + 1; j < cameras.length; j++) {
+      const [a, b, all] = [steps[i] ?? [], steps[j] ?? [], cameras[i]?.lost.length ?? 0];
+      const common = a.filter((s) => b.includes(s)).length;
+      if (common < FEWEST || byChance(all, a.length, b.length, common) > CHANCE) continue;
+      // Who shares with one of a group belongs to it.
+      const found = groups.filter((g) => g.has(i) || g.has(j));
+      for (const g of found) groups.splice(groups.indexOf(g), 1);
+      groups.push(new Set([i, j, ...found.flatMap((g) => [...g])]));
+    }
+  }
+  return groups.map((g) => [...g].toSorted((a, b) => a - b).map((i) => cameras[i]?.title ?? ""));
+}
+
+/** What to look at, for each group. */
+export function advice(cameras: Losses["cameras"]): string[] {
+  const list = new Intl.ListFormat("en-GB");
+  return sharing(cameras).map((group) =>
+    group.length > 2 && group.length > cameras.length / 2
+      ? "Most cameras lose packets at the same times. Look at the network connection of this computer, and at how busy it was."
+      : `${list.format(group)} lose packets at the same times. Look at what only they share: a switch, a cable or a wireless link.`,
+  );
 }

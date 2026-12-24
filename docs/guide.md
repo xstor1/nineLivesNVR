@@ -228,6 +228,8 @@ yet with a running Home Assistant.
 ## Measurements
 
 The page *System* shows processor, memory, disks, graphics card and every camera over the last day.
+It also shows in which half hours each camera lost packets. If some cameras lose them at the same times, it names them:
+what only they share, such as a switch or a wireless link, is then the first thing to look at.
 `http://localhost:8080/metrics` has the same for Prometheus; if there is a login, use it as `basic_auth`.
 
 ## When something does not work

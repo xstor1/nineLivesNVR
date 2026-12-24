@@ -424,6 +424,20 @@ impl Index {
             .query_row(params![camera, since_ms], |r| r.get(0))
     }
 
+    /// The same in steps of time, as pairs of the number of the step and the packets.
+    /// Steps without a loss are left out.
+    pub fn lost_by(&self, camera: &str, since_ms: i64, step_ms: i64) -> Result<Vec<(i64, i64)>> {
+        let sql = "SELECT (start_ms - ?2) / ?3 AS step, SUM(lost_packets) FROM segment \
+                   WHERE camera = ?1 AND start_ms >= ?2 AND lost_packets > 0 \
+                   GROUP BY step ORDER BY step";
+        self.conn
+            .prepare_cached(sql)?
+            .query_map(params![camera, since_ms, step_ms], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?
+            .collect()
+    }
+
     fn save_status_row(&self, name: &str, status: &impl Serialize) -> Result<()> {
         let json = serde_json::to_string(status)
             .map_err(|e| Error::ToSqlConversionFailure(Box::new(e)))?;
@@ -571,6 +585,10 @@ mod tests {
         let (_dir, i) = index(&[lost(100, 7), lost(110, 20), lost(120, 3)]);
         assert_eq!(i.lost("a", 110_000).unwrap(), 23);
         assert_eq!(i.lost("b", 0).unwrap(), 0);
+        let steps = |since_ms| i.lost_by("a", since_ms, 20_000).unwrap();
+        assert_eq!(steps(100_000), [(0, 27), (1, 3)]);
+        assert_eq!(steps(60_000), [(2, 27), (3, 3)]);
+        assert_eq!(i.lost_by("b", 0, 20_000).unwrap(), []);
     }
 
     #[test]

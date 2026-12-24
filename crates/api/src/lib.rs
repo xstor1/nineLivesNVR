@@ -659,6 +659,7 @@ fn router(config: Config, place: Place, web: &FilePath) -> Result<(Router, Share
         )
         .route("/api/storage", get(storage::storage))
         .route("/api/system", get(system::system))
+        .route("/api/system/losses", get(system::losses))
         .route("/api/cameras/{camera}/areas", get(areas))
         .route("/api/cameras/{camera}/motion", get(found::motion))
         .route(
@@ -886,6 +887,36 @@ mod tests {
         let closed = Fixture::new(&with_user());
         let answer = closed.get("/api/system?minutes=60").await;
         assert_eq!(answer.status, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn losses_are_told_by_the_half_hour() {
+        let f = Fixture::new("");
+        let mut index = Index::open(&f.app.config().storage.recorder_db()).unwrap();
+        let at = |ago_min: i64, lost_packets| Segment {
+            camera: "cam".into(),
+            start_ms: now_ms() - ago_min * 60_000,
+            lost_packets,
+            ..Segment::default()
+        };
+        index
+            .save([&at(0, 5), &at(180, 7), &at(300, 0), &at(3000, 9)])
+            .unwrap();
+        let answer = f.get("/api/system/losses").await;
+        assert_eq!(answer.status, StatusCode::OK);
+        let found: serde_json::Value = serde_json::from_str(&answer.body).unwrap();
+        assert_eq!(found["step_ms"], 1_800_000);
+        assert_eq!(found["from_ms"].as_i64().unwrap() % 1_800_000, 0);
+        let camera = &found["cameras"][0];
+        assert_eq!(
+            (&camera["name"], &camera["title"]),
+            (&json!("cam"), &json!("Gate"))
+        );
+        let lost: Vec<_> = camera["lost"].as_array().unwrap().iter().collect();
+        assert_eq!(lost.len(), 48);
+        // The last one is the half hour that is not over.
+        assert_eq!((lost[47], lost[41]), (&json!(5), &json!(7)));
+        assert_eq!(lost.iter().filter(|n| ***n == json!(0)).count(), 46);
     }
 
     #[tokio::test]
@@ -2248,6 +2279,7 @@ mod tests {
         for uri in [
             "/api/storage",
             "/api/system?minutes=60",
+            "/api/system/losses",
             "/api/faces/1",
             "/metrics",
             "/api/new",

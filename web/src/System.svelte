@@ -3,9 +3,8 @@
   import { getSystem, type Series, type System } from "./api.ts";
   import Chart from "./Chart.svelte";
   import Header from "./Header.svelte";
-  import Icon from "./Icon.svelte";
+  import Losses from "./Losses.svelte";
   import { bytes, ceiling, count, facts, megabits, percent, rate, skipped, speed } from "./system.ts";
-
 
   const WINDOWS = [
     [60, "1 hour"],
@@ -142,7 +141,7 @@
       <tbody>
         {#each system.processes as p (p.name)}
           <tr>
-            <th scope="row">{PROCESSES[p.name]}{#if !p.running}<span class="red"> does not run</span>{/if}</th>
+            <th scope="row">{PROCESSES[p.name]}{#if !p.running}{" "}<span class="red">does not run</span>{/if}</th>
             <td class="digits">{percent(p.cpu)}</td>
             <td class="digits">{bytes(p.memory_bytes)}</td>
           </tr>
@@ -184,6 +183,8 @@
     </div>
     <p class="small mute">Skipped are pictures that detection had no time for. Recording is not affected by it.</p>
   </section>
+
+  <Losses />
 {/if}
 
 <style>
@@ -272,6 +273,10 @@
     th,
     td {
       padding-left: 8px;
+    }
+    /* A part that does not run says so behind its name. */
+    section > table tbody th {
+      white-space: normal;
     }
   }
 </style>
