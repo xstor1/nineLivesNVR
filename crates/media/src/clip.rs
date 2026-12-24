@@ -225,7 +225,8 @@ fn gather(
             Err(e) => return Err(e),
         };
         let connected = previous.is_some_and(|p| p.continues_in(segment));
-        let Some(found) = frames(&opened, segment, file)? else {
+        // One bad place on the disk must not cost all the others.
+        let Some(found) = frames(&opened, segment, file).unwrap_or(None) else {
             previous = None;
             missing_ms += wanted_ms.max(0);
             continue;
@@ -874,6 +875,22 @@ mod tests {
             std::fs::write(&list[1].0, &good[..n]).unwrap();
             let _ = Clip::cut(&list, 0, 100_000).unwrap();
         }
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_does_not_cost_the_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let list = [
+            segment(dir.path(), 1000, 90_000, 1, b"a"),
+            segment(dir.path(), 2000, 180_000, 1, b"a"),
+            segment(dir.path(), 3000, 270_000, 1, b"a"),
+        ];
+        // It can be opened, but reading fails, as from a bad place on the disk.
+        std::fs::remove_file(&list[1].0).unwrap();
+        std::fs::create_dir(&list[1].0).unwrap();
+        let clip = Clip::cut(&list, 0, 100_000).unwrap().unwrap();
+        assert_eq!((clip.start_ms, clip.end_ms), (1000, 4000));
+        assert_eq!(clip.missing_ms, 1000);
     }
 
     #[test]

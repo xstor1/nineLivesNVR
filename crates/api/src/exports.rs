@@ -32,6 +32,7 @@ use tower::ServiceExt;
 use tower_http::services::ServeFile;
 use tracing::{info, warn};
 
+use crate::clip::Stopped;
 use crate::login::Sight;
 use crate::{DAY_MS, Failure, NOT_FOUND, Period, Shared, check_camera, clip, now_ms, playlist};
 
@@ -40,6 +41,8 @@ const LONGEST_NAME: usize = 100;
 const MOST_WAITING: usize = 20;
 /// Never filled up by exports, so that the recorder has time to make room.
 const LEFT_FREE: u64 = 1_000_000_000;
+/// More files than this that cannot be read are not single accidents.
+const MOST_UNREAD: usize = 20;
 const PICTURES: [&str; 2] = ["jpg", "webp"];
 
 const BAD_NAME: Failure = Failure(StatusCode::BAD_REQUEST, "bad name");
@@ -389,6 +392,8 @@ async fn work(app: Shared, directory: PathBuf, id: String, job: Arc<Job>, parts:
 }
 
 type Broken = (&'static str, io::Error);
+const UNREADABLE: &str = "the recording cannot be read";
+const UNWRITTEN: &str = "it could not be written";
 
 async fn make(
     app: &Shared,
@@ -397,25 +402,70 @@ async fn make(
     job: &Arc<Job>,
     parts: Vec<Segment>,
 ) -> Result<(), Broken> {
-    const UNREADABLE: &str = "the recording cannot be read";
-    const UNWRITTEN: &str = "it could not be written";
     if job.cancelled.load(Ordering::Relaxed) {
         return Ok(());
     }
     let root = app.config().storage.recordings.clone();
-    let (from, to, speed) = (job.kept.start_ms, job.kept.end_ms, job.kept.speed);
     let damaged: Vec<_> = parts.iter().filter_map(Segment::damaged).collect();
-    let cut = move || {
-        let parts: Vec<_> = parts.into_iter().map(|s| (s.path(&root), s)).collect();
-        match speed {
-            Some(speed) => Clip::lapse(&parts, from, to, speed),
-            None => Clip::cut(&parts, from, to),
+    let mut parts: Vec<_> = parts.into_iter().map(|s| (s.path(&root), s)).collect();
+    let part = directory.join(format!("{id}.mp4.part"));
+    let mut unread = 0;
+    let kept = loop {
+        match try_once(app, directory, job, &damaged, parts.clone(), &part).await? {
+            Tried::Done(kept) => break kept,
+            Tried::Cancelled => return Ok(()),
+            // The tables at the beginning of the file are wrong without it, so
+            // everything begins again. An empty path is never found, and what was
+            // recorded then counts as missing.
+            Tried::Unread(path, e) => {
+                warn!("the export {id} goes on without {}: {e}", path.display());
+                unread += 1;
+                if unread > MOST_UNREAD {
+                    return Err((UNREADABLE, e));
+                }
+                for (p, _) in parts.iter_mut().filter(|(p, _)| *p == path) {
+                    *p = PathBuf::new();
+                }
+                // The next attempt needs the space.
+                let old = part.clone();
+                let removed = blocking(move || std::fs::remove_file(old)).await;
+                removed.map_err(|e| (UNWRITTEN, e))?;
+            }
         }
+    };
+    let (directory, id) = (directory.to_owned(), id.to_owned());
+    let finish = move || {
+        // The other way round a video that nobody can see could fill the disk.
+        write(&directory, &id, &kept)?;
+        std::fs::rename(part, directory.join(format!("{id}.mp4")))
+    };
+    blocking(finish).await.map_err(|e| (UNWRITTEN, e))
+}
+
+enum Tried {
+    Done(Kept),
+    Cancelled,
+    Unread(PathBuf, io::Error),
+}
+
+async fn try_once(
+    app: &Shared,
+    directory: &FilePath,
+    job: &Arc<Job>,
+    damaged: &[(i64, i64)],
+    parts: Vec<(PathBuf, Segment)>,
+    part: &FilePath,
+) -> Result<Tried, Broken> {
+    let (from, to, speed) = (job.kept.start_ms, job.kept.end_ms, job.kept.speed);
+    let cut = move || match speed {
+        Some(speed) => Clip::lapse(&parts, from, to, speed),
+        None => Clip::cut(&parts, from, to),
     };
     let clip = blocking(cut).await.map_err(|e| (UNREADABLE, e))?;
     let clip = clip.ok_or_else(|| (UNREADABLE, io::Error::other("nothing is left of it")))?;
     let bytes = clip.bytes();
     job.bytes.store(bytes, Ordering::Relaxed);
+    job.done.store(0, Ordering::Relaxed);
     let kept = Kept {
         start_ms: clip.start_ms,
         end_ms: clip.end_ms,
@@ -434,12 +484,11 @@ async fn make(
             io::ErrorKind::StorageFull.into(),
         ));
     }
-    let part = directory.join(format!("{id}.mp4.part"));
-    let new = part.clone();
+    let new = part.to_owned();
     let file = blocking(move || File::create(new)).await;
     let file = file.map_err(|e| (UNWRITTEN, e))?;
     let (step, watched) = (job.clone(), job.clone());
-    clip::copy(
+    let copied = clip::copy(
         clip,
         app.pace.clone(),
         file,
@@ -448,18 +497,13 @@ async fn make(
         },
         move || watched.cancelled.load(Ordering::Relaxed),
     )
-    .await
-    .map_err(|e| (UNWRITTEN, e))?;
-    if job.cancelled.load(Ordering::Relaxed) {
-        return Ok(());
+    .await;
+    match copied {
+        _ if job.cancelled.load(Ordering::Relaxed) => Ok(Tried::Cancelled),
+        Ok(()) => Ok(Tried::Done(kept)),
+        Err(Stopped::Unread(path, e)) => Ok(Tried::Unread(path, e)),
+        Err(Stopped::Unwritten(e)) => Err((UNWRITTEN, e)),
     }
-    let (directory, id) = (directory.to_owned(), id.to_owned());
-    let finish = move || {
-        // The other way round a video that nobody can see could fill the disk.
-        write(&directory, &id, &kept)?;
-        std::fs::rename(part, directory.join(format!("{id}.mp4")))
-    };
-    blocking(finish).await.map_err(|e| (UNWRITTEN, e))
 }
 
 #[derive(Deserialize)]
