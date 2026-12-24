@@ -4,6 +4,8 @@
 //! question get similar ones. Pictures wait in the database until there is time
 //! for that, so nothing is lost by a restart.
 
+use std::collections::HashMap;
+
 use rusqlite::TransactionBehavior::Immediate;
 use rusqlite::{params, params_from_iter};
 
@@ -17,6 +19,10 @@ const SCENE: f32 = 0.9;
 /// How much an example of what is not meant counts. Measured with a real home, see
 /// `examples/alike_quality.rs`; more or less than that finds less.
 const AGAINST: f32 = 0.5;
+/// How much the figure of a person counts beside what the model for searching sees, and
+/// how alike the figures of any two people are. Who was not looked at gets the latter.
+const FIGURE: f32 = 0.5;
+const STRANGERS: f32 = 0.5;
 
 /// A picture that waits.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,7 +47,7 @@ pub struct Examples {
 
 /// Numbers as bytes, with the scale in front. The loss is far below the
 /// differences between pictures.
-fn pack(vector: &[f32]) -> Vec<u8> {
+pub(crate) fn pack(vector: &[f32]) -> Vec<u8> {
     let largest = vector.iter().fold(0.0_f32, |most, v| most.max(v.abs()));
     let scale = if largest > 0.0 { largest / 127.0 } else { 1.0 };
     let mut bytes = scale.to_le_bytes().to_vec();
@@ -92,6 +98,22 @@ fn middle(vectors: &[Vec<f32>]) -> Option<Vec<f32>> {
     let length = sum.iter().map(|v| v * v).sum::<f32>().sqrt();
     (length > 0.0).then(|| sum.into_iter().map(|v| v / length).collect())
 }
+
+/// What is wanted without what is not. `None` without an example of what is wanted.
+fn between(wanted: &[Vec<f32>], other: &[Vec<f32>]) -> Option<Vec<f32>> {
+    let mut question = middle(wanted)?;
+    if let Some(other) = middle(other) {
+        let pairs = question.iter_mut().zip(&other);
+        pairs.for_each(|(q, o)| *q -= AGAINST * o);
+        // Examples for both sides that look the same leave nothing.
+        question = middle(&[question]).unwrap_or_default();
+    }
+    Some(question)
+}
+
+/// The numbers of the object of an event, and those of its figure.
+const LOOKS: &str = "SELECT data FROM vector WHERE event = ? AND NOT scene";
+const FIGURES: &str = "SELECT data FROM figure WHERE event = ?";
 
 impl Events {
     /// Vectors of different models cannot be compared. After a change all are
@@ -182,23 +204,44 @@ impl Events {
     /// `None` if no picture of what is wanted has been understood.
     pub fn alike(&self, filter: &Filter, by: &Examples) -> Result<Option<Vec<(Event, f32)>>> {
         // Every example counts the same, however many pictures there are of it.
-        let mut wanted = self.looks(&by.like)?;
+        let mut wanted = self.looks(LOOKS, &by.like)?;
         wanted.extend(by.look.clone());
-        let Some(mut question) = middle(&wanted) else {
+        let Some(question) = between(&wanted, &self.looks(LOOKS, &by.unlike)?) else {
             return Ok(None);
         };
-        if let Some(other) = middle(&self.looks(&by.unlike)?) {
-            let pairs = question.iter_mut().zip(&other);
-            pairs.for_each(|(q, o)| *q -= AGAINST * o);
-            // Examples for both sides that look the same leave nothing.
-            question = middle(&[question]).unwrap_or_default();
-        }
         self.closest(filter, &question, Some(by)).map(Some)
     }
 
+    /// How alike the figures of other people are to the examples, by event.
+    fn figures(&self, filter: &Filter, by: &Examples) -> Result<HashMap<i64, f32>> {
+        let mut found = HashMap::new();
+        if !self.has("figure")? {
+            return Ok(found);
+        }
+        let wanted = self.looks(FIGURES, &by.like)?;
+        let Some(question) = between(&wanted, &self.looks(FIGURES, &by.unlike)?) else {
+            return Ok(found);
+        };
+        let Some((terms, values)) = self.terms(filter)? else {
+            return Ok(found);
+        };
+        let sql = format!(
+            "SELECT figure.event, figure.data FROM figure \
+             JOIN event ON event.id = figure.event WHERE {terms}"
+        );
+        let mut statement = self.conn.prepare_cached(&sql)?;
+        let mut rows = statement.query(params_from_iter(values))?;
+        while let Some(row) = rows.next()? {
+            if let Some(score) = likeness(row.get_ref(1)?.as_blob()?, &question) {
+                let most: &mut f32 = found.entry(row.get(0)?).or_insert(score);
+                *most = most.max(score);
+            }
+        }
+        Ok(found)
+    }
+
     /// How each of these events looks, if somebody has looked.
-    fn looks(&self, ids: &[i64]) -> Result<Vec<Vec<f32>>> {
-        let sql = "SELECT data FROM vector WHERE event = ? AND NOT scene";
+    fn looks(&self, sql: &str, ids: &[i64]) -> Result<Vec<Vec<f32>>> {
         let mut statement = self.conn.prepare_cached(sql)?;
         let mut all = Vec::new();
         for id in ids {
@@ -244,6 +287,14 @@ impl Events {
             match best.last_mut() {
                 Some((last, most)) if *last == id => *most = most.max(score),
                 _ => best.push((id, score)),
+            }
+        }
+        if let Some(by) = by {
+            let figures = self.figures(filter, by)?;
+            if !figures.is_empty() {
+                for (id, score) in &mut best {
+                    *score += FIGURE * (figures.get(id).unwrap_or(&STRANGERS) - STRANGERS);
+                }
             }
         }
         best.sort_unstable_by(|a, b| b.1.total_cmp(&a.1).then(b.0.cmp(&a.0)));
@@ -393,6 +444,39 @@ mod tests {
         events.apply(&changes).unwrap();
         understand(&mut events, |_| Some(4));
         assert_eq!(ids(&events.find(&ALL, &towards(4)).unwrap()), [2, 1]);
+    }
+
+    #[test]
+    fn the_figure_of_a_person_decides_between_similar_events() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut events = open(&dir);
+        let mut changes: Vec<_> = (1..=5).map(|id| seen(id, "gate")).collect();
+        changes.extend((1..=5).map(|id| picture(id, false)));
+        events.apply(&changes).unwrap();
+        // To the model for searching everybody is the same.
+        understand(&mut events, |_| Some(5));
+        let find = |e: &Events, by: &Examples| ids(&e.alike(&ALL, by).unwrap().unwrap());
+        assert_eq!(find(&events, &like(&[1])), [5, 4, 3, 2]);
+        events
+            .figured(1, &[(1, towards(1)), (2, towards(1))])
+            .unwrap();
+        events
+            .figured(2, &[(1, towards(9)), (2, towards(1))])
+            .unwrap();
+        events.figured(3, &[(1, towards(2))]).unwrap();
+        events.figured(5, &[(1, towards(3))]).unwrap();
+        // The best moment counts, and who was not looked at is neither like nor unlike.
+        assert_eq!(find(&events, &like(&[1])), [2, 4, 5, 3]);
+        let not = Examples {
+            unlike: vec![5],
+            ..like(&[1])
+        };
+        assert_eq!(find(&events, &not), [2, 4, 3]);
+        // An example nobody has looked at compares as before.
+        assert_eq!(find(&events, &like(&[4])), [5, 3, 2, 1]);
+        // The web server may be newer than the analysis, which makes the table.
+        events.conn.execute("DROP TABLE figure", []).unwrap();
+        assert_eq!(find(&events, &like(&[1])), [5, 4, 3, 2]);
     }
 
     #[test]

@@ -125,7 +125,7 @@ pub struct SearchStatus {
     /// Thrown away because too many waited.
     pub dropped: u64,
     pub questions: u64,
-    /// Time the model spent on pictures.
+    /// Time spent on pictures and on the figures of people.
     pub seconds: f64,
 }
 

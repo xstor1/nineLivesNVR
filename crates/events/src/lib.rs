@@ -5,6 +5,7 @@
 //! the place in the recording.
 
 mod describe;
+mod figure;
 mod movement;
 mod overview;
 mod people;
@@ -171,6 +172,16 @@ const MIGRATIONS: &[&str] = &[
         places  BLOB    NOT NULL,
         PRIMARY KEY (camera, time_ms)
     ) WITHOUT ROWID;
+",
+    "
+    CREATE TABLE figure (
+        event   INTEGER NOT NULL,
+        time_ms INTEGER NOT NULL,
+        data    BLOB    NOT NULL,
+        PRIMARY KEY (event, time_ms)
+    ) WITHOUT ROWID;
+    CREATE TABLE figured (event INTEGER PRIMARY KEY);
+    CREATE TABLE figure_model (name TEXT NOT NULL);
 ",
 ];
 
@@ -631,6 +642,8 @@ impl Events {
             "DELETE FROM look WHERE event = ?",
             "DELETE FROM face WHERE event = ?",
             "DELETE FROM plate WHERE event = ?",
+            "DELETE FROM figure WHERE event = ?",
+            "DELETE FROM figured WHERE event = ?",
             "DELETE FROM event WHERE id = ?",
         ] {
             let mut statement = tx.prepare_cached(sql)?;
