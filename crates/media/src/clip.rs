@@ -451,7 +451,8 @@ fn fill_pauses<'a>(chunks: impl Iterator<Item = &'a mut Chunk>) {
             let pause = next - last.ms - i64::from(last.duration) / TICKS_PER_MS;
             if pause > PAUSE_MS {
                 let ticks = (next - last.ms).saturating_mul(TICKS_PER_MS);
-                last.duration = u32::try_from(ticks).unwrap_or(last.duration);
+                // More than 13 hours do not fit into the table.
+                last.duration = u32::try_from(ticks).unwrap_or(u32::MAX);
             }
         }
         before = chunk.frames.last_mut();
@@ -516,16 +517,36 @@ impl<'a> Track<'a> {
         self.chunks.iter().flat_map(|(_, c)| &c.frames)
     }
 
-    fn ticks(&self) -> u32 {
-        let ticks: u64 = self.frames().map(|f| u64::from(f.duration)).sum();
-        u32::try_from(ticks).unwrap_or(u32::MAX)
+    fn ticks(&self) -> u64 {
+        self.frames().map(|f| u64::from(f.duration)).sum()
     }
+}
+
+/// Whether a time needs the second version of a box, which has longer numbers. In
+/// the first one the largest number means that nobody knows.
+fn is_long(ticks: u64) -> bool {
+    ticks >= u64::from(u32::MAX)
+}
+
+fn put_times(o: &mut Vec<u8>, long: bool, times: &[u64]) {
+    for time in times {
+        if long {
+            o.extend_from_slice(&time.to_be_bytes());
+        } else {
+            put(o, &[u32::try_from(*time).unwrap_or(u32::MAX)]);
+        }
+    }
+}
+
+/// The first number of a box: its version, and flags.
+fn version(long: bool, flags: u32) -> u32 {
+    (u32::from(long) << 24) | flags
 }
 
 fn tables(entries: &[Entry], chunks: &[Chunk], start_ms: i64, first_byte: u64) -> Vec<u8> {
     let video = Track::new(Kind::Video, entries, chunks, first_byte);
     let sound = Track::new(Kind::Sound, entries, chunks, first_byte);
-    let made = u32::try_from(start_ms / 1000 + EPOCH_S).unwrap_or(0);
+    let made = u64::try_from(start_ms / 1000 + EPOCH_S).unwrap_or(0);
     let timescale = u32::try_from(TICKS_PER_S).unwrap_or(0);
 
     let mut out = Vec::with_capacity(4096 + 8 * video.frames().count());
@@ -534,7 +555,11 @@ fn tables(entries: &[Entry], chunks: &[Chunk], start_ms: i64, first_byte: u64) -
     });
     boxed(&mut out, b"moov", |o| {
         boxed(o, b"mvhd", |o| {
-            put(o, &[0, made, made, timescale, video.ticks()]);
+            let long = is_long(video.ticks());
+            put(o, &[version(long, 0)]);
+            put_times(o, long, &[made, made]);
+            put(o, &[timescale]);
+            put_times(o, long, &[video.ticks()]);
             put(o, &[0x0001_0000, 0x0100_0000, 0, 0]);
             put(o, &mp4::MATRIX);
             put(o, &[0, 0, 0, 0, 0, 0, 3]);
@@ -542,23 +567,28 @@ fn tables(entries: &[Entry], chunks: &[Chunk], start_ms: i64, first_byte: u64) -
         put_track(o, &video, made, 0);
         if let Some(first) = sound.frames().next() {
             let late = (first.ms - start_ms).max(0).saturating_mul(TICKS_PER_MS);
-            put_track(o, &sound, made, u32::try_from(late).unwrap_or(0));
+            put_track(o, &sound, made, u64::try_from(late).unwrap_or(0));
         }
     });
     out
 }
 
 /// `late` is how long after the beginning of the clip the track begins.
-fn put_track(o: &mut Vec<u8>, track: &Track, made: u32, late: u32) {
+fn put_track(o: &mut Vec<u8>, track: &Track, made: u64, late: u64) {
     let timescale = u32::try_from(TICKS_PER_S).unwrap_or(0);
     let ticks = track.ticks();
     let whole = ticks.saturating_add(late);
+    let long = is_long(whole);
     let width = track.entries.iter().map(|e| e.width).max().unwrap_or(0);
     let height = track.entries.iter().map(|e| e.height).max().unwrap_or(0);
     boxed(o, b"trak", |o| {
         boxed(o, b"tkhd", |o| {
             let (number, volume) = (track.kind.number(), track.kind.volume());
-            put(o, &[3, made, made, number, 0, whole, 0, 0, 0, volume]);
+            put(o, &[version(long, 3)]);
+            put_times(o, long, &[made, made]);
+            put(o, &[number, 0]);
+            put_times(o, long, &[whole]);
+            put(o, &[0, 0, 0, volume]);
             put(o, &mp4::MATRIX);
             put(o, &[width, height]);
         });
@@ -566,14 +596,23 @@ fn put_track(o: &mut Vec<u8>, track: &Track, made: u32, late: u32) {
             boxed(o, b"edts", |o| {
                 boxed(o, b"elst", |o| {
                     // Nothing for a while, then everything from the beginning.
-                    put(o, &[0, 2, late, u32::MAX, 0x0001_0000]);
-                    put(o, &[ticks, 0, 0x0001_0000]);
+                    put(o, &[version(long, 0), 2]);
+                    put_times(o, long, &[late]);
+                    put(o, if long { &[u32::MAX; 2] } else { &[u32::MAX] });
+                    put(o, &[0x0001_0000]);
+                    put_times(o, long, &[ticks, 0]);
+                    put(o, &[0x0001_0000]);
                 });
             });
         }
         boxed(o, b"mdia", |o| {
             boxed(o, b"mdhd", |o| {
-                put(o, &[0, made, made, timescale, ticks, 0x55c4_0000])
+                let long = is_long(ticks);
+                put(o, &[version(long, 0)]);
+                put_times(o, long, &[made, made]);
+                put(o, &[timescale]);
+                put_times(o, long, &[ticks]);
+                put(o, &[0x55c4_0000]);
             });
             mp4::handler(o, track.kind);
             boxed(o, b"minf", |o| {
