@@ -109,6 +109,8 @@ Whether and what you may record, and how you have to tell people, depends on whe
 
 ## Help and development
 
+- **A camera does not work?** [Tell us which one](https://github.com/xstor1/nineLivesNVR/issues/new?template=camera.yml).
+  Only the cameras of one home could be tried, so every report helps.
 - Questions and mistakes: [issues](https://github.com/xstor1/nineLivesNVR/issues). Weak spots in security:
   [SECURITY.md](SECURITY.md).
 - How it is built and how to change it: [CONTRIBUTING.md](CONTRIBUTING.md), and [AGENTS.md](AGENTS.md) for coding agents.
