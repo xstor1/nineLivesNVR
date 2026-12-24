@@ -180,6 +180,26 @@ mod tests {
     }
 
     #[test]
+    fn one_late_key_frame_is_forgiven() {
+        let mut still = Still::new(true);
+        still.next(key());
+        for _ in 0..=MOST_PIECES {
+            still.next(other());
+        }
+        assert!(still.is_rare());
+        for _ in 0..3 {
+            assert!(still.is_rare(), "it may only have moved for a moment");
+            still.next(key());
+            for _ in 0..100 {
+                still.next(other());
+            }
+        }
+        still.next(key());
+        assert!(!still.is_rare());
+        assert!(still.next(other()).is_empty());
+    }
+
+    #[test]
     fn a_camera_with_rare_key_frames_moves_all_the_time() {
         let mut still = Still::new(true);
         assert_eq!(still.next(key()), [key()]);

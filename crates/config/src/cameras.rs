@@ -740,6 +740,18 @@ mod tests {
     }
 
     #[test]
+    fn a_short_password_is_hidden_too() {
+        assert_eq!(
+            shown("http://h/flv?user=1&password=123&channel=1"),
+            "http://h/flv?user=[hidden]&password=[hidden]&channel=1"
+        );
+        assert_eq!(
+            shown("rtsp://h/user=admin_password=888_channel=1_stream=0.sdp"),
+            "rtsp://h/user=[hidden]_password=[hidden]_channel=1_stream=0.sdp"
+        );
+    }
+
+    #[test]
     fn a_password_stays_with_its_device() {
         let (_dir, path) = start(GATE);
         let settings = Settings::open(&path).unwrap();

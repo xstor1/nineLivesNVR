@@ -647,7 +647,10 @@ impl Describer {
             .new_agent();
         while !self.stopping() {
             // Problems with the database are temporary or are solved by the store.
-            if let Err(e) = self.work(|question| self.ask(&agent, question)) {
+            if let Err(e) = self.work(
+                |event| self.sharp(event),
+                |question| self.ask(&agent, question),
+            ) {
                 warn!("cannot describe events: {e:#}");
                 self.sleep(Duration::from_secs(10));
             }
@@ -714,7 +717,11 @@ impl Describer {
     }
 
     /// Returns when the database was replaced or the process ends.
-    fn work(&self, ask: impl Fn(&Value) -> Result<String, Trouble>) -> Result<()> {
+    fn work(
+        &self,
+        sharp: impl Fn(&Event) -> Option<[Vec<u8>; 2]>,
+        ask: impl Fn(&Value) -> Result<String, Trouble>,
+    ) -> Result<()> {
         let same = same_file(&self.path)?;
         let mut events = Events::open(&self.path)?;
         let crashed = self.doing.swap(0, Ordering::Relaxed);
@@ -733,8 +740,8 @@ impl Describer {
                 continue;
             };
             self.doing.store(event.id, Ordering::Relaxed);
-            let sharp = self.sharp(&event);
-            let pictures = chosen(&sights, sharp.as_ref());
+            let picture = sharp(&event);
+            let pictures = chosen(&sights, picture.as_ref());
             let question = question(self.settings.model.as_deref(), &pictures);
             let started = Instant::now();
             let answer = ask(&question)
@@ -1131,21 +1138,24 @@ mod tests {
         let stop = || describer.stop.store(true, Ordering::Relaxed);
         let errors = RefCell::new(Vec::new());
         describer
-            .work(|_| {
-                asked.set(asked.get() + 1);
-                let error = lock(&describer.state.analyzer).describe.error.clone();
-                errors.borrow_mut().push(error);
-                match asked.get() {
-                    // The newest comes first and is refused.
-                    1 => Err(Trouble::Useless(anyhow!("no"))),
-                    2 => Err(Trouble::Broke(anyhow!("crash"))),
-                    3 => Ok(said("A bag.", "thing")),
-                    _ => {
-                        stop();
-                        Err(Trouble::Away(anyhow!("away")))
+            .work(
+                |_| None,
+                |_| {
+                    asked.set(asked.get() + 1);
+                    let error = lock(&describer.state.analyzer).describe.error.clone();
+                    errors.borrow_mut().push(error);
+                    match asked.get() {
+                        // The newest comes first and is refused.
+                        1 => Err(Trouble::Useless(anyhow!("no"))),
+                        2 => Err(Trouble::Broke(anyhow!("crash"))),
+                        3 => Ok(said("A bag.", "thing")),
+                        _ => {
+                            stop();
+                            Err(Trouble::Away(anyhow!("away")))
+                        }
                     }
-                }
-            })
+                },
+            )
             .unwrap();
         assert_eq!(errors.take(), [None, None, Some("crash".into()), None]);
         let status = lock(&describer.state.analyzer).describe.clone();
@@ -1169,25 +1179,28 @@ mod tests {
         let asked = Cell::new(0);
         let more = RefCell::new(Events::open(&describer.path).unwrap());
         describer
-            .work(|_| {
-                asked.set(asked.get() + 1);
-                match asked.get() {
-                    1 | 3 => {
-                        let newer = event(10 + asked.get());
-                        more.borrow_mut().apply(&newer).unwrap();
-                        Err(Trouble::Broke(anyhow!("crash")))
+            .work(
+                |_| None,
+                |_| {
+                    asked.set(asked.get() + 1);
+                    match asked.get() {
+                        1 | 3 => {
+                            let newer = event(10 + asked.get());
+                            more.borrow_mut().apply(&newer).unwrap();
+                            Err(Trouble::Broke(anyhow!("crash")))
+                        }
+                        2 | 4 => Ok(said("A dog.", "dog")),
+                        5 => {
+                            more.borrow_mut().apply(&event(20)).unwrap();
+                            Err(Trouble::Broke(anyhow!("crash")))
+                        }
+                        _ => {
+                            describer.stop.store(true, Ordering::Relaxed);
+                            Err(Trouble::Away(anyhow!("away")))
+                        }
                     }
-                    2 | 4 => Ok(said("A dog.", "dog")),
-                    5 => {
-                        more.borrow_mut().apply(&event(20)).unwrap();
-                        Err(Trouble::Broke(anyhow!("crash")))
-                    }
-                    _ => {
-                        describer.stop.store(true, Ordering::Relaxed);
-                        Err(Trouble::Away(anyhow!("away")))
-                    }
-                }
-            })
+                },
+            )
             .unwrap();
         assert_eq!(events.undescribed_count().unwrap(), 1, "the last one");
         assert_eq!(lock(&describer.state.analyzer).describe.failed, 1);
@@ -1203,14 +1216,17 @@ mod tests {
         }
         let errors = RefCell::new(Vec::new());
         describer
-            .work(|_| {
-                let error = lock(&describer.state.analyzer).describe.error.is_some();
-                errors.borrow_mut().push(error);
-                if errors.borrow().len() == 6 {
-                    describer.stop.store(true, Ordering::Relaxed);
-                }
-                Err(Trouble::Useless(anyhow!("no")))
-            })
+            .work(
+                |_| None,
+                |_| {
+                    let error = lock(&describer.state.analyzer).describe.error.is_some();
+                    errors.borrow_mut().push(error);
+                    if errors.borrow().len() == 6 {
+                        describer.stop.store(true, Ordering::Relaxed);
+                    }
+                    Err(Trouble::Useless(anyhow!("no")))
+                },
+            )
             .unwrap();
         assert_eq!(errors.take(), [false, false, false, false, false, true]);
     }
@@ -1264,5 +1280,27 @@ mod tests {
         let requests = thread.join().unwrap();
         assert!(requests[0].starts_with("POST /v1/chat/completions HTTP/1.1\r\n"));
         assert!(matches!(ask(), Err(Trouble::Away(_))), "nobody is there");
+    }
+
+    #[test]
+    fn a_picture_is_cut_out_once_however_long_nobody_answers() {
+        let dir = tempfile::tempdir().unwrap();
+        let describer = describer(&dir, "");
+        let mut events = Events::open(&describer.path).unwrap();
+        events.apply(&event(1)).unwrap();
+        let (cut, asked) = (Cell::new(0), Cell::new(0));
+        let sharp = |_: &Event| {
+            cut.set(cut.get() + 1);
+            None
+        };
+        let away = |_: &Value| {
+            asked.set(asked.get() + 1);
+            if asked.get() == 2 {
+                describer.stop.store(true, Ordering::Relaxed);
+            }
+            Err(Trouble::Away(anyhow!("nobody is there")))
+        };
+        describer.work(sharp, away).unwrap();
+        assert_eq!((asked.get(), cut.get()), (2, 1));
     }
 }
