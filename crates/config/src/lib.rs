@@ -204,6 +204,10 @@ impl Storage {
     pub fn seen_file(&self) -> PathBuf {
         self.data.join("seen.json")
     }
+    /// Who is logged in, without anything that would let somebody in.
+    pub fn sessions_file(&self) -> PathBuf {
+        self.data.join("sessions.json")
+    }
     /// Whether people are at home, and until when messages rest.
     pub fn mode_file(&self) -> PathBuf {
         self.data.join("mode.json")

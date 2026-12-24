@@ -77,7 +77,7 @@ pub struct Logins {
 }
 
 impl Logins {
-    pub fn new(users: Vec<User>, https: bool) -> Result<Self> {
+    pub fn new(users: Vec<User>, https: bool, _path: std::path::PathBuf) -> Result<Self> {
         Ok(Self {
             decoy: hash_password("nobody")?,
             users: Mutex::new(users),
@@ -256,14 +256,78 @@ mod tests {
         map
     }
 
-    fn logins() -> Logins {
-        let user = User {
+    fn eva(password: &str) -> User {
+        User {
             name: "eva".into(),
-            password_hash: Secret::new(hash_password("správné heslo").unwrap()),
+            password_hash: Secret::new(hash_password(password).unwrap()),
             role: Role::Admin,
             cameras: None,
-        };
-        Logins::new(vec![user], true).unwrap()
+        }
+    }
+
+    /// Nothing can be written there, which must not matter.
+    fn logins() -> Logins {
+        let nowhere = "/proc/nowhere/sessions.json".into();
+        Logins::new(vec![eva("správné heslo")], true, nowhere).unwrap()
+    }
+
+    fn sent_by_browser(cookie: &str) -> HeaderMap {
+        headers(&[("cookie", cookie.split(';').next().unwrap())])
+    }
+
+    #[test]
+    fn logins_outlive_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("sessions.json");
+        let users = vec![eva("správné heslo")];
+        let start = || Logins::new(users.clone(), true, file.clone()).unwrap();
+
+        let before = start();
+        let phone = sent_by_browser(&before.open("eva").unwrap());
+        let tablet = sent_by_browser(&before.open("eva").unwrap());
+        drop(before);
+        let after = start();
+        assert_eq!(after.user(&phone).as_deref(), Some("eva"));
+        assert_eq!(after.user(&tablet).as_deref(), Some("eva"));
+        after.close(&phone);
+        let later = start();
+        assert!(later.user(&phone).is_none() && later.user(&tablet).is_some());
+
+        // Whoever reads the file cannot log in with it.
+        let text = std::fs::read_to_string(&file).unwrap();
+        let sent = token(&tablet).unwrap();
+        assert!(!text.contains(sent) && !text.contains("argon2"), "{text}");
+        let known: serde_json::Value = serde_json::from_str(&text).unwrap();
+        for name in known.as_object().unwrap().keys() {
+            let guess = headers(&[("cookie", &format!("session={name}"))]);
+            assert!(later.user(&guess).is_none());
+        }
+    }
+
+    #[test]
+    fn a_restart_lets_nobody_in_who_should_be_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("sessions.json");
+        let users = vec![eva("správné heslo")];
+        let start = |users: &[User]| Logins::new(users.to_vec(), true, file.clone()).unwrap();
+        let phone = sent_by_browser(&start(&users).open("eva").unwrap());
+        assert!(start(&users).user(&phone).is_some());
+        let text = std::fs::read_to_string(&file).unwrap();
+
+        // Her password was changed by hand while nothing was running.
+        assert!(start(&[eva("jiné heslo")]).user(&phone).is_none());
+        // She was removed.
+        assert!(start(&[]).user(&phone).is_none());
+        // It was too long ago.
+        let mut old: serde_json::Value = serde_json::from_str(&text).unwrap();
+        for session in old.as_object_mut().unwrap().values_mut() {
+            session["expires_ms"] = 1.into();
+        }
+        std::fs::write(&file, old.to_string()).unwrap();
+        assert!(start(&users).user(&phone).is_none());
+        // The file is damaged, so everybody has to log in again.
+        std::fs::write(&file, &text[..text.len() / 2]).unwrap();
+        assert!(start(&users).user(&phone).is_none());
     }
 
     #[test]
@@ -283,12 +347,6 @@ mod tests {
             headers(&[("cookie", cookie.split(';').next().unwrap())])
         };
         let (here, elsewhere) = (session("eva"), session("eva"));
-        let eva = |password| User {
-            name: "eva".into(),
-            password_hash: Secret::new(hash_password(password).unwrap()),
-            role: Role::Admin,
-            cameras: None,
-        };
         let users = vec![eva("jiné heslo")];
         l.set_users(users.clone(), Some(&here));
         assert!(l.user(&here).is_some() && l.user(&elsewhere).is_none());

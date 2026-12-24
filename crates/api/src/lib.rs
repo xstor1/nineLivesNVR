@@ -589,7 +589,11 @@ fn router(config: Config, place: Place, web: &FilePath) -> Result<(Router, Share
         place,
         changing: tokio::sync::Mutex::default(),
         trials: Semaphore::new(settings::MOST_TRIALS),
-        logins: Logins::new(config.api.user.clone(), config.api.https)?,
+        logins: Logins::new(
+            config.api.user.clone(),
+            config.api.https,
+            config.storage.sessions_file(),
+        )?,
         login_queue: Arc::new(Semaphore::new(1)),
         live: Arc::new(Semaphore::new(MAX_LIVE)),
         index: Database::new(config.storage.recorder_db(), Index::open_read_only),
