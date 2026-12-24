@@ -773,6 +773,7 @@ fn resume(track: &mut Track, left: Left, at: Taken, result: &mut Update) {
     }
     track.thumbnail_quality = left.thumbnail_quality;
     track.had_event = true;
+    let event_id = open.event.id;
     let event = &mut open.event;
     event.object = track.object();
     event.end_ms = None;
@@ -786,7 +787,12 @@ fn resume(track: &mut Track, left: Left, at: Taken, result: &mut Update) {
         open.last_point = point;
         result.changes.push(Change::Point(event.id, point));
     }
+    // It may be somebody else, so new pictures are kept as if it had just begun.
+    result.sights.push((event_id, Some(track.area)));
+    result.sights.push((event_id, None));
     open.saved_ms = at.mono_ms;
+    open.began_ms = at.mono_ms;
+    open.sights = 1;
     track.open = Some(open);
 }
 
