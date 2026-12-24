@@ -828,7 +828,7 @@ mod tests {
             ("A couple walks along the road.", Person),
             ("A couple of people wait.", Person),
         ] {
-            assert!(confirmed(text, "person", object), "{text} {object:?}");
+            assert!(confirmed(text, "thing", object), "{text} {object:?}");
         }
         // The kind is right and the text only names it more exactly.
         assert!(confirmed("A white truck drives past.", "car", Car));
