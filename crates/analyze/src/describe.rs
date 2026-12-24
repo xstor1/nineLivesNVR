@@ -520,6 +520,24 @@ mod tests {
         assert_eq!(judge("A grey cat is asleep.", "cat", Object::Cat), sure);
     }
 
+    #[test]
+    fn a_vehicle_is_no_doubt_about_a_car() {
+        let judge = |text, kind, object| {
+            let (d, instead) = understand(&said(text, kind), object).unwrap();
+            (d.confirmed, instead)
+        };
+        let (doubt, sure) = ((false, None), (true, None));
+        let text = "A red vehicle with a bright headlight is crossing a zebra crossing.";
+        for object in [Object::Car, Object::Truck, Object::Bus] {
+            assert_eq!(judge(text, "nothing", object), sure, "{object:?}");
+        }
+        // It says nothing about these.
+        assert_eq!(judge(text, "nothing", Object::Bicycle), doubt);
+        assert_eq!(judge(text, "nothing", Object::Person), doubt);
+        let shadow = "The shadow of a vehicle is on the road.";
+        assert_eq!(judge(shadow, "nothing", Object::Car), doubt);
+    }
+
     fn said(description: &str, kind: &str) -> String {
         let content = json!({ "description": description, "kind": kind });
         json!({ "choices": [{ "message": { "content": content.to_string() } }] }).to_string()
