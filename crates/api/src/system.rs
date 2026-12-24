@@ -154,7 +154,7 @@ fn read(file: &Path, columns: &[String], now_ms: i64) -> VecDeque<(i64, Values)>
 /// Amount per second between two counts. `None` if the counter began again.
 fn rate(now: u64, before: u64, ms: i64) -> Option<f64> {
     let more = now.checked_sub(before)?;
-    (ms > 0).then(|| more as f64 * 1000.0 / ms as f64)
+    (ms > 0).then_some(more as f64 * 1000.0 / ms as f64)
 }
 
 fn places(directories: Vec<(&'static str, PathBuf)>) -> Vec<Place> {

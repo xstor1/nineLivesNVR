@@ -33,6 +33,10 @@ the detection, and graphics cards with little memory are no obstacle.
   within the object counts, others who were seen at that moment are left out, and two similar faces give no name. The same
   holds for plates of cars that stand behind.
 - An event that goes on is looked at again, but only at moments not seen yet.
+- **A face without a name gets up to 11 more moments** once its event has ended, until it has one. Six had been the limit for
+  all, to spare the processor. These looks need a likeness of 0.30 instead of 0.25, because with the same limit nearly twice as
+  many unknown people got a name. In one home 28 instead of 22 of 52 people were recognised, 4 instead of 3 wrongly, with 40 %
+  more pictures to look at ([report](../reports/2026-12-24-names-for-faces.md#more-looks-for-a-face-without-a-name)).
 - **Names are kept apart from events**, in `known.db`, which only the web server writes. It holds pictures, not numbers,
   so another model needs no new ones. When a name is given or taken away, all faces of the past are compared again.
 - **What somebody says about a face is not questioned.** The numbers come from the event itself. They were first computed

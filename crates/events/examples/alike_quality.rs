@@ -111,7 +111,7 @@ impl Home {
                 sum += found / (rank + 1) as f32;
             }
         }
-        (found > 0.0).then(|| sum / found)
+        (found > 0.0).then_some(sum / found)
     }
 
     fn plain(&self) {

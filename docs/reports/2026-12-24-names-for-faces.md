@@ -69,14 +69,45 @@ copy while the analysis ran were gone within a second, their events stayed, and 
 Whether the 204 names were right is **not known**, nobody has looked. An attempt to tell from other faces of the same minutes
 failed: both people are often there together. New events with several faces were not measured with the new limit.
 
+## More looks for a face without a name
+
+Until now up to six moments of an event were looked at, and that was all, even if the face had no name and was clearer at
+another moment. Now up to 11 more follow once the event has ended, but only if there is a face, it has no name yet, and it
+is not one of the poorest. They stop as soon as it has one.
+
+Every further look is one more chance for a wrong name. So it was also measured what happens to somebody the program does not
+know: of the two people only one was known, and the other one was looked at. All with the recordings of the home, compared only
+with faces from other times. The first six looks need a likeness of 0.25 in every row.
+
+| further looks | 52 named by hand: right | wrong | the same 52 as unknown people: got a name | 130 without a name: got one |
+|---|---|---|---|---|
+| none | 22 | 3 | 10 | 39 |
+| 0.25, as the first ones | 33 | 4 | 18 | 62 |
+| **0.30, chosen** | **28** | **4** | **11** | **55** |
+| 0.35 | 24 | 4 | 10 | 49 |
+| 0.40 | 23 | 3 | 10 | 48 |
+
+With the same limit for all looks nearly twice as many unknown people would have got a name. With 0.30 it is one more, and more
+than half of the gain stays. If the further looks give no name, the face stays as it was after the first ones. Otherwise it
+would get its name at the next start, when all faces are compared again with 0.25.
+
+Then the finished program looked again at 120 events with a face from two days, on a private copy of the databases, once with
+the further looks and once without. **84 instead of 69 of 111 faces got a name**, none lost it and none got the other person's.
+After a restart it was the same. It looked at 823 instead of 587 pictures. One takes about 0.38 s, mostly to decode it.
+
+How many of the names that people did not give are right is not known.
+
 ## What this does not show
 
 - Two people, one home and 52 events are few. The limit was chosen on the same faces. The share of strangers was checked
   with an average from one half of them and the other half to compare, 20 times, for a limit of 0.3: 1.0 % instead of 0.8 %.
 - The names were given by the owner and not checked. A wrong one among them would look like a mistake of the program.
+- The two people are hard to tell apart for the model, so as unknown people they are a hard test. Real strangers in front of
+  these cameras were not measured.
 - The strangers are on photographs, not on pictures of security cameras. On those, more strangers got a name
   [before](2026-12-23-plates-and-faces.md), and this was not measured again.
-- **30 of 52 events still have no name.** Up to 16 moments of each event instead of 6 gave 28 right and 1 wrong name when both
-  sides had them. It takes about three times the work and was not built.
+- **20 of 52 events still have no name**, also with the further looks. Up to 16 moments for every event were tried
+  before, on both sides, which would have taken about three times the work. Looking more often only where it is needed takes
+  half as much again at most.
 
 The faces are private, so they and the scripts are not in the repository.
