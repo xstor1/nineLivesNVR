@@ -10,7 +10,7 @@ use events::{AnalyzerStatus, DetectState, DetectStatus, Events, Histogram};
 use index::{CameraStatus, Index, RecorderStatus, State as RecordState};
 
 use crate::login::Sight;
-use crate::{Failure, HEARTBEAT_MS, Shared, now_ms};
+use crate::{Connection, Failure, HEARTBEAT_MS, Shared, now_ms};
 
 /// Text in the format of Prometheus. A metric is written with all its series.
 struct Page {
@@ -394,17 +394,21 @@ fn analysis(p: &mut Page, now: i64, a: &AnalyzerStatus, cameras: &BTreeMap<Strin
 /// Programs cannot fill in a login form, so a name and password are also taken
 /// with the request itself.
 /// Tells what the sender may see.
-async fn allowed(app: &Shared, headers: &HeaderMap) -> Option<Sight> {
+async fn allowed(app: &Shared, connection: &Connection, headers: &HeaderMap) -> Option<Sight> {
     if !app.logins.required() || app.logins.user(headers).is_some() {
         return Some(app.logins.sight(headers));
     }
     let (name, password) = crate::login::basic(headers)?;
-    let right = crate::check_password(app, name.clone(), password).await == Some(true);
+    let right = crate::check_password(app, connection, name.clone(), password).await == Some(true);
     right.then(|| app.logins.sight_of(Some(&name)))
 }
 
-pub async fn metrics(State(app): State<Shared>, headers: HeaderMap) -> Response {
-    let Some(sight) = allowed(&app, &headers).await else {
+pub async fn metrics(
+    State(app): State<Shared>,
+    connection: Connection,
+    headers: HeaderMap,
+) -> Response {
+    let Some(sight) = allowed(&app, &connection, &headers).await else {
         let ask = [(header::WWW_AUTHENTICATE, "Basic realm=\"metrics\"")];
         return (ask, Failure(StatusCode::UNAUTHORIZED, "login required")).into_response();
     };

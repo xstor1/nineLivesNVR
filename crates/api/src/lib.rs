@@ -25,14 +25,16 @@ mod summary;
 mod system;
 mod turning;
 
+use std::collections::HashMap;
 use std::io;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path as FilePath, PathBuf};
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use axum::body::Body;
-use axum::extract::{DefaultBodyLimit, Path, Query, Request, State, WebSocketUpgrade};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Query, Request, State, WebSocketUpgrade};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -72,8 +74,12 @@ struct App {
     changing: tokio::sync::Mutex<()>,
     trials: Semaphore,
     logins: Logins,
+    /// The network can ask, whatever the settings say since the start.
+    reachable: bool,
     /// One password at a time: checking is expensive and guessing must be slow.
     login_queue: Arc<Semaphore>,
+    /// How many logins of one device wait for that.
+    logging_in: Mutex<HashMap<IpAddr, usize>>,
     live: Arc<Semaphore>,
     index: Arc<Database<Index>>,
     people: Arc<Database<events::People>>,
@@ -101,6 +107,11 @@ struct App {
 type Shared = Arc<App>;
 
 impl App {
+    fn logging_in(&self) -> MutexGuard<'_, HashMap<IpAddr, usize>> {
+        self.logging_in
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
     fn config(&self) -> Arc<Config> {
         let known = self.config.read();
         known.unwrap_or_else(PoisonError::into_inner).clone()
@@ -263,16 +274,64 @@ struct Credentials {
     password: config::Secret,
 }
 
+type Connection = Option<Extension<ConnectInfo<SocketAddr>>>;
+
+/// So many logins of one device may wait. With more it could take all turns, and
+/// nobody else would get in.
+const MOST_LOGINS: usize = 3;
+
+/// A login that waits or is being checked.
+struct LoggingIn {
+    app: Shared,
+    from: Option<IpAddr>,
+}
+
+impl LoggingIn {
+    fn begin(app: &Shared, connection: &Connection) -> Option<Self> {
+        let from = connection.as_ref();
+        let from = from.map(|Extension(ConnectInfo(peer))| peer.ip().to_canonical());
+        if let Some(from) = from {
+            let mut all = app.logging_in();
+            let count = all.entry(from).or_default();
+            if *count >= MOST_LOGINS {
+                return None;
+            }
+            *count += 1;
+        }
+        let app = app.clone();
+        Some(Self { app, from })
+    }
+}
+
+impl Drop for LoggingIn {
+    fn drop(&mut self) {
+        let Some(from) = self.from else { return };
+        let mut all = self.app.logging_in();
+        if let Some(count) = all.get_mut(&from) {
+            *count -= 1;
+            if *count == 0 {
+                all.remove(&from);
+            }
+        }
+    }
+}
+
 /// Checks one password at a time, because that is made expensive on purpose. A
 /// wrong one costs a second more. `None` if too many are waiting.
-async fn check_password(app: &Shared, name: String, password: config::Secret) -> Option<bool> {
+async fn check_password(
+    app: &Shared,
+    connection: &Connection,
+    name: String,
+    password: config::Secret,
+) -> Option<bool> {
+    let place = LoggingIn::begin(app, connection)?;
     let turn = app.login_queue.clone().acquire_owned();
     let turn = tokio::time::timeout(Duration::from_secs(10), turn).await;
     let turn = turn.ok()?.ok()?;
     let app = app.clone();
     // The turn belongs to the work: who hangs up early does not get another one.
     let check = move || {
-        let _turn = turn;
+        let _turn = (turn, place);
         let right = app.logins.check(&name, password.reveal());
         if !right {
             warn!("refused a login");
@@ -285,10 +344,11 @@ async fn check_password(app: &Shared, name: String, password: config::Secret) ->
 
 async fn log_in(
     State(app): State<Shared>,
+    connection: Connection,
     Json(given): Json<Credentials>,
 ) -> Result<Response, Failure> {
     let name = given.name.clone();
-    match check_password(&app, given.name, given.password).await {
+    match check_password(&app, &connection, given.name, given.password).await {
         Some(true) => {}
         Some(false) => return Err(Failure(StatusCode::UNAUTHORIZED, "wrong name or password")),
         None => return Err(Failure(StatusCode::TOO_MANY_REQUESTS, "too many attempts")),
@@ -598,7 +658,9 @@ fn router(config: Config, place: Place, web: &FilePath) -> Result<(Router, Share
             config.api.https,
             config.storage.sessions_file(),
         )?,
+        reachable: !config.api.listen.ip().is_loopback(),
         login_queue: Arc::new(Semaphore::new(1)),
+        logging_in: Mutex::default(),
         live: Arc::new(Semaphore::new(MAX_LIVE)),
         index: Database::new(config.storage.recorder_db(), Index::open_read_only),
         people: Database::new(config.storage.known_db(), events::People::open_read_only),
@@ -765,7 +827,7 @@ pub async fn run(config: Config, watch: Watch, place: Place, web: PathBuf) -> Re
     tokio::spawn(settings::follow(app.clone(), watch));
     tokio::spawn(notices::run(app.clone()));
     tokio::spawn(home::run(app.clone()));
-    let router = router.into_make_service_with_connect_info::<std::net::SocketAddr>();
+    let router = router.into_make_service_with_connect_info::<SocketAddr>();
     let listener = tokio::net::TcpListener::bind(address)
         .await
         .with_context(|| format!("cannot listen on {address}"))?;
@@ -2685,9 +2747,7 @@ mod tests {
                 .uri("/api/login")
                 .header("host", "nvr:8080")
                 .header("content-type", "application/json")
-                .extension(axum::extract::ConnectInfo(std::net::SocketAddr::from((
-                    from, 5000,
-                ))))
+                .extension(ConnectInfo(SocketAddr::from((from, 5000))))
                 .body(Body::from(format!(
                     "{{\"name\":\"eva\",\"password\":\"{password}\"}}"
                 )))

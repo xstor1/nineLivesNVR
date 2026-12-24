@@ -4,7 +4,7 @@
 //! It only acts when its opinion changes. Whoever switches by hand is obeyed
 //! until somebody comes or leaves, or until the next time in the plan.
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, UdpSocket};
 use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use tracing::{info, warn};
 
 use crate::settings::{Refusal, internal, refuse};
-use crate::{Shared, now_ms};
+use crate::{Connection, Shared, now_ms};
 
 /// Phones sleep and do not answer for minutes.
 const GRACE_MS: i64 = 600_000;
@@ -328,8 +328,6 @@ pub async fn run(app: Shared) {
         steady = look.await.unwrap_or_default();
     }
 }
-
-type Connection = Option<Extension<ConnectInfo<SocketAddr>>>;
 
 /// The device that asks, if it does so itself. Another server in between, such
 /// as one for HTTPS, would be at home for ever.
