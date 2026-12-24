@@ -286,7 +286,10 @@ pub async fn run(config: Config, watch: Watch, every_picture: bool) -> Result<()
                         steady("describing", &stop, AGAIN, || describer.run(), broke)
                     })?;
                 }
-                if config.recognise.plates || config.recognise.faces {
+                // Similar events are part of searching.
+                let figures = learn::wanted(&config.search)
+                    && recognise::Figures::exist(&config.recognise.model);
+                if config.recognise.plates || config.recognise.faces || figures {
                     let observer = Observer {
                         path: config.storage.events_db(),
                         known: config.storage.known_db(),
@@ -300,6 +303,8 @@ pub async fn run(config: Config, watch: Watch, every_picture: bool) -> Result<()
                             .collect(),
                         recording: recording.clone(),
                         doing: AtomicI64::new(0),
+                        figures,
+                        figuring: AtomicI64::new(0),
                     };
                     let runtime = runtime.clone();
                     // Nobody waits for its end.

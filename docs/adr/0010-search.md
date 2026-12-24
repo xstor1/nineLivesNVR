@@ -39,6 +39,20 @@ the middle of what is the same, minus half of the middle of what is not. The hal
 [measured](../reports/2026-12-23-similar.md). Something drawn around in a picture is turned into a vector by the same model on
 request, by the thread that does it for events, so it is not loaded twice. The picture is not kept.
 
+**People have a second look.** SigLIP knows a man in dark clothes, but not which one. Youtu ReID (Apache-2.0) was made for telling
+people apart by their figure. It looks at up to four moments of each person, cut from the recording in full size, and its
+likeness is added to the other one. Both have the same say: the likeness of two people on different cameras varies about half
+as much with SigLIP, so the figure counts half. That was computed and not tuned; half or twice as much finds nearly the same
+([measurement](../reports/2026-12-24-people.md)). Other decisions about it:
+
+- It runs on the processor, in the thread that reads plates and faces, after them and at most half of its time. Events of the
+  last seven days are looked at later, the newest first.
+- It belongs to searching and is on with it. It says that two people look alike, never who somebody is, and nothing is
+  told to anybody because of it. A camera on which nothing is to be recognised is left out.
+- Somebody it has not looked at counts as alike as any two people are, so they are neither preferred nor hidden.
+- Words and parts drawn in a picture are compared by SigLIP only.
+- The numbers are deleted with the event. An installation without the file of the model searches as before.
+
 **Where vectors are kept.** In `events.db`, as 8-bit numbers, about 800 bytes for a picture. A search compares all
 vectors that pass the filter. With 400,000 vectors, 100,000 events, that takes 0.26 s.
 

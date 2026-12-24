@@ -27,6 +27,7 @@ dependencies = [
  "nvml-wrapper",
  "receive",
  "recognise",
+ "rusqlite",
  "rustix",
  "search",
  "serde",

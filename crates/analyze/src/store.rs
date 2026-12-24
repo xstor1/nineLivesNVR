@@ -354,15 +354,24 @@ mod tests {
         assert!(dir.path().join("events.damaged").exists());
     }
 
-    /// Fills the database and then destroys everything but its first page, which
-    /// is enough for opening it.
+    /// Fills the database and then destroys the first page of every table. The list of
+    /// tables stays, which is enough for opening it.
     fn damage_inside(path: &Path) {
         let (mut events, _) = open(path).unwrap();
         let points: Vec<_> = (0..5_000).map(|i| point(i / 100, i)).collect();
         events.apply(&points).unwrap();
         drop(events);
+        let pages: Vec<usize> = {
+            let conn = rusqlite::Connection::open(path).unwrap();
+            let sql = "SELECT rootpage FROM sqlite_schema WHERE rootpage > 1";
+            let mut pages = conn.prepare(sql).unwrap();
+            let pages = pages.query_map([], |r| r.get::<_, i64>(0)).unwrap();
+            pages.map(|p| p.unwrap() as usize).collect()
+        };
         let mut file = std::fs::read(path).unwrap();
-        file[4096..].fill(7);
+        for page in pages {
+            file[(page - 1) * 4096..page * 4096].fill(7);
+        }
         std::fs::write(path, file).unwrap();
     }
 

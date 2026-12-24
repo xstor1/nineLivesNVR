@@ -96,8 +96,11 @@ of that, which is where somebody is found most easily. *Side by side* plays the 
 of the page holds the answers, so it can be kept as a bookmark; a picture you have drawn around is only known to the browser
 in which you did it.
 
-It compares looks, not faces, and no more than roughly: it knows a man in dark clothes, but not which one. Expect to need
-your answers, and do not take the order for a proof. [How good it is](reports/2026-12-23-similar.md) was measured.
+It compares looks, not faces. People are compared from head to foot as well, by a model made for that, some seconds after
+they have left; after an update those of the last seven days follow little by little. Even so it is rough: in the
+[measured home](reports/2026-12-24-people.md#built-in) somebody right was among the first twelve in one of four searches on
+other cameras. Expect to need your answers, and do not take the order for a proof. A camera on which
+nothing is to be recognised is left out of the comparison from head to foot.
 
 ## Descriptions
 

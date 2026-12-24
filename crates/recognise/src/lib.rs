@@ -1,4 +1,4 @@
-//! Reads number plates and recognises faces in pictures of single objects.
+//! Reads number plates and recognises faces and figures in pictures of single objects.
 //!
 //! Everything runs on the processor. It is asked a few times for an event, not for
 //! every picture of a camera, so the graphics card stays free for the detection.
@@ -7,6 +7,7 @@
 //! why these: `docs/adr/0016-plates-and-faces.md`.
 
 mod faces;
+mod figures;
 mod photo;
 mod plates;
 
@@ -17,6 +18,7 @@ use gpu::{PlainModel, Runtime};
 use serde::Deserialize;
 
 pub use faces::{ALIKE, Face, Faces, LEAST_FACE, likeness};
+pub use figures::Figures;
 pub use photo::{Photo, Scene};
 pub use plates::{Plate, Plates};
 
@@ -27,6 +29,8 @@ const THREADS: usize = 2;
 #[derive(Deserialize)]
 struct Facts {
     input: Vec<i64>,
+    #[serde(default)]
+    source: String,
     #[serde(default)]
     alphabet: String,
 }
