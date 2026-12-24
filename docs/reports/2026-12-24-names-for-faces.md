@@ -18,7 +18,7 @@ looked at for this: how alike the faces are, not the pictures.
   with one known person at home it would take away that person.
 - **The faces of one event are put together**, weighted by their quality, if it is 0.3 or more. The picture that is shown
   is still the best one.
-- The limit is 0.35 instead of 0.4, on the new scale. The distance of 0.1 to the second person stays.
+- The limit was 0.35 instead of 0.4, on the new scale, and is 0.25 now, see [below](#the-limit-was-wrong). The distance of 0.1 to the second person stays.
 
 ## Result
 
@@ -39,7 +39,31 @@ If only one of the two is known, the other one got that name in 17 and 23 % of t
 in 12 and 20 % with pictures from new events.
 
 A limit of 0.3 would have given 23 right and 2 wrong names, and 0.8 % of the strangers. A wrong name is worse than none, so
-the higher one was chosen.
+the higher one was chosen first. That was a mistake, see [below](#the-limit-was-wrong).
+
+## The limit was wrong
+
+**The 52 events were the wrong ones to measure with.** People name a face when the program did not know it. So these are the
+hard ones, and what happened to all the others was not seen. When the home got the new version, 204 of the 530 faces with a
+name lost it.
+
+So all 757 faces of the home with a quality of 0.5 or more were compared again, one face for each event, as they are stored.
+The two people had to differ by 0.1 as before. The calculation gave the same 204 for the limit of 0.35.
+
+| | faces with a name | lost it | got one | 52 named by hand: right | wrong | strangers with a name |
+|---|---|---|---|---|---|---|
+| before, limit 0.4 | 529 | | | 13 | 0 | 4.3 % |
+| 0.35 | 333 | 204 | 7 | 12 | 1 | 0.3 % |
+| 0.30 | 442 | 111 | 23 | 16 | 1 | 0.8 % |
+| 0.28 | 475 | 81 | 26 | 17 | 2 | 1.4 % |
+| **0.25, chosen** | **526** | **49** | **45** | **21** | **3** | **2.9 %** |
+| 0.22 | 558 | 32 | 60 | 22 | 4 | 4.8 % |
+
+With 0.25 as many faces have a name as before, and more of the hard ones the right one. Fewer strangers get a name than
+before, but 3 of the hard ones get the wrong one, where before it was none. No face changed from one person to the other.
+
+Whether the 204 names were right is **not known**, nobody has looked. An attempt to tell from other faces of the same minutes
+failed: both people are often there together. New events with several faces were not measured with the new limit.
 
 ## What this does not show
 

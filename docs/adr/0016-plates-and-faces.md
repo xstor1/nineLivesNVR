@@ -28,6 +28,7 @@ the detection, and graphics cards with little memory are no obstacle.
 - **What all faces share is taken away** before comparing, and **the faces of one event are put together**. Two people of one
   home were so alike for the model that most new faces belonged to nobody. Alone the first had changed little, together
   they give 20 instead of 12 right names of 52, and fewer strangers get one ([report](../reports/2026-12-24-names-for-faces.md)).
+  The first limit of 0.35 took the name from 204 of 530 older faces, so it is 0.25.
 - **The name belongs to the one in the event.** A picture often shows two people. Only a face at the place of a head
   within the object counts, others who were seen at that moment are left out, and two similar faces give no name. The same
   holds for plates of cars that stand behind.

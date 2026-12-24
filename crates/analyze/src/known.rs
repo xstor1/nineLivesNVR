@@ -790,11 +790,11 @@ mod tests {
         ];
         let named = Named::new(anna.to_vec());
         // Hardly similar to any single face, but to what they have in common.
-        let face = [0.69, 0.0, 0.0, 0.724];
+        let face = [0.45, 0.0, 0.0, 0.893];
         assert!(anna.iter().all(|(_, f)| likeness(f, &face) < ALIKE));
         assert_eq!(named.who(&face, 1.0).0, Some(1));
         // A stranger who has nothing but the light of one picture.
-        let stranger = [0.0, 0.5, 0.0, 0.866];
+        let stranger = [0.0, 0.38, 0.0, 0.925];
         assert!(likeness(&anna[0].1, &stranger) > ALIKE);
         assert_eq!(named.who(&stranger, 1.0).0, None);
         // The same face given twice does not count twice.
@@ -956,7 +956,7 @@ mod tests {
         let named = Named::new(vec![(1, vec![1.0, 0.0, 0.0])]);
         let who = |f: &FaceSeen| named.who(&f.vector, f.quality).0;
         // From the left and from the right. Alone neither is similar enough.
-        let sides = [face([0.3, 0.954, 0.0], 0.8), face([0.3, -0.954, 0.0], 0.8)];
+        let sides = [face([0.2, 0.98, 0.0], 0.8), face([0.2, -0.98, 0.0], 0.8)];
         assert!(sides.iter().all(|f| who(f).is_none()));
         assert_eq!(who(&mix(&sides)), Some(1));
 

@@ -328,6 +328,9 @@ wrong, before it were 47 and 16. It is better and still not good: more than half
 With 53 named faces new ones still asked for a name. Now the faces of an event are put together and what all faces share is
 taken away: **of 52 events 20 get the right name instead of 12**, 2 a wrong one instead of 0, and 0.3 instead of 4.3 % of the
 strangers get one ([measurement](reports/2026-12-24-names-for-faces.md)). Events from before keep one face and gain nothing.
+**That was measured on the wrong faces:** only on those that people had named, which are the ones the program had not
+known. On the server of the home 204 of 530 faces lost their name on 24 December. With a limit of 0.25 instead of 0.35 it
+would have been 49, 45 others get one, and 2.9 % of the strangers. The server does not run that yet.
 A face that is blurred or on a television can be deleted and is not looked for again.
 
 **Memory of recording:** in the first half an hour with 16 real cameras it grew from 113 to 126 MB and then stood still for
