@@ -3,6 +3,18 @@
 Thank you for looking in here. Mistakes with a way to reproduce them, and reports from cameras and graphics cards nobody
 has tried yet, help as much as code. Never attach recordings of other people or files with passwords.
 
+## Sending a change
+
+Anybody can send one; you need no permission for it.
+
+1. For something larger, open an [issue](https://github.com/xstor1/nineLivesNVR/issues) or a
+   [discussion](https://github.com/xstor1/nineLivesNVR/discussions) first, so that nobody works for nothing.
+2. Fork the repository, make a branch and run the [checks](#checks).
+3. Open a pull request to `main` and say what it changes and what you have tried.
+
+The checks run by themselves. If it is your first pull request, they wait until the owner starts them. The owner,
+[@xstor1](https://github.com/xstor1), looks at every pull request and decides what is merged.
+
 ## What matters, in this order
 
 1. Recordings are never lost.
