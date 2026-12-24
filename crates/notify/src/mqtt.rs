@@ -10,8 +10,10 @@
 //! | `CAMERA/picture` | JPEG of the last event |
 //! | `CAMERA/last` | JSON: what the last event was, in words |
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fs;
 use std::hash::{BuildHasher, RandomState};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -19,6 +21,7 @@ use std::time::Duration;
 use config::{Config, Mqtt, Object};
 use index::{CameraStatus, State};
 use rumqttc::{AsyncClient, ConnectionError, Event, LastWill, MqttOptions, Packet, QoS};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tracing::{info, warn};
 
@@ -29,11 +32,42 @@ use crate::title;
 /// Messages that wait for the broker. More are dropped.
 const WAITING: usize = 500;
 const AGAIN: Duration = Duration::from_secs(10);
+/// Among the data: what a broker keeps from us. It is remembered here and not asked
+/// from the broker, because there could be another installation with the same topic.
+const FILE: &str = "mqtt.json";
 
 /// How many objects are there now, by camera.
 type Present = BTreeMap<(String, Object), usize>;
 type Topics = BTreeMap<String, Vec<u8>>;
 type Last = HashMap<String, (i64, i64)>;
+
+#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+struct Remembered {
+    server: String,
+    topics: BTreeSet<String>,
+}
+
+impl Remembered {
+    /// What was sent to another broker is of no use.
+    fn load(file: &Path, server: &str) -> Self {
+        let text = fs::read(file).unwrap_or_default();
+        let found: Self = serde_json::from_slice(&text).unwrap_or_default();
+        if found.server == server {
+            found
+        } else {
+            Self {
+                server: server.into(),
+                ..Self::default()
+            }
+        }
+    }
+
+    fn save(&self, file: &Path) -> std::io::Result<()> {
+        let new = file.with_extension("json.new");
+        fs::write(&new, serde_json::to_vec(self)?)?;
+        fs::rename(new, file)
+    }
+}
 
 /// The connection to one broker. Ends when it is dropped.
 pub struct Link {
@@ -44,8 +78,11 @@ pub struct Link {
     connections: Arc<AtomicU64>,
     error: Arc<Mutex<Option<String>>>,
     seen: u64,
-    /// What the broker keeps for those who come later.
+    /// What the broker keeps for those who come later. The content is empty if it is
+    /// not known.
     kept: HashMap<String, Vec<u8>>,
+    remembered: Remembered,
+    file: PathBuf,
     /// The last event of each camera, by its beginning.
     last: Last,
 }
@@ -71,7 +108,7 @@ fn explain(error: &ConnectionError) -> String {
 
 impl Link {
     /// Has to run inside of the runtime. `None` if the settings are of no use.
-    pub fn open(settings: &Mqtt) -> Option<Self> {
+    pub fn open(settings: &Mqtt, data: &Path) -> Option<Self> {
         let (host, port) = settings.host_and_port()?;
         // Two installations on one broker must not throw each other out.
         // Numbers of processes are often the same in containers.
@@ -118,14 +155,19 @@ impl Link {
                 }
             }
         });
+        let file = data.join(FILE);
+        let remembered = Remembered::load(&file, &settings.server);
+        let kept = remembered.topics.iter().cloned();
         Some(Self {
+            kept: kept.map(|name| (name, Vec::new())).collect(),
+            remembered,
+            file,
             settings: settings.clone(),
             client,
             task,
             connections,
             error,
             seen: 0,
-            kept: HashMap::new(),
             last: Last::new(),
         })
     }
@@ -156,7 +198,7 @@ impl Link {
         let connections = self.connections.load(Ordering::Acquire);
         if connections != self.seen {
             self.seen = connections;
-            self.kept.clear();
+            self.kept.values_mut().for_each(Vec::clear);
         }
         let topic = self.settings.topic.clone();
         let mut states = states(&topic, config, present, cameras);
@@ -199,6 +241,7 @@ impl Link {
             }
             self.kept.insert(name, content);
         }
+        self.remember();
         for news in news {
             let text = told(config, news).to_string();
             let name = format!("{topic}/events");
@@ -209,6 +252,20 @@ impl Link {
             {
                 warn!("too many MQTT messages wait, one is dropped");
             }
+        }
+    }
+}
+
+impl Link {
+    fn remember(&mut self) {
+        let same = self.kept.len() == self.remembered.topics.len()
+            && self.kept.keys().all(|k| self.remembered.topics.contains(k));
+        if same {
+            return;
+        }
+        self.remembered.topics = self.kept.keys().cloned().collect();
+        if let Err(e) = self.remembered.save(&self.file) {
+            warn!("cannot write {}: {e}", self.file.display());
         }
     }
 }
@@ -511,7 +568,7 @@ mod tests {
             ..Mode::default()
         };
         runtime.block_on(async {
-            let mut link = Link::open(config.mqtt.as_ref().unwrap()).unwrap();
+            let mut link = Link::open(config.mqtt.as_ref().unwrap(), dir.path()).unwrap();
             // Without a connection nothing is kept for later.
             link.publish(
                 &config,
@@ -542,6 +599,11 @@ mod tests {
             assert_eq!(kept("ninelives/gate/cat"), Some(b"0".as_slice()));
             tokio::time::sleep(Duration::from_millis(300)).await;
         });
+        // The next start knows what is there, but not at another broker.
+        let settings = config.mqtt.as_ref().unwrap();
+        let topics = |server| Remembered::load(&dir.path().join(FILE), server).topics;
+        assert!(topics(&settings.server).contains("ninelives/gate/picture"));
+        assert!(topics("10.0.0.9").is_empty());
         let all = broker.join().unwrap();
         // Between a topic and its content there is a number.
         let all =

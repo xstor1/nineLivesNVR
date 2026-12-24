@@ -106,8 +106,8 @@ def main():
             f'[storage]\nrecordings = "{work}/recordings"\ndata = "{work}/data"\n[api]\nlisten = "127.0.0.1:18080"\n'
             '[detect]\nobjects = ["person", "cat"]\n[mqtt]\nserver = "127.0.0.1:1883"\n'
         )
-        both = settings + CAMERA.format("gate", "Front gate") + CAMERA.format("attic", "Attic")
-        (work / "nvr.toml").write_text(both)
+        cameras = CAMERA.format("gate", "Front gate") + CAMERA.format("attic", "Attic")
+        (work / "nvr.toml").write_text(settings + cameras)
         events = str(work / "data/events.db")
 
         def pretend(*args):
@@ -121,7 +121,11 @@ def main():
             token = log_in()
             print("Home Assistant", ask("/api/config", token=token)["version"])
             add_broker(token)
-            nvr = subprocess.Popen([programs / "nvr", "--config", work / "nvr.toml", "api", "--web", work / "web"])
+
+            def start():
+                return subprocess.Popen([programs / "nvr", "--config", work / "nvr.toml", "api", "--web", work / "web"])
+
+            nvr = start()
 
             def states():
                 return {s["entity_id"]: s for s in ask("/api/states", token=token)}
@@ -155,14 +159,25 @@ def main():
             time.sleep(8)
             check("an older event does not replace it", *state("sensor.front_gate_last_event", "A man with a box."))
 
-            (work / "nvr.toml").write_text(settings + CAMERA.format("gate", "Front gate"))
-            gone = lambda: not [name for name in states() if "attic" in name]
-            check("a camera that was removed is gone", wait(gone, 40), [n for n in states() if "attic" in n])
-            check("the other one stays", *state("sensor.front_gate_last_event", "A man with a box."))
+            def of(camera):
+                return [name for name in states() if camera in name]
+
+            # The page saves cameras in this file.
+            gate = CAMERA.format("gate", "Front gate")
+            (work / "data/cameras.toml").write_text(cameras + CAMERA.format("cellar", "Cellar"))
+            check("a new camera appears", wait(lambda: of("cellar"), 40))
+            (work / "data/cameras.toml").write_text(cameras)
+            check("a camera that is removed goes away", wait(lambda: not of("cellar"), 40), of("cellar"))
 
             nvr.kill()
             nvr.wait()
             check("after a crash it says so", *state("binary_sensor.front_gate_person", "unavailable"))
+            (work / "data/cameras.toml").unlink()
+            (work / "nvr.toml").write_text(settings + gate)
+            nvr = start()
+            check("it is there again", *state("binary_sensor.front_gate_person", "off"))
+            check("a camera that was removed meanwhile goes away, too", wait(lambda: not of("attic"), 40), of("attic"))
+            check("the other one stays", *state("sensor.front_gate_last_event", "A man with a box."))
             log = subprocess.run(["docker", "logs", "try-home"], capture_output=True, text=True, check=False)
             bad = [l for l in (log.stdout + log.stderr).splitlines() if "mqtt" in l and ("ERROR" in l or "WARNING" in l)]
             check("Home Assistant complains about nothing", not bad, bad[:5])
