@@ -1,7 +1,7 @@
 <script lang="ts">
   /** The same moment on several cameras, with one time bar for all of them. */
   import { untrack } from "svelte";
-  import { getEvents, getMarks, getRanges, type Mark, type Overview } from "./api.ts";
+  import { getEvents, getMarks, getRanges, getRecorded, type Mark, type Overview } from "./api.ts";
   import Beside from "./Beside.svelte";
   import { LEAD, markNear } from "./events.ts";
   import Header from "./Header.svelte";
@@ -70,14 +70,14 @@
   const from = $derived(Math.floor(range[0] / HOUR) * HOUR - HOUR);
   const to = $derived(Math.ceil(range[1] / HOUR) * HOUR + HOUR);
   /** What was recorded and seen, by camera. */
-  let known = $state.raw<{ range: Range; ranges: Record<string, Range[]>; marks: Record<string, Mark[]> }>();
+  let known = $state.raw<{ range: Range; ranges: Record<string, Range[]>; damaged: Record<string, Range[]>; marks: Record<string, Mark[]> }>();
   $effect(() => {
     const [list, a, b] = [picked.join(), from, to];
     let active = true;
     const load = async () => {
       const all = list ? list.split(",") : [];
-      const [ranges, marks] = await Promise.all([
-        Promise.all(all.map((n) => getRanges(n, a, b).catch(() => undefined))),
+      const [recorded, marks] = await Promise.all([
+        Promise.all(all.map((n) => getRecorded(n, a, b).catch(() => undefined))),
         Promise.all(all.map((n) => getMarks(n, a, b).catch(() => undefined))),
       ]);
       if (!active) return;
@@ -85,7 +85,8 @@
       known = {
         range: [a, b],
         // A camera that could not be asked just now has not lost its recordings.
-        ranges: Object.fromEntries(all.map((n, i) => [n, ranges[i] ?? old?.ranges[n] ?? []])),
+        ranges: Object.fromEntries(all.map((n, i) => [n, recorded[i]?.ranges ?? old?.ranges[n] ?? []])),
+        damaged: Object.fromEntries(all.map((n, i) => [n, recorded[i]?.damaged ?? old?.damaged[n] ?? []])),
         marks: Object.fromEntries(all.map((n, i) => [n, marks[i] ?? old?.marks[n] ?? []])),
       };
     };
@@ -292,6 +293,7 @@
           title={c.title}
           plays={plays.includes(c.name)}
           ranges={known?.ranges[c.name] ?? []}
+          damaged={known?.damaged[c.name] ?? []}
           {clock}
           {target}
           {running}
@@ -348,13 +350,13 @@
         onpick={(ms) => void pick(ms)}
       />
       <Lanes
-        lanes={cameras.map((c) => ({ camera: c.name, title: c.title, ranges: known?.ranges[c.name] ?? [], marks: marks[c.name] ?? [] }))}
+        lanes={cameras.map((c) => ({ camera: c.name, title: c.title, ranges: known?.ranges[c.name] ?? [], damaged: known?.damaged[c.name] ?? [], marks: marks[c.name] ?? [] }))}
         {range}
         at={preview ?? clock}
         large={front}
         onpick={(camera, ms) => void pick(ms, camera)}
       />
-      {#if chosen}<SaveAll cameras={saved} {chosen} keeps={overview.exports && !watches} onclose={toggleSave} />{/if}
+      {#if chosen}<SaveAll cameras={saved} {chosen} damaged={known?.damaged ?? {}} keeps={overview.exports && !watches} onclose={toggleSave} />{/if}
     </div>
     <div class="ways">
       {#if detected}
