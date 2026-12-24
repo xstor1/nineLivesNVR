@@ -426,6 +426,10 @@ async fn make(
                 for (p, _) in parts.iter_mut().filter(|(p, _)| *p == path) {
                     *p = PathBuf::new();
                 }
+                // The next attempt needs the space.
+                let old = part.clone();
+                let removed = blocking(move || std::fs::remove_file(old)).await;
+                removed.map_err(|e| (UNWRITTEN, e))?;
             }
         }
     };
