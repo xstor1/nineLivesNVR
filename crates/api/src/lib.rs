@@ -124,6 +124,7 @@ impl IntoResponse for Failure {
 }
 
 const NOT_FOUND: Failure = Failure(StatusCode::NOT_FOUND, "not found");
+const INTERNAL: Failure = Failure(StatusCode::INTERNAL_SERVER_ERROR, "internal error");
 
 fn now_ms() -> i64 {
     let since = SystemTime::now()
@@ -292,16 +293,19 @@ async fn log_in(
         Some(false) => return Err(Failure(StatusCode::UNAUTHORIZED, "wrong name or password")),
         None => return Err(Failure(StatusCode::TOO_MANY_REQUESTS, "too many attempts")),
     }
-    let cookie = app
-        .logins
-        .open(&name)
-        .map_err(|_| Failure(StatusCode::INTERNAL_SERVER_ERROR, "internal error"))?;
+    let open = tokio::task::spawn_blocking(move || app.logins.open(&name));
+    let cookie = open.await.ok().and_then(Result::ok);
+    let cookie = cookie.ok_or(INTERNAL)?;
     Ok(([(header::SET_COOKIE, cookie)], StatusCode::NO_CONTENT).into_response())
 }
 
-async fn log_out(State(app): State<Shared>, headers: HeaderMap) -> impl IntoResponse {
-    let cookie = app.logins.close(&headers);
-    ([(header::SET_COOKIE, cookie)], StatusCode::NO_CONTENT)
+async fn log_out(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+) -> Result<impl IntoResponse, Failure> {
+    let close = tokio::task::spawn_blocking(move || app.logins.close(&headers));
+    let cookie = close.await.map_err(|_| INTERNAL)?;
+    Ok(([(header::SET_COOKIE, cookie)], StatusCode::NO_CONTENT))
 }
 
 #[derive(Serialize)]
@@ -589,7 +593,11 @@ fn router(config: Config, place: Place, web: &FilePath) -> Result<(Router, Share
         place,
         changing: tokio::sync::Mutex::default(),
         trials: Semaphore::new(settings::MOST_TRIALS),
-        logins: Logins::new(config.api.user.clone(), config.api.https)?,
+        logins: Logins::new(
+            config.api.user.clone(),
+            config.api.https,
+            config.storage.sessions_file(),
+        )?,
         login_queue: Arc::new(Semaphore::new(1)),
         live: Arc::new(Semaphore::new(MAX_LIVE)),
         index: Database::new(config.storage.recorder_db(), Index::open_read_only),

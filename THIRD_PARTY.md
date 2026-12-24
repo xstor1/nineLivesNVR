@@ -53,7 +53,7 @@ in `/usr/share/doc/nvr` of the image.
 | [nvml-wrapper](https://github.com/rust-nvml/nvml-wrapper) | MIT or Apache-2.0 | asking how busy the graphics card is |
 | [jpeg-encoder](https://github.com/vstroebel/jpeg-encoder) | (MIT or Apache-2.0) and IJG | thumbnails |
 | rusqlite with bundled SQLite | MIT; SQLite is in the public domain | index |
-| argon2, getrandom, base64 | MIT or Apache-2.0 | passwords and sessions |
+| argon2, getrandom, base64, sha2 | MIT or Apache-2.0 | passwords and sessions |
 | serde, serde_json, serde-saphyr, toml, clap, jiff (MIT or Unlicense), url, anyhow, tracing | MIT or Apache-2.0 | configuration, time, errors, logging |
 
 The full list with exact versions is in `Cargo.lock`; `deny.toml` enforces the licences in CI.
