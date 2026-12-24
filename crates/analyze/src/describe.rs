@@ -816,6 +816,20 @@ mod tests {
         ] {
             assert!(confirmed(text, "thing", object), "{text} {object:?}");
         }
+        // Somebody else comes first, but it is there.
+        for (text, object) in [
+            ("A woman is walking her dog.", Dog),
+            ("A man is walking two dogs.", Dog),
+            ("A man is walking a dog.", Dog),
+            ("A girl is riding a brown horse.", Horse),
+            ("A man is not wearing a hat in the picture.", Person),
+            ("A man in the picture walks.", Person),
+            ("A man's face is not visible.", Person),
+            ("A couple walks along the road.", Person),
+            ("A couple of people wait.", Person),
+        ] {
+            assert!(confirmed(text, "person", object), "{text} {object:?}");
+        }
         // The kind is right and the text only names it more exactly.
         assert!(confirmed("A white truck drives past.", "car", Car));
         assert!(confirmed("A bike rider waits.", "person", Person));
@@ -825,7 +839,7 @@ mod tests {
 
     #[test]
     fn real_doubt_stays() {
-        use Object::{Bird, Car, Cat, Dog, Person};
+        use Object::{Bicycle, Bird, Car, Cat, Dog, Motorcycle, Person};
         for (text, object) in [
             ("A dark coat hangs on a hook.", Person),
             ("Something that looks like a person.", Person),
@@ -846,6 +860,15 @@ mod tests {
             ("A bush moves in front of a car.", Car),
             ("A bin is blocking cars.", Car),
             ("Car headlights light up the road.", Car),
+            ("A person is not present.", Person),
+            ("A person is not in the image.", Person),
+            ("There is a person who is not there.", Person),
+            ("A dog is no longer visible.", Dog),
+            ("A couple of cats are sitting on a table.", Person),
+            ("A crowd of birds sits on a roof.", Person),
+            ("A human-like mannequin stands in a shop.", Person),
+            ("A dog-shaped bush stands in a garden.", Dog),
+            ("A man on a poster hangs on the wall.", Person),
         ] {
             let (d, instead) = understand(&said(text, "thing"), object).unwrap();
             assert_eq!((d.confirmed, instead), (false, None), "{text} {object:?}");
@@ -857,6 +880,21 @@ mod tests {
             Some(Object::Truck)
         );
         assert_eq!(instead("A black cat sits.", "cat", Dog), Some(Cat));
+        // Words that are also said of others do not prevent that.
+        assert_eq!(
+            instead("An adult cat sits on a chair.", "cat", Person),
+            Some(Cat)
+        );
+        assert_eq!(
+            instead("A baby bird sits in a nest.", "bird", Person),
+            Some(Bird)
+        );
+        assert_eq!(
+            instead("A blue bike leans on a wall.", "bicycle", Motorcycle),
+            Some(Bicycle)
+        );
+        // Without a better word they are enough.
+        assert_eq!(instead("A cyclist waits.", "bicycle", Person), None);
     }
 
     fn said(description: &str, kind: &str) -> String {
