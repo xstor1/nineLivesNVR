@@ -483,12 +483,8 @@ impl Retention {
                 self.passed = (i64::MIN, Instant::now());
             }
             while !self.shared.stopping() {
-                let page = index.oldest_since(
-                    None,
-                    self.passed.0,
-                    complete.min(now - LATEST_MS),
-                    PAGE,
-                )?;
+                let page =
+                    index.oldest_since(None, self.passed.0, complete.min(now - LATEST_MS), PAGE)?;
                 let Some(last) = page.last().map(|s| s.start_ms) else {
                     break;
                 };
