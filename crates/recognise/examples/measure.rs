@@ -10,7 +10,7 @@ use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
 use gpu::Runtime;
-use recognise::{ALIKE, Faces, Photo, Plates, Scene, likeness};
+use recognise::{ALIKE, Faces, Photo, Plates, Scene, likeness, own_traits};
 
 fn photo(file: &Path) -> Result<Photo> {
     Photo::from_jpeg(&std::fs::read(file)?).with_context(|| file.display().to_string())
@@ -80,7 +80,7 @@ fn faces(mut faces: Faces, folder: &Path, pairs: &Path, part: usize, parts: usiz
             none += 1;
             continue;
         };
-        let found = u32::from(likeness(&a, &b) >= ALIKE);
+        let found = u32::from(likeness(&own_traits(&a), &own_traits(&b)) >= ALIKE);
         if one {
             same += 1;
             alike += found;
