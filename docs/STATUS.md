@@ -225,6 +225,11 @@ happens, playing without quiet times, and saving from all cameras at once. Tried
 four played, the clock ran 22 s in 22.2 s and 26 s in 26.2 s while the players changed, and the large picture went to the
 camera on which something had begun. Four cameras were saved at once. More than eight cameras were not tried.
 
+**What was worth knowing.** The model that describes events also chooses up to four of them for the first page
+([decision](adr/0011-descriptions.md)). Tried with six lists of invented events and Qwen3-VL-4B on an RTX 2060 Super: 1.0 to
+2.2 s, no line that was not in the list, and the one person among 28 parked cars and cats was found. It repeats itself when
+there is nothing else to tell; the same words are shown once. How well it chooses among events of a real home was not measured.
+
 **When something came or went** was added after that. A simulated camera showed a car on a parking place for 90 s, and later a
 picture in black and white as at night. Both moments were found, to the ten seconds of one file, with 36 pictures in 1.3 s, and
 the night picture was not taken for a change. That was in four minutes of recording. For a whole day it was only computed:
@@ -232,11 +237,6 @@ a test finds a car that left with fewer than 50 of 8640 pictures. A week of a re
 tried.
 
 Not tried: a real phone, more than four minutes of motion, and all of it on real cameras.
-
-**What was worth knowing.** The model that describes events also chooses up to four of them for the first page
-([decision](adr/0011-descriptions.md)). Tried with six lists of invented events and Qwen3-VL-4B on an RTX 2060 Super: 1.0 to
-2.2 s, no line that was not in the list, and the one person among 28 parked cars and cats was found. It repeats itself when
-there is nothing else to tell; the same words are shown once. How well it chooses among events of a real home was not measured.
 
 ### Gaps in recordings
 
