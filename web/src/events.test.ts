@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Camera, Found, Overview } from "./api.ts";
+import { DAY } from "./time.ts";
 import {
   byDay,
   canSumUp,

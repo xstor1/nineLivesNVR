@@ -14,11 +14,12 @@ use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::{Extension, Json};
 use config::{Config, Describe, Object};
-use events::{Event, Filter};
+use events::Event;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tracing::warn;
 
+use crate::found::{BAD, Wanted};
 use crate::login::Sight;
 use crate::people::named;
 use crate::{DAY_MS, Failure, Period, Shared};
@@ -223,28 +224,34 @@ async fn choose(app: &Shared, settings: Describe, lines: String) -> Result<Vec<C
     })
 }
 
-/// The list is empty if there is too little to choose from.
+/// The most important of the chosen events, from a time that has to be named. The list is
+/// empty if there is too little to choose from.
 pub async fn summary(
     State(app): State<Shared>,
     Extension(sight): Extension<Sight>,
-    Query(period): Query<Period>,
+    Query(wanted): Query<Wanted>,
 ) -> Result<Json<Value>, Failure> {
-    period.check(LONGEST_TIME_MS)?;
+    let mut filter = wanted.filter(&sight)?;
+    let (Some(from), Some(to)) = (filter.from_ms, filter.to_ms) else {
+        return Err(BAD);
+    };
+    Period { from, to }.check(LONGEST_TIME_MS)?;
+    if filter.before.is_some() || filter.after.is_some() {
+        return Err(BAD);
+    }
     let config = app.config();
     let Some(settings) = config.describe.clone() else {
         return Err(Failure(StatusCode::CONFLICT, "there is no language model"));
     };
-    let filter = Filter {
-        from_ms: Some(period.from),
-        to_ms: Some(period.to),
-        hide_doubtful: true,
-        cameras: sight.of(config.cameras.iter().map(|c| c.name.clone()).collect()),
-        limit: MOST_EVENTS,
-        ..Filter::default()
-    };
+    if filter.cameras.is_empty() {
+        filter.cameras = config.cameras.iter().map(|c| c.name.clone()).collect();
+    }
+    (filter.hide_doubtful, filter.limit) = (true, MOST_EVENTS);
     let mut events = app.events.query(move |db| db.list(&filter)).await?;
     events.reverse();
-    let visits = fitting(visits(&events));
+    let visits = visits(&events);
+    let left_out = visits.len() > MOST_LINES || events.len() >= MOST_EVENTS as usize;
+    let visits = fitting(visits);
     if visits.len() < FEWEST_LINES {
         return Ok(Json(json!({ "highlights": [] })));
     }
@@ -257,7 +264,9 @@ pub async fn summary(
         .zip(events)
         .map(|(text, event)| json!({ "text": text, "event": event }))
         .collect();
-    Ok(Json(json!({ "highlights": highlights })))
+    Ok(Json(
+        json!({ "highlights": highlights, "left_out": left_out }),
+    ))
 }
 
 #[cfg(test)]

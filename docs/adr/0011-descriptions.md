@@ -42,6 +42,8 @@ descriptions of that time to the same model, without pictures, and asks for at m
   from the event, and each line opens it.
 - Only when a page asks, so it costs nothing otherwise, and no further memory. An answer is kept until the events change.
 - What the model doubts is left out. More than 32 lines are not read: people go first, then what lasted longest.
+- The list of events asks the same for whatever is chosen there, up to eight days, but only when a button is pressed. It
+  says when there was more than 32 lines.
 - It can overlook something. So the pictures stay below, and the number of all events above.
 
 **Vulkan.** The ready image of llama.cpp for CUDA asks for CUDA 12.8; with driver 550 its kernels cannot be

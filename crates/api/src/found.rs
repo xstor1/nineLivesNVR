@@ -38,7 +38,7 @@ const NOT_YET: Failure = Failure(
     StatusCode::CONFLICT,
     "nobody knows yet what this event looks like",
 );
-const BAD: Failure = Failure(StatusCode::BAD_REQUEST, "bad filter");
+pub const BAD: Failure = Failure(StatusCode::BAD_REQUEST, "bad filter");
 
 /// Lists are separated by commas.
 #[derive(Deserialize)]
@@ -134,7 +134,7 @@ impl Wanted {
     }
 
     /// Only events that this person may see.
-    fn filter(&self, sight: &Sight) -> Result<Filter, Failure> {
+    pub fn filter(&self, sight: &Sight) -> Result<Filter, Failure> {
         let object = |name: &str| Object::from_name(name).ok_or(BAD);
         let event = |text: &Option<String>| match text {
             Some(text) => pair(text).map(Some).ok_or(BAD),

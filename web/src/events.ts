@@ -3,6 +3,7 @@
 import type { Found, Mark, Overview, Page } from "./api.ts";
 import { spotFrom } from "./spot.ts";
 import {
+  DAY,
   clock,
   dayName,
   MINUTE,
@@ -231,6 +232,15 @@ export const eventLink = (e: Found, choice?: Choice): string =>
 /** Something was chosen that does not exist, such as the hour that is left out in spring. */
 export const isEmpty = (choice: Choice, now: number): boolean =>
   (choice.day !== undefined || choice.hours !== undefined) && periods(choice, now).length === 0;
+
+/** The language model reads what happened in a few days, not more. The server refuses the rest. */
+const MOST_SUMMED = 8 * DAY;
+/** Whether it can say what was worth knowing in what is chosen. */
+export function canSumUp(choice: Choice, now: number): boolean {
+  const times = periods(choice, now);
+  const [first, last] = [times[0], times.at(-1)];
+  return !isRanked(choice) && !!first && !!last && last[1] - first[0] <= MOST_SUMMED;
+}
 
 /** The first day that is searched if there are more than possible. */
 export function cutTo({ day, until, hours }: Choice): number | undefined {
