@@ -578,10 +578,16 @@ mod tests {
             ("The image shows a man in a coat.", Person),
             ("A group of people stands at a gate.", Person),
             ("A man and a dog walk.", Dog),
-            ("A small, orange and white, very long haired cat walks.", Cat),
+            (
+                "A small, orange and white, very long haired cat walks.",
+                Cat,
+            ),
             ("A silver car is parked, its lights are not on.", Car),
             ("A man without a hat walks.", Person),
-            ("A white car drives, its reflection is on the wet road.", Car),
+            (
+                "A white car drives, its reflection is on the wet road.",
+                Car,
+            ),
         ] {
             assert!(confirmed(text, "thing", object), "{text} {object:?}");
         }
