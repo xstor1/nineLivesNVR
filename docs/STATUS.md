@@ -178,6 +178,15 @@ A second look at these corrections found six more, also corrected. The worst: th
 working after hours or days, because SQLite sorts larger results in a temporary file and the container is read-only.
 With an index of four million recordings the old image failed and the new one answers in 0.75 s.
 
+### An update that goes wrong
+
+Until now `install.sh` looked only whether the web answered. If the recorder of a new version had not started, it would have
+said that all is well, and nothing would have been recorded. Now it asks the recorder. If that does not run, or no camera is
+recorded although some were before, the version from before comes back with its databases, and the script says so.
+
+GitHub tries this at every change, with a version that ruins its database and gives up, and with both ways in which Docker
+stores images. **Not tested:** with real cameras, and with a version whose web alone does not work.
+
 ### Using it
 
 On 23 December 2026 the page got a closer look at pictures, recordings that play in the list of events, the news on the
@@ -260,15 +269,6 @@ security cameras.
 
 The language model is now told which kinds there are. Before, it called most dogs and cats people, and only the words of its
 description saved the events. It names 121 of 182 things rightly instead of 58.
-
-### An update that goes wrong
-
-Until now `install.sh` looked only whether the web answered. If the recorder of a new version had not started, it would have
-said that all is well, and nothing would have been recorded. Now it asks the recorder. If that does not run, or no camera is
-recorded although some were before, the version from before comes back with its databases, and the script says so.
-
-GitHub tries this at every change, with a version that ruins its database and gives up, and with both ways in which Docker
-stores images. **Not tested:** with real cameras, and with a version whose web alone does not work.
 
 ### Gaps in recordings
 
