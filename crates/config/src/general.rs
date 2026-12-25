@@ -486,6 +486,7 @@ mod tests {
         let (dir, path) = start("backup=false\n");
         // From a version that did not know of copies.
         fs::write(dir.path().join("settings.toml"), "[storage]\nkeep_days=3\n").unwrap();
+        assert!(!Watch::start(&path).unwrap().0.storage.backup);
         let mut general = General::open(&path).unwrap();
         assert_eq!(general.values()["storage"]["backup"], false);
         let copies = |general: &mut General| general.save().unwrap().storage.backup;

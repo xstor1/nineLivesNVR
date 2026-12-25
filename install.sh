@@ -483,7 +483,7 @@ use_copy() {
 
   # Where the containers find everything, whatever it was before.
   for name in recordings data exports; do
-    sed -Ei "/^[[:space:]]*\\[storage\\]/,/^[[:space:]]*\\[[^s]/s|^[[:space:]]*$name[[:space:]]*=.*|$name = \"/$name\"|" nvr.toml.new
+    sed -Ei "/^[[:space:]]*\\[storage\\]/,/^[[:space:]]*\\[[^s]/s|^[[:space:]]*${name}[[:space:]]*=.*|$name = \"/$name\"|" nvr.toml.new
   done
   local listen before relay
   if [ -z "$(listens_on nvr.toml.new)" ]; then
