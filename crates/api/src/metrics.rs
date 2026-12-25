@@ -419,6 +419,18 @@ async fn allowed(app: &Shared, connection: &Connection, headers: &HeaderMap) -> 
     }
     let (name, password) = crate::login::basic(headers)?;
     // Programs have no phone. Where a code is needed, they need a key.
+    // Goes on without the sender, so that hanging up early leaves a line, too.
+    let work = tokio::spawn(by_password(app.clone(), *connection, name, password));
+    work.await.ok().flatten()
+}
+
+async fn by_password(
+    app: Shared,
+    connection: Connection,
+    name: String,
+    password: config::Secret,
+) -> Option<Sight> {
+    let (app, connection) = (&app, &connection);
     let checked = crate::check_password(app, connection, name.clone(), password, None).await;
     let right = checked == Checked::Right;
     if checked == Checked::NeedsCode {

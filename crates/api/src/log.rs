@@ -85,7 +85,8 @@ impl Log {
         let key = format!(
             "{:?}",
             (
-                &e.who, e.program, &e.device, e.kind, &e.about, &e.cameras, e.from_ms, e.to_ms
+                &e.who, e.program, &e.device, e.kind, &e.what, &e.about, &e.cameras, e.from_ms,
+                e.to_ms
             )
         );
         let mut lately = self.lately.lock().unwrap_or_else(PoisonError::into_inner);

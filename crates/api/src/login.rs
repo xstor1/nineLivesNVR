@@ -227,15 +227,18 @@ impl Logins {
     /// password was checked.
     pub fn open_as(&self, user: &str, proof: Option<&String>) -> Result<String> {
         let token = random()?;
-        let password = self.proof(user).filter(|now| Some(now) == proof);
         let now = now_ms();
-        let session = Session {
-            user: user.into(),
-            password: password.ok_or_else(|| anyhow!("the person was changed or removed"))?,
-            expires_ms: now.saturating_add(i64::try_from(LIFETIME.as_millis())?),
-        };
+        let expires_ms = now.saturating_add(i64::try_from(LIFETIME.as_millis())?);
         {
+            // Held first: whoever changes the people looks through the sessions
+            // afterwards, and finds this one or has changed them before.
             let mut sessions = self.sessions();
+            let password = self.proof(user).filter(|now| Some(now) == proof);
+            let session = Session {
+                user: user.into(),
+                password: password.ok_or_else(|| anyhow!("the person was changed or removed"))?,
+                expires_ms,
+            };
             sessions.retain(|_, s| s.expires_ms > now);
             if sessions.len() >= MAX_SESSIONS {
                 let oldest = sessions.iter().min_by_key(|(_, s)| s.expires_ms);

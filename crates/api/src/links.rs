@@ -16,6 +16,8 @@ use crate::login::{digest, random};
 use crate::settings::{Refusal, internal, refuse};
 use crate::{DAY_MS, Failure, NOT_FOUND, Shared, exports, now_ms};
 
+/// So many videos are read by links at once. A browser needs one or two for each.
+pub const MOST_WATCHING: usize = 32;
 const MOST: usize = 200;
 const LONGEST_DAYS: u32 = 90;
 
@@ -49,6 +51,18 @@ impl Links {
             list: Mutex::new(list),
             writing: Mutex::new(false),
         }
+    }
+
+    /// Makes a link and returns what stands in its address.
+    #[cfg(test)]
+    pub fn for_test(&self, export: &str) -> String {
+        let link = Link {
+            digest: digest("token"),
+            export: export.into(),
+            until_ms: now_ms() + 60_000,
+        };
+        assert!(self.set(export, Some(link)).is_ok());
+        "token".into()
     }
 
     fn list(&self) -> MutexGuard<'_, Vec<Link>> {
@@ -179,12 +193,18 @@ pub async fn show(
 
 pub async fn video(
     State(app): State<Shared>,
-    told: Extension<Told>,
+    Extension(told): Extension<Told>,
     Path(token): Path<String>,
     request: Request,
 ) -> Result<Response, Failure> {
     let (id, _) = wanted(&app, &token)?;
-    exports::video(State(app), told, Path(id), request).await
+    let place = app.watching.clone().try_acquire_owned();
+    let place = place.map_err(|_| {
+        let text = "too many watch by a link right now";
+        Failure(StatusCode::SERVICE_UNAVAILABLE, text)
+    })?;
+    let pace = app.shared_pace.clone();
+    exports::send(&app, &told, &id, request, pace, place).await
 }
 
 pub async fn picture(
