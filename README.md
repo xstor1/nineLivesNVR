@@ -22,7 +22,7 @@ curl -fsSL https://raw.githubusercontent.com/xstor1/nineLivesNVR/main/install.sh
 
 It looks for a graphics card and the largest disk, asks where recordings should go and for a login, builds everything
 and prints the address of the web page. If Docker or the NVIDIA Container Toolkit is missing, it asks before it installs
-them. Cameras are added on the page: enter the address and the login, and *Find streams* asks the camera for the rest.
+them. Cameras are added on the page: it shows those that it finds in the network. Enter the login, and *Find streams* asks the camera for the rest.
 **Coming from Frigate?** Give the page your `config.yml`.
 
 - **To update**, run the same command again. Settings and recordings stay. If the new version
