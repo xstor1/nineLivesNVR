@@ -3534,7 +3534,9 @@ mod tests {
             compared += 1;
         }
         assert_eq!(compared, 9);
-        for path in ["/api/settings", "/api/settings/cameras"] {
+        // Asking a camera where it looks logs in there, which counts if it is wrong.
+        let turn = "/api/cameras/cam/turn";
+        for path in ["/api/settings", "/api/settings/cameras", turn] {
             let refused = f.send("GET", path, &key, "").await.status;
             assert_eq!(refused, StatusCode::FORBIDDEN);
         }

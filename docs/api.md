@@ -83,7 +83,7 @@ What the camera sees now, as a JPEG. Needs the detection.
 ### `GET /api/cameras/NAME/live.mp4`
 
 Live video as an MP4 file that never ends. It is the small stream, with `?full=true` the large one. 503 if the camera sends
-nothing. See also the [guide](guide.md#bookmarks-also-from-other-programs).
+nothing, or if 32 programs watch already: the rest is for people. See also the [guide](guide.md#bookmarks-also-from-other-programs).
 
 ## Recordings
 
@@ -259,4 +259,5 @@ cameras.
 
 These may change with any version: `/api/session`, `/api/storage`, `/api/system`, `/api/system/losses`, `/api/summary`,
 `/api/events/marks`, `/api/cameras/NAME/areas`, `/api/cameras/NAME/turn`, `/api/cameras/NAME/glimpse.mp4`, `/api/cameras/NAME/segments/FILE`,
-`/api/cameras/NAME/live`, `/api/faces/ID`, `/api/exports/ID/picture` and everything below `/api/settings`, which no key may read.
+`/api/cameras/NAME/live`, `/api/faces/ID`, `/api/exports/ID/picture` and everything below `/api/settings`. No key may read
+`/api/settings` or `/api/cameras/NAME/turn`.
