@@ -194,15 +194,17 @@ def main():
             (work / name).mkdir()
         # Ninelives talks to it encrypted, with a certificate as people make them at home.
         (work / "broker").mkdir()
-        # The commands are those of Mosquitto. With OpenSSL before 3.2 they make an old kind.
-        for make in (
-            "req -new -x509 -days 30 -nodes -subj /CN=home -keyout ca.key -out ca.crt",
-            "req -new -newkey rsa:2048 -nodes -subj /CN=broker.home -keyout key.pem -out broker.csr",
-            "x509 -req -in broker.csr -CA ca.crt -CAkey ca.key -CAcreateserial -out cert.pem -days 30",
-        ):
-            subprocess.run(["openssl", *make.split()], cwd=work / "broker", check=True, capture_output=True)
-        kind = subprocess.run(["openssl", "x509", "-in", work / "broker/cert.pem", "-noout", "-text"], check=True, capture_output=True, text=True)
-        print("Certificate of the broker:", next(l.strip() for l in kind.stdout.splitlines() if "Version" in l))
+        # An old kind, as the commands of Mosquitto's guide make it with OpenSSL before 3.2. A newer one has to be told.
+        (work / "broker/plain.cnf").write_text("[req]\ndistinguished_name = name\n[name]\n")
+        openssl = lambda text: subprocess.run(["openssl", *text.split()], cwd=work / "broker", check=True, capture_output=True, text=True).stdout
+        request = "req -config plain.cnf -nodes -newkey rsa:2048"
+        openssl(f"{request} -x509 -days 30 -subj /CN=home -keyout ca.key -out ca.crt")
+        openssl(f"{request} -subj /CN=broker.home -keyout key.pem -out broker.csr")
+        openssl("x509 -req -in broker.csr -CA ca.crt -CAkey ca.key -CAcreateserial -out cert.pem -days 30")
+        if "Version: 1 " not in openssl("x509 -in cert.pem -noout -text"):
+            openssl(f"{request} -x509v1 -CA ca.crt -CAkey ca.key -days 30 -subj /CN=broker.home -keyout key.pem -out cert.pem")
+        assert "Version: 1 " in openssl("x509 -in cert.pem -noout -text"), "this is no old certificate"
+        print("The broker shows a certificate of version 1")
         os.chmod(work / "broker/key.pem", 0o644)
         (work / "broker/mosquitto.conf").write_text(
             "allow_anonymous true\nlistener 1883 127.0.0.1\nlistener 8883 127.0.0.1\n"

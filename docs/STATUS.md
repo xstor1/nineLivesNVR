@@ -530,7 +530,7 @@ New are the last event in words and whether somebody is at home. The events are 
 real cameras, for days, or in an older version.
 
 The connection to the broker can be encrypted since 25 December 2026. The trial on GitHub connects to a real Mosquitto that way, with a certificate as
-people make them at home. Unit tests cover a wrong name, an expired, an unknown and a replaced certificate, and a broker that does not encrypt.
+people make them at home, of the old version 1. Unit tests cover a wrong name, an expired, an unknown and a replaced certificate, and a broker that does not encrypt.
 **Not tested:** brokers on the internet, and others than Mosquitto.
 
 It can now show live video, too. Home Assistant takes the address, plays a test picture that go2rtc makes, and records it,
