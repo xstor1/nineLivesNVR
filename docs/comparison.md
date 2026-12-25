@@ -74,6 +74,8 @@ repository, so anybody can repeat it.
 - Playing the same moment on several cameras in full size with a row of events for each, where the times without events are
   left out and the camera that sees something becomes large by itself. Frigate has
   [a grid of all cameras](https://docs.frigate.video/usage/review) with one time and marks those with motion.
-- Webhooks for single rules, and messages when a camera has not been recorded for two minutes.
+- Webhooks for single rules, and messages when a camera has not been recorded for two minutes, when detection has stopped or
+  when Linux reports errors of a disk. A sign of life for an outside service, which notices that the whole computer is gone.
+- An update that does not record goes back to the version before by itself.
 - Detection of a recording disk that is not mounted, before the system disk fills up.
 - Recording that carries on with the last good settings if there is a mistake in the file.
