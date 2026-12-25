@@ -55,6 +55,12 @@ own index is not used.
 A problem counts as explained if it falls into the time of a fault on the same camera, plus 30 seconds
 and one keyframe interval for recovery.
 
+## A real Home Assistant
+
+`testbed/home-assistant.py` starts Home Assistant and a broker, connects `nvr api` with them and looks at what appears: the
+sensors, the picture and the words of an event, and that cameras go away when they are removed. The events are invented, no
+camera is needed. It needs Docker and the ports 1883, 8123 and 18080. GitHub runs it when that part of the program changes.
+
 ## Evaluating detections
 
 ```bash

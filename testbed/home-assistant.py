@@ -1,0 +1,194 @@
+#!/usr/bin/env python3
+"""Connects `nvr api` with a real Home Assistant and looks at what appears there.
+
+    cargo build -p nvr && cargo build -p events --example pretend
+    testbed/home-assistant.py target/debug
+
+Needs Docker and the ports 1883, 8123 and 18080. It makes containers of its own and
+removes them at the end. No camera is contacted: what is seen is written by `pretend`.
+"""
+
+import json
+import os
+import pathlib
+import secrets
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+HOME = "http://127.0.0.1:8123"
+IMAGES = {
+    "broker": "eclipse-mosquitto:2",
+    "home": "ghcr.io/home-assistant/home-assistant:stable",
+}
+# The smallest picture is enough, nobody looks at it.
+PICTURE = bytes.fromhex("ffd8ffe000104a46494600010100000100010000ffd9")
+CAMERA = '[[camera]]\nname = "{0}"\ntitle = "{1}"\nmain = "rtsp://127.0.0.1:9/a"\nsub = "rtsp://127.0.0.1:9/b"\n'
+failures = 0
+
+
+def check(what, right, seen=""):
+    global failures
+    print("ok   " if right else "FAIL ", what, "" if right else f"-> {seen}", flush=True)
+    failures += not right
+
+
+def ask(path, data=None, token=None, form=False):
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    if data is not None:
+        headers["Content-Type"] = "application/x-www-form-urlencoded" if form else "application/json"
+        data = (urllib.parse.urlencode(data) if form else json.dumps(data)).encode()
+    try:
+        with urllib.request.urlopen(urllib.request.Request(HOME + path, data, headers), timeout=20) as answer:
+            body = answer.read()
+    except urllib.error.HTTPError as e:
+        if e.code == 400:
+            raise SystemExit(f"{path}: {e.read()[:500]}") from e
+        raise
+    return json.loads(body) if "json" in answer.headers.get("Content-Type", "") else body
+
+
+def wait(look, seconds=60):
+    """Until `look` returns something, and what it returned last."""
+    end = time.time() + seconds
+    while True:
+        try:
+            found = look()
+        except (OSError, urllib.error.URLError):
+            found = None
+        if found or time.time() > end:
+            return found
+        time.sleep(1)
+
+
+def container(name, *args):
+    subprocess.run(["docker", "rm", "-f", name], capture_output=True, check=False)
+    subprocess.run(["docker", "run", "-d", "--name", name, "--network", "host", *args], check=True, stdout=subprocess.DEVNULL)
+
+
+def log_in():
+    """Makes the first user, as the welcome page does."""
+    who = {"client_id": f"{HOME}/", "name": "Test", "username": "test", "password": secrets.token_hex(16), "language": "en"}
+    code = wait(lambda: ask("/api/onboarding/users", who), 240)["auth_code"]
+    data = {"grant_type": "authorization_code", "code": code, "client_id": who["client_id"]}
+    return ask("/auth/token", data, form=True)["access_token"]
+
+
+def add_broker(token):
+    flows = "/api/config/config_entries/flow"
+    step = ask(flows, {"handler": "mqtt"}, token)
+    if step["type"] == "menu":
+        step = ask(f"{flows}/{step['flow_id']}", {"next_step_id": "broker"}, token)
+    # What has to be there differs from version to version.
+    fields = {f["name"]: f.get("default", {}) for f in step["data_schema"] if f.get("required")}
+    if "other_settings" in fields:
+        fields["other_settings"] = {"set_client_cert": False, "set_ca_cert": "off"}
+    step = ask(f"{flows}/{step['flow_id']}", fields | {"broker": "127.0.0.1", "port": 1883}, token)
+    assert step["type"] == "create_entry", step
+
+
+def main():
+    programs = pathlib.Path(sys.argv[1]).resolve()
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as work:
+        work = pathlib.Path(work)
+        for name in ("home", "data", "recordings", "web"):
+            (work / name).mkdir()
+        (work / "mosquitto.conf").write_text("listener 1883 127.0.0.1\nallow_anonymous true\n")
+        os.chmod(work, 0o755)
+        (work / "home/configuration.yaml").write_text("frontend:\n")
+        (work / "web/index.html").write_text("No page is needed here.")
+        (work / "picture.jpg").write_bytes(PICTURE)
+        settings = (
+            f'[storage]\nrecordings = "{work}/recordings"\ndata = "{work}/data"\n[api]\nlisten = "127.0.0.1:18080"\n'
+            '[detect]\nobjects = ["person", "cat"]\n[mqtt]\nserver = "127.0.0.1:1883"\n'
+        )
+        cameras = CAMERA.format("gate", "Front gate") + CAMERA.format("attic", "Attic")
+        (work / "nvr.toml").write_text(settings + cameras)
+        events = str(work / "data/events.db")
+
+        def pretend(*args):
+            subprocess.run([programs / "examples/pretend", events, *map(str, args)], check=True)
+
+        pretend()
+        container("try-broker", "-v", f"{work}/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro", IMAGES["broker"])
+        container("try-home", "-v", f"{work}/home:/config", IMAGES["home"])
+        nvr = None
+        try:
+            token = log_in()
+            print("Home Assistant", ask("/api/config", token=token)["version"])
+            add_broker(token)
+
+            def start():
+                return subprocess.Popen([programs / "nvr", "--config", work / "nvr.toml", "api", "--web", work / "web"])
+
+            nvr = start()
+
+            def states():
+                return {s["entity_id"]: s for s in ask("/api/states", token=token)}
+
+            def state(name, value=None):
+                """The entity, once it has this value or anything that is known."""
+                known = lambda s: s and (s["state"] == value if value else s["state"] not in ("unknown", "unavailable"))
+                last = {}
+
+                def look():
+                    last["now"] = states().get(name)
+                    return known(last["now"])
+
+                return bool(wait(look, 40)), last["now"]
+
+            for name in ("binary_sensor.front_gate_person", "binary_sensor.attic_cat"):
+                check(f"{name} is there and says nobody", *state(name, "off"))
+            check("the camera has a sensor for recording", wait(lambda: "binary_sensor.attic_recording" in states(), 5))
+            check("it knows whether somebody is at home", *state("sensor.ninelives_home_or_away", "home"))
+
+            time.sleep(5)
+            pretend("gate", 0, "A man with a box.", work / "picture.jpg")
+            picture = "image.front_gate_last_event"
+            check("the picture of the event has arrived", *state(picture))
+            check("it is the right one", wait(lambda: ask(f"/api/image_proxy/{picture}", token=token), 5) == PICTURE)
+            said, seen = state("sensor.front_gate_last_event", "A man with a box.")
+            check("what happened can be read", said, seen)
+            check("and what it was", said and seen["attributes"].get("object") == "person", seen)
+            # Described late, because the model was busy.
+            pretend("gate", 60_000, "An older event.", work / "picture.jpg")
+            time.sleep(8)
+            check("an older event does not replace it", *state("sensor.front_gate_last_event", "A man with a box."))
+
+            def of(camera):
+                return [name for name in states() if camera in name]
+
+            # The page saves cameras in this file.
+            gate = CAMERA.format("gate", "Front gate")
+            (work / "data/cameras.toml").write_text(cameras + CAMERA.format("cellar", "Cellar"))
+            check("a new camera appears", wait(lambda: of("cellar"), 40))
+            (work / "data/cameras.toml").write_text(cameras)
+            check("a camera that is removed goes away", wait(lambda: not of("cellar"), 40), of("cellar"))
+
+            nvr.kill()
+            nvr.wait()
+            check("after a crash it says so", *state("binary_sensor.front_gate_person", "unavailable"))
+            (work / "data/cameras.toml").unlink()
+            (work / "nvr.toml").write_text(settings + gate)
+            nvr = start()
+            check("it is there again", *state("binary_sensor.front_gate_person", "off"))
+            check("a camera that was removed meanwhile goes away, too", wait(lambda: not of("attic"), 40), of("attic"))
+            check("the other one stays", *state("sensor.front_gate_last_event", "A man with a box."))
+            log = subprocess.run(["docker", "logs", "try-home"], capture_output=True, text=True, check=False)
+            bad = [l for l in (log.stdout + log.stderr).splitlines() if "mqtt" in l and ("ERROR" in l or "WARNING" in l)]
+            check("Home Assistant complains about nothing", not bad, bad[:5])
+        finally:
+            if nvr:
+                nvr.kill()
+            subprocess.run(["docker", "rm", "-f", "try-home", "try-broker"], capture_output=True, check=False)
+            # Home Assistant writes as root.
+            subprocess.run(["docker", "run", "--rm", "-v", f"{work}:/work", IMAGES["broker"], "rm", "-rf", "/work/home"], check=False)
+    print("Result:", "PASS" if not failures else f"FAIL ({failures})")
+    sys.exit(bool(failures))
+
+
+main()

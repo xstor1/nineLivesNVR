@@ -63,7 +63,8 @@ pub async fn run(app: Shared) {
             settings => {
                 // The old connection ends before the new one begins.
                 drop(link.take());
-                link = settings.as_ref().and_then(Link::open);
+                let data = &config.storage.data;
+                link = settings.as_ref().and_then(|s| Link::open(s, data));
             }
         }
         let state = link.as_ref().map(Link::error);

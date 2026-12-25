@@ -32,8 +32,10 @@ minute: then the message goes out unchecked, because a burglar who stays is wors
 that does not run is one message, not one for each camera. If `nvr api` itself or the computer dies, nobody is told;
 MQTT then says `offline`, which Home Assistant can watch.
 
-**MQTT publishes, but takes no orders.** `status`, `events`, and for each camera `recording`, `picture` and the number of
-each object. Home Assistant finds the cameras by itself. Switching detection over MQTT, which Frigate can do, is left out
+**MQTT publishes, but takes no orders.** `status`, `events`, and for each camera `recording`, `picture`, `last` and the
+number of each object. Home Assistant finds the cameras by itself. A broker keeps all that for good, so `nvr api` writes down
+in `mqtt.json` what it has sent and takes back what is not there any more. It does not ask the broker for it, because another
+installation could use the same topic. Switching detection over MQTT, which Frigate can do, is left out
 until somebody needs it: it would be a way around the login. The connection is not encrypted, so the broker belongs into
 the local network.
 

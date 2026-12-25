@@ -1,0 +1,25 @@
+# What a real Home Assistant makes of the messages over MQTT.
+name: Home Assistant
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - crates/notify/**
+      - crates/api/src/notices.rs
+      - testbed/home-assistant.py
+      - .github/workflows/home-assistant.yml
+permissions:
+  contents: read
+jobs:
+  sensors:
+    name: Sensors in Home Assistant
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          version=$(sed -n 's/^FROM rust:\([0-9.]*\)-.*/\1/p' Dockerfile)
+          rustup toolchain install "$version" --profile minimal
+          rustup default "$version"
+      - run: cargo build --locked -p nvr && cargo build --locked -p events --example pretend
+      - run: testbed/home-assistant.py target/debug

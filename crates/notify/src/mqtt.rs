@@ -8,9 +8,12 @@
 //! | `CAMERA/recording` | `ON` or `OFF` |
 //! | `CAMERA/OBJECT` | how many are there now |
 //! | `CAMERA/picture` | JPEG of the last event |
+//! | `CAMERA/last` | JSON: what the last event was, in words |
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fs;
 use std::hash::{BuildHasher, RandomState};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -18,6 +21,7 @@ use std::time::Duration;
 use config::{Config, Mqtt, Object};
 use index::{CameraStatus, State};
 use rumqttc::{AsyncClient, ConnectionError, Event, LastWill, MqttOptions, Packet, QoS};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tracing::{info, warn};
 
@@ -28,10 +32,42 @@ use crate::title;
 /// Messages that wait for the broker. More are dropped.
 const WAITING: usize = 500;
 const AGAIN: Duration = Duration::from_secs(10);
+/// Among the data: what a broker keeps from us. It is remembered here and not asked
+/// from the broker, because there could be another installation with the same topic.
+const FILE: &str = "mqtt.json";
 
 /// How many objects are there now, by camera.
 type Present = BTreeMap<(String, Object), usize>;
 type Topics = BTreeMap<String, Vec<u8>>;
+type Last = HashMap<String, (i64, i64)>;
+
+#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+struct Remembered {
+    server: String,
+    topics: BTreeSet<String>,
+}
+
+impl Remembered {
+    /// What was sent to another broker is of no use.
+    fn load(file: &Path, server: &str) -> Self {
+        let text = fs::read(file).unwrap_or_default();
+        let found: Self = serde_json::from_slice(&text).unwrap_or_default();
+        if found.server == server {
+            found
+        } else {
+            Self {
+                server: server.into(),
+                ..Self::default()
+            }
+        }
+    }
+
+    fn save(&self, file: &Path) -> std::io::Result<()> {
+        let new = file.with_extension("json.new");
+        fs::write(&new, serde_json::to_vec(self)?)?;
+        fs::rename(new, file)
+    }
+}
 
 /// The connection to one broker. Ends when it is dropped.
 pub struct Link {
@@ -42,8 +78,13 @@ pub struct Link {
     connections: Arc<AtomicU64>,
     error: Arc<Mutex<Option<String>>>,
     seen: u64,
-    /// What the broker keeps for those who come later.
+    /// What the broker keeps for those who come later. The content is empty if it is
+    /// not known.
     kept: HashMap<String, Vec<u8>>,
+    remembered: Remembered,
+    file: PathBuf,
+    /// The last event of each camera, by its beginning.
+    last: Last,
 }
 
 impl Drop for Link {
@@ -67,7 +108,7 @@ fn explain(error: &ConnectionError) -> String {
 
 impl Link {
     /// Has to run inside of the runtime. `None` if the settings are of no use.
-    pub fn open(settings: &Mqtt) -> Option<Self> {
+    pub fn open(settings: &Mqtt, data: &Path) -> Option<Self> {
         let (host, port) = settings.host_and_port()?;
         // Two installations on one broker must not throw each other out.
         // Numbers of processes are often the same in containers.
@@ -114,14 +155,20 @@ impl Link {
                 }
             }
         });
+        let file = data.join(FILE);
+        let remembered = Remembered::load(&file, &settings.server);
+        let kept = remembered.topics.iter().cloned();
         Some(Self {
+            kept: kept.map(|name| (name, Vec::new())).collect(),
+            remembered,
+            file,
             settings: settings.clone(),
             client,
             task,
             connections,
             error,
             seen: 0,
-            kept: HashMap::new(),
+            last: Last::new(),
         })
     }
 
@@ -151,7 +198,7 @@ impl Link {
         let connections = self.connections.load(Ordering::Acquire);
         if connections != self.seen {
             self.seen = connections;
-            self.kept.clear();
+            self.kept.values_mut().for_each(Vec::clear);
         }
         let topic = self.settings.topic.clone();
         let mut states = states(&topic, config, present, cameras);
@@ -159,9 +206,26 @@ impl Link {
         if self.settings.discovery {
             states.extend(discovery(&topic, config));
         }
+        for name in gone(&topic, &self.kept, &states, config) {
+            // Empty content makes a broker forget a topic, and Home Assistant a sensor.
+            let sent = self
+                .client
+                .try_publish(&name, QoS::AtLeastOnce, true, Vec::new());
+            if sent.is_err() {
+                return;
+            }
+            self.kept.remove(&name);
+        }
         for News { event, .. } in news {
+            if !config.cameras.iter().any(|c| c.name == event.camera)
+                || !is_last(&mut self.last, event)
+            {
+                continue;
+            }
+            let base = format!("{topic}/{}", event.camera);
+            states.insert(format!("{base}/last"), summary(event));
             if let Some(picture) = pictures.get(&event.id) {
-                states.insert(format!("{topic}/{}/picture", event.camera), picture.clone());
+                states.insert(format!("{base}/picture"), picture.clone());
             }
         }
         for (name, content) in states {
@@ -177,6 +241,7 @@ impl Link {
             }
             self.kept.insert(name, content);
         }
+        self.remember();
         for news in news {
             let text = told(config, news).to_string();
             let name = format!("{topic}/events");
@@ -189,6 +254,66 @@ impl Link {
             }
         }
     }
+}
+
+impl Link {
+    fn remember(&mut self) {
+        let same = self.kept.len() == self.remembered.topics.len()
+            && self.kept.keys().all(|k| self.remembered.topics.contains(k));
+        if same {
+            return;
+        }
+        self.remembered.topics = self.kept.keys().cloned().collect();
+        if let Err(e) = self.remembered.save(&self.file) {
+            warn!("cannot write {}: {e}", self.file.display());
+        }
+    }
+}
+
+/// Whether no later event of this camera was seen. An earlier one can still be
+/// described or recognised.
+fn is_last(last: &mut Last, event: &events::Event) -> bool {
+    let this = (event.start_ms, event.id);
+    let last = last.entry(event.camera.clone()).or_insert(this);
+    *last = this.max(*last);
+    *last == this
+}
+
+fn summary(event: &events::Event) -> Vec<u8> {
+    let said = event.description.as_ref().filter(|d| d.confirmed);
+    let text = said.map_or_else(|| title(event.object), |d| d.text.clone());
+    json!({
+        "text": text,
+        "object": event.object,
+        "start_ms": event.start_ms,
+        "zones": event.zones,
+        "person": event.recognised.name,
+        "plate": event.recognised.plate,
+    })
+    .to_string()
+    .into()
+}
+
+/// What the broker still keeps of cameras and objects that are not there any more.
+fn gone(
+    topic: &str,
+    kept: &HashMap<String, Vec<u8>>,
+    states: &Topics,
+    config: &Config,
+) -> Vec<String> {
+    // These are only sent when something happens.
+    let stays = |name: &str| {
+        config.cameras.iter().any(|c| {
+            let of = name.strip_prefix(&format!("{topic}/{}/", c.name));
+            matches!(of, Some("picture" | "last" | "recording"))
+        })
+    };
+    let names = kept.keys();
+    let gone = names.filter(|name| !states.contains_key(*name) && !stays(name));
+    let mut gone: Vec<_> = gone.cloned().collect();
+    // Sensors before their values, or Home Assistant complains about empty ones.
+    gone.sort_by_key(|name| name.starts_with(&format!("{topic}/")));
+    gone
 }
 
 fn told(config: &Config, News { what, event }: &News) -> Value {
@@ -272,6 +397,14 @@ fn discovery(topic: &str, config: &Config) -> Topics {
                 "image_topic": format!("{base}/picture"),
             });
             add("image", camera, "picture", picture);
+            let last = json!({
+                "name": "Last event",
+                "state_topic": format!("{base}/last"),
+                // Home Assistant takes no longer states.
+                "value_template": "{{ value_json.text[:250] }}",
+                "json_attributes_topic": format!("{base}/last"),
+            });
+            add("sensor", camera, "last", last);
         }
     }
     for (camera, object) in looked_for(config) {
@@ -279,10 +412,21 @@ fn discovery(topic: &str, config: &Config) -> Topics {
             "name": title(object),
             "device_class": "occupancy",
             "state_topic": format!("{topic}/{}/{}", camera.name, object.name()),
-            "value_template": "{{ 'ON' if value | int > 0 else 'OFF' }}",
+            "value_template": "{{ 'ON' if value | int(0) > 0 else 'OFF' }}",
         });
         add("binary_sensor", camera, object.name(), presence);
     }
+    let mode = json!({
+        "name": "Home or away",
+        "unique_id": format!("{id}_mode"),
+        "availability_topic": format!("{topic}/status"),
+        "device": { "identifiers": [id], "name": config::TITLE, "manufacturer": config::TITLE },
+        "device_class": "enum",
+        "options": ["home", "away"],
+        "state_topic": format!("{topic}/mode"),
+    });
+    let name = format!("homeassistant/sensor/{id}/mode/config");
+    topics.insert(name, mode.to_string().into());
     topics
 }
 
@@ -319,12 +463,66 @@ mod tests {
                 "homeassistant/binary_sensor/ninelives/gate_person/config",
                 "homeassistant/binary_sensor/ninelives/gate_recording/config",
                 "homeassistant/image/ninelives/gate_picture/config",
+                "homeassistant/sensor/ninelives/gate_last/config",
+                "homeassistant/sensor/ninelives/mode/config",
             ]
         );
         let person: Value = serde_json::from_slice(&topics[names[2]]).unwrap();
         assert_eq!(person["state_topic"], "ninelives/gate/person");
         assert_eq!(person["device"]["name"], "Front gate");
         assert_eq!(person["unique_id"], "ninelives_gate_person");
+    }
+
+    #[test]
+    fn the_last_event_is_the_one_that_began_last() {
+        let mut last = HashMap::new();
+        let mut told = |id, start_ms, text: Option<&str>| {
+            let mut event = event(id, start_ms);
+            event.description = text.map(|text| events::Description {
+                text: text.into(),
+                confirmed: text != "A bush.",
+            });
+            is_last(&mut last, &event).then(|| {
+                let told: Value = serde_json::from_slice(&summary(&event)).unwrap();
+                told["text"].as_str().unwrap().to_owned()
+            })
+        };
+        assert_eq!(told(1, T0, None).unwrap(), "Person");
+        assert_eq!(told(2, T0 + 5000, None).unwrap(), "Person");
+        // Described late.
+        assert_eq!(told(1, T0, Some("A man.")), None);
+        assert_eq!(told(2, T0 + 5000, Some("A dog.")).unwrap(), "A dog.");
+        assert_eq!(told(2, T0 + 5000, Some("A bush.")).unwrap(), "Person");
+    }
+
+    #[test]
+    fn what_is_gone_is_taken_back() {
+        let with = config(1883);
+        let mut without = with.clone();
+        let left = with.cameras.iter().filter(|c| c.name == "attic");
+        without.cameras = left.cloned().collect();
+        let topic = "ninelives";
+        let mut kept: HashMap<String, Vec<u8>> = HashMap::new();
+        kept.extend(states(topic, &with, &Present::new(), &[]));
+        kept.extend(discovery(topic, &with));
+        kept.insert("ninelives/gate/picture".into(), b"JPEG".to_vec());
+        kept.insert("ninelives/attic/picture".into(), b"JPEG".to_vec());
+        let now = |config: &Config| {
+            let mut now = states(topic, config, &Present::new(), &[]);
+            now.extend(discovery(topic, config));
+            now
+        };
+        assert!(gone(topic, &kept, &now(&with), &with).is_empty());
+        let gone = gone(topic, &kept, &now(&without), &without);
+        assert!(gone.iter().all(|name| name.contains("gate")), "{gone:?}");
+        assert!(gone.is_sorted_by_key(|name| name.starts_with("ninelives/")));
+        for name in [
+            "homeassistant/binary_sensor/ninelives/gate_person/config",
+            "ninelives/gate/person",
+            "ninelives/gate/picture",
+        ] {
+            assert!(gone.iter().any(|g| g == name), "{name}");
+        }
     }
 
     /// Accepts one connection and returns everything that arrives in a while.
@@ -374,7 +572,7 @@ mod tests {
             ..Mode::default()
         };
         runtime.block_on(async {
-            let mut link = Link::open(config.mqtt.as_ref().unwrap()).unwrap();
+            let mut link = Link::open(config.mqtt.as_ref().unwrap(), dir.path()).unwrap();
             // Without a connection nothing is kept for later.
             link.publish(
                 &config,
@@ -405,6 +603,11 @@ mod tests {
             assert_eq!(kept("ninelives/gate/cat"), Some(b"0".as_slice()));
             tokio::time::sleep(Duration::from_millis(300)).await;
         });
+        // The next start knows what is there, but not at another broker.
+        let settings = config.mqtt.as_ref().unwrap();
+        let topics = |server| Remembered::load(&dir.path().join(FILE), server).topics;
+        assert!(topics(&settings.server).contains("ninelives/gate/picture"));
+        assert!(topics("10.0.0.9").is_empty());
         let all = broker.join().unwrap();
         // Between a topic and its content there is a number.
         let all =
@@ -416,6 +619,7 @@ mod tests {
             "ninelives/modeaway",
             "ninelives/gate/recordingON",
             "ninelives/gate/pictureJPEG!",
+            "ninelives/gate/last{",
             "\"type\":\"new\"",
         ] {
             let found = all.contains(part);
