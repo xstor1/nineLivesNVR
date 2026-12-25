@@ -294,12 +294,26 @@ pub fn copy(from: &Path, to: &Path, bytes_per_s: u64) -> std::io::Result<()> {
     let part = to.with_extension("part");
     let _ = std::fs::remove_file(&part);
     let done = copy_pages(from, &part, bytes_per_s)
+        .and_then(|()| is_whole(&part))
         .and_then(|()| std::fs::File::open(&part)?.sync_all())
         .and_then(|()| std::fs::rename(&part, to));
     if done.is_err() {
         let _ = std::fs::remove_file(&part);
     }
     done
+}
+
+/// The last good copy must not be replaced by one of a database on a dying disk.
+fn is_whole(part: &Path) -> std::io::Result<()> {
+    let other = std::io::Error::other::<Error>;
+    let copy = Connection::open(part).map_err(other)?;
+    let found: String = copy
+        .query_row("PRAGMA quick_check(1)", [], |r| r.get(0))
+        .map_err(other)?;
+    if found == "ok" {
+        return Ok(());
+    }
+    Err(std::io::Error::other("it is damaged"))
 }
 
 fn copy_pages(from: &Path, part: &Path, bytes_per_s: u64) -> std::io::Result<()> {
@@ -754,6 +768,16 @@ mod tests {
         let mode = std::os::unix::fs::PermissionsExt::mode(&to.metadata().unwrap().permissions());
         assert_eq!(mode & 0o777, 0o600);
         assert!(!dir.path().join("b.part").exists());
+
+        // So does one of which a part cannot be used any more.
+        let good = std::fs::read(&to).unwrap();
+        let mut broken = good.clone();
+        broken[4096 * 3..4096 * 5].fill(0x55);
+        let bad = dir.path().join("bad.db");
+        std::fs::write(&bad, broken).unwrap();
+        let problem = super::copy(&bad, &to, 80_000_000).unwrap_err();
+        assert!(problem.to_string().contains("damaged"), "{problem}");
+        assert_eq!(std::fs::read(&to).unwrap(), good);
 
         // Something that is no database leaves the older copy as it is.
         std::fs::write(&from, vec![7; 9000]).unwrap();

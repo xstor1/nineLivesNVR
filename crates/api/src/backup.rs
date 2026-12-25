@@ -3,7 +3,7 @@
 //! If the disk of the system breaks, the recordings are still there, but cameras, zones,
 //! people and events would be gone. `install.sh` finds this copy and offers it.
 
-use std::fs::{self, File};
+use std::fs::{self, File, TryLockError};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -24,8 +24,10 @@ const SETTINGS: &str = "nvr.toml";
 const OWNER: &str = "backup-id";
 /// Written when everything else is there.
 const COMPLETE: &str = "complete";
+/// Beside the copy. Whoever holds it may write one.
+const LOCK: &str = ".backup.lock";
 /// Small files. They are copied soon after they have changed.
-const FILES: [&str; 8] = [
+const FILES: [&str; 9] = [
     "cameras.toml",
     "settings.toml",
     "home.json",
@@ -34,6 +36,8 @@ const FILES: [&str; 8] = [
     "seen.json",
     "daily.json",
     "mqtt.json",
+    // Which models were chosen. Written by `install.sh`.
+    "models.env",
 ];
 /// The most important first. Copied once a day. With the last one the recorder need not
 /// read every recording again.
@@ -81,6 +85,7 @@ impl State {
 /// Runs until the process ends.
 pub fn run(app: &Shared) {
     let mut failed: Option<Instant> = None;
+    let mut lock = None;
     loop {
         std::thread::sleep(LOOK);
         let storage = &app.config().storage;
@@ -90,7 +95,8 @@ pub fn run(app: &Shared) {
             continue;
         }
         let rest = failed.is_some_and(|t| t.elapsed() < AGAIN);
-        let result = keep(storage, &app.place.config, now_ms(), !rest);
+        let result = hold(&mut lock, storage)
+            .and_then(|()| keep(storage, &app.place.config, now_ms(), !rest));
         let error = match result {
             // What went wrong with the databases still holds.
             Ok(()) if rest => continue,
@@ -158,6 +164,25 @@ fn is_there(storage: &Storage) -> io::Result<bool> {
     Ok(known.is_none() || known == read(&mark)?)
 }
 
+/// Two installations with the same recordings would put aside the copy of each other for
+/// ever and fill the disk. If there can be no lock at all, there is a copy all the same.
+fn hold(lock: &mut Option<File>, storage: &Storage) -> Result<(), String> {
+    if lock.is_some() || !is_there(storage).unwrap_or(false) {
+        return Ok(());
+    }
+    let Ok(file) = File::create(storage.recordings.join(LOCK)) else {
+        return Ok(());
+    };
+    match file.try_lock() {
+        Ok(()) => *lock = Some(file),
+        Err(TryLockError::WouldBlock) => {
+            return Err("another installation uses the same recordings".into());
+        }
+        Err(TryLockError::Error(_)) => {}
+    }
+    Ok(())
+}
+
 /// Brings the copy up to date: small files if they have changed, and the databases once a
 /// day if `all` is wished.
 pub(crate) fn keep(storage: &Storage, settings: &Path, now: i64, all: bool) -> Result<(), String> {
@@ -186,7 +211,8 @@ pub(crate) fn keep(storage: &Storage, settings: &Path, now: i64, all: bool) -> R
     }
     write_new(&dir.join(OWNER), &id).map_err(said(OWNER))?;
     let last = completed(dir);
-    if !all || last.is_some_and(|last| (0..DAY_MS).contains(&(now - last))) {
+    // The time is that of the disk, which can be in another computer with another clock.
+    if !all || last.is_some_and(|last| (now - last).abs() < DAY_MS) {
         return Ok(());
     }
     for name in DATABASES {
@@ -198,6 +224,7 @@ pub(crate) fn keep(storage: &Storage, settings: &Path, now: i64, all: bool) -> R
         if free.is_some_and(|free| free / 2 < size) {
             return Err(format!("{name}: there is too little space"));
         }
+        keep_fuller(&to, size);
         index::copy(&from, &to, SPEED).map_err(said(name))?;
     }
     write(&dir.join(COMPLETE), b"").map_err(said(COMPLETE))?;
@@ -205,6 +232,18 @@ pub(crate) fn keep(storage: &Storage, settings: &Path, now: i64, all: bool) -> R
         info!("settings, names and events are copied to the recording disk from now on");
     }
     Ok(())
+}
+
+/// A database that is suddenly much smaller was perhaps begun anew because it was
+/// damaged. Then the last copy from before is worth more than the new one.
+fn keep_fuller(copy: &Path, new_size: u64) {
+    let old_size = fs::metadata(copy).map_or(0, |m| m.len());
+    if old_size / 2 > new_size {
+        let before = copy.with_extension("before.db");
+        let _ = fs::remove_file(&before);
+        // Not every disk can do this, and then there is only the new one.
+        let _ = fs::hard_link(copy, before);
+    }
 }
 
 fn write_new(path: &Path, content: &str) -> io::Result<()> {
@@ -371,5 +410,43 @@ mod tests {
                 .contains("known.db")
         );
         assert_eq!(fs::read(f.copy("known.db")).unwrap(), good);
+    }
+
+    #[test]
+    fn a_database_that_was_begun_anew_does_not_replace_all_names() {
+        let f = Fixture::new();
+        let now = now_ms();
+        f.keep(now).unwrap();
+        // The last one before had much more in it.
+        let full = vec![7; 1_000_000];
+        fs::write(f.copy("known.db"), &full).unwrap();
+        for day in 1..4 {
+            f.keep(now + day * (DAY_MS + 60_000)).unwrap();
+        }
+        assert!(fs::metadata(f.copy("known.db")).unwrap().len() < 500_000);
+        assert_eq!(fs::read(f.copy("known.before.db")).unwrap(), full);
+    }
+
+    #[test]
+    fn two_installations_do_not_fight_for_the_copy() {
+        let f = Fixture::new();
+        let (mut one, mut other) = (None, None);
+        hold(&mut one, &f.storage).unwrap();
+        hold(&mut one, &f.storage).unwrap();
+        let problem = hold(&mut other, &f.storage).unwrap_err();
+        assert!(problem.contains("another installation"));
+        drop(one);
+        hold(&mut other, &f.storage).unwrap();
+    }
+
+    #[test]
+    fn a_file_server_with_another_clock_does_not_get_everything_each_minute() {
+        let f = Fixture::new();
+        // Its clock is an hour ahead.
+        let now = now_ms() - 3_600_000;
+        f.keep(now).unwrap();
+        fs::remove_file(f.copy("known.db")).unwrap();
+        f.keep(now + 60_000).unwrap();
+        assert!(!f.copy("known.db").exists());
     }
 }
