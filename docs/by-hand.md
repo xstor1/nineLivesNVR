@@ -91,4 +91,7 @@ before.
 | recordings | ordinary MP4 files by camera and day |
 | exports | parts you have saved, never deleted by the program |
 
+A copy of `nvr.toml` and the most important of `data` is in `.backup` among the recordings. `install.sh` brings it back. By hand,
+put `nvr.toml` beside `compose.yaml` and the rest into `data` before the first start.
+
 To save the settings elsewhere, copy `nvr.toml`, `.env` and `data`. They contain the passwords of your cameras.

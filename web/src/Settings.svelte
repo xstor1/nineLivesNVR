@@ -15,7 +15,7 @@
   import { SETTINGS as PARTS } from "./pages.ts";
   import { choosePreviews, previews } from "./previews.svelte.ts";
   import { PREVIEWS } from "./previews.ts";
-  import { copied, formOfGeneral, type General, type GeneralForm, meaning, patchOfGeneral, wrongIn } from "./settings.ts";
+  import { backedUp, copied, formOfGeneral, type General, type GeneralForm, meaning, patchOfGeneral, wrongIn } from "./settings.ts";
   import { getGeneral, removePerson, saveGeneral, sentence, setPerson } from "./setup.ts";
   import { days, many, size } from "./storage.ts";
   import Switch from "./Switch.svelte";
@@ -72,7 +72,7 @@
     if (open !== "notifications" && open !== "recordings") return;
     const timer = setInterval(async () => {
       const now = document.hidden ? undefined : await getGeneral().catch(() => undefined);
-      if (now && general) general = { ...general, notices: now.notices, copies: now.copies };
+      if (now && general) general = { ...general, notices: now.notices, copies: now.copies, backup: now.backup };
     }, 4000);
     return () => clearInterval(timer);
   });
@@ -385,6 +385,21 @@
           {@render amount("Always leave free", "GB", "free", "Below this, the least important recordings are deleted.")}
           {@render amount("Recordings may take", "GB", "most", "Useful if the disk is shared with something else.", "All")}
         </div>
+      </section>
+      <section class="card">
+        <div class="title">
+          <div>
+            <h2>Settings beside the recordings</h2>
+            <p class="small mute">
+              Keeps a copy of cameras, zones, names, accounts and events on the disk with the recordings, once a day and soon after a change. If the disk of
+              the system breaks, install this program on a new one: it finds the copy and offers it. Passwords of cameras are in it, too.
+            </p>
+          </div>
+          <Switch on={form.backup} label="Settings beside the recordings" onchange={(on) => form && (form.backup = on)} />
+        </div>
+        {#if form.backup && general.backup}
+          <p class={["small", general.backup.error ? "red" : "mute"]}>{backedUp(general.backup, Date.now())}</p>
+        {/if}
       </section>
       <section class="card">
         <div class="title">

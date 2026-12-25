@@ -102,6 +102,10 @@ pub struct Storage {
     #[serde(default = "default_min_free_gb")]
     pub min_free_gb: f64,
     pub max_gb: Option<f64>,
+    /// Keeps a copy of settings, names and events beside the recordings, for when the
+    /// disk with the data breaks.
+    #[serde(default = "default_true")]
+    pub backup: bool,
     /// All recordings. Missing means as long as there is space.
     keep_days: Option<Keep>,
     /// Recordings with motion, and those with events, can stay longer.
@@ -190,6 +194,11 @@ fn default_margin_s() -> f64 {
     5.0
 }
 
+/// Among the data: the mark of the disk that was used last.
+pub const KNOWN_DISK: &str = "recordings-disk";
+/// The same on the disk itself.
+pub const DISK_MARK: &str = ".recordings-disk";
+
 fn default_min_free_gb() -> f64 {
     20.0
 }
@@ -245,6 +254,11 @@ impl Storage {
     /// Which summary of the day was sent last.
     pub fn daily_file(&self) -> PathBuf {
         self.data.join("daily.json")
+    }
+    /// Tells which disk the recordings are on, among the data and on that disk. The
+    /// recorder writes both if it is a disk of its own.
+    pub fn disk_marks(&self) -> [PathBuf; 2] {
+        [self.data.join(KNOWN_DISK), self.recordings.join(DISK_MARK)]
     }
     /// Names of people and number plates.
     pub fn known_db(&self) -> PathBuf {

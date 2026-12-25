@@ -216,6 +216,14 @@ A computer without power or internet cannot send a message about it. It can now 
 works, and a service elsewhere tells when that stops. Tested with a server of our own, that it is asked only while something is
 recorded. **Not tested** with healthchecks.io, Uptime Kuma or a real power cut.
 
+### A system disk that breaks
+
+`nvr api` keeps a copy of settings, names and events beside the recordings, and `install.sh` offers it, see
+[ADR 0023](adr/0023-settings-beside-recordings.md). Tried on the reference server with one simulated camera: the copy was there
+within a minute. Then settings and databases were deleted and the installation was run again. The camera was recorded at once, the
+bookmark was there, and so were the recordings made after the copy. With the answer no, the old copy was put aside. CI repeats
+this with a login for every change. **Not tested:** a disk that really breaks, another computer, and databases of many weeks.
+
 ### A recorder that is taken away
 
 Recordings with events and bookmarks are copied to another place by WebDAV, see [ADR 0020](adr/0020-copies.md). Tests cover an

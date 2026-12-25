@@ -3,10 +3,12 @@
 //! Only `record` writes to it. It holds nothing that cannot be rebuilt from the
 //! files on disk.
 
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use rusqlite::backup::{Backup, StepResult};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 use tracing::warn;
@@ -281,6 +283,65 @@ fn keep_a_copy(conn: &Connection, path: &Path, copy: &Path) -> std::io::Result<(
         let _ = std::fs::remove_file(&part);
     }
     done
+}
+
+/// So many pages are copied at a time.
+const PAGES: i32 = 256;
+
+/// Copies a database as it is at this moment, while others use it. Not faster than so
+/// many bytes per second, because the recorder may write to the same disk.
+pub fn copy(from: &Path, to: &Path, bytes_per_s: u64) -> std::io::Result<()> {
+    let part = to.with_extension("part");
+    let _ = std::fs::remove_file(&part);
+    let done = copy_pages(from, &part, bytes_per_s)
+        .and_then(|()| std::fs::File::open(&part)?.sync_all())
+        .and_then(|()| std::fs::rename(&part, to));
+    if done.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    done
+}
+
+fn copy_pages(from: &Path, part: &Path, bytes_per_s: u64) -> std::io::Result<()> {
+    let other = std::io::Error::other::<Error>;
+    let file = std::fs::File::options()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(part)?;
+    let source = open_read_only(from).map_err(other)?;
+    let page: u32 = source
+        .pragma_query_value(None, "page_size", |r| r.get(0))
+        .map_err(other)?;
+    let takes = Duration::from_secs_f64(f64::from(PAGES) * f64::from(page) / bytes_per_s as f64);
+    // Without this, whatever is written meanwhile would make it begin again.
+    source.execute_batch("BEGIN").map_err(other)?;
+    let count = "SELECT COUNT(*) FROM sqlite_schema";
+    source
+        .query_row(count, [], |r| r.get::<_, i64>(0))
+        .map_err(other)?;
+    let mut target = Connection::open(part).map_err(other)?;
+    // A part of it is worth nothing, so nobody has to repair one.
+    target
+        .pragma_update(None, "journal_mode", "OFF")
+        .map_err(other)?;
+    target
+        .pragma_update(None, "synchronous", "OFF")
+        .map_err(other)?;
+    let backup = Backup::new(&source, &mut target).map_err(other)?;
+    let mut busy = 0;
+    loop {
+        let begun = Instant::now();
+        match backup.step(PAGES).map_err(other)? {
+            StepResult::Done => return Ok(()),
+            StepResult::More => busy = 0,
+            _ if busy < 100 => busy += 1,
+            _ => return Err(std::io::ErrorKind::ResourceBusy.into()),
+        }
+        // Little by little, or the recorder would have to wait for all of it.
+        file.sync_data()?;
+        std::thread::sleep(takes.saturating_sub(begun.elapsed()));
+    }
 }
 
 /// The database itself needs space as well, and so does everything beside it.
@@ -648,6 +709,58 @@ mod tests {
 
     fn starts(list: &[Segment]) -> Vec<i64> {
         list.iter().map(|s| s.start_ms / 1000).collect()
+    }
+
+    #[test]
+    fn a_copy_is_of_one_moment_while_others_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let (from, to) = (dir.path().join("a.db"), dir.path().join("b.db"));
+        let sql = "CREATE TABLE t (a INTEGER, b BLOB); CREATE TABLE u (a INTEGER)";
+        let db = open(&from, &[sql]).unwrap();
+        let add = |n: i64| {
+            // Always the same number in both.
+            let sql = "BEGIN; INSERT INTO t VALUES (1, randomblob(4000)); INSERT INTO u VALUES (1); COMMIT";
+            (0..n).for_each(|_| db.execute_batch(sql).unwrap());
+        };
+        add(2000);
+        std::fs::write(&to, "an older copy").unwrap();
+        let copied = std::thread::scope(|s| {
+            // About a second.
+            let copy = s.spawn(|| copy(&from, &to, 8_000_000));
+            let begun = Instant::now();
+            let mut added = 0;
+            while !copy.is_finished() {
+                add(1);
+                added += 1;
+            }
+            assert!(
+                added > 10 && begun.elapsed() > Duration::from_millis(500),
+                "{added}"
+            );
+            copy.join().unwrap()
+        });
+        copied.unwrap();
+        let copy = open_read_only(&to).unwrap();
+        let count = |table: &str| -> i64 {
+            let sql = format!("SELECT COUNT(*) FROM {table}");
+            copy.query_row(&sql, [], |r| r.get(0)).unwrap()
+        };
+        assert!((2000..2100).contains(&count("t")), "{}", count("t"));
+        assert_eq!(count("t"), count("u"));
+        let well: String = copy
+            .pragma_query_value(None, "integrity_check", |r| r.get(0))
+            .unwrap();
+        assert_eq!((well.as_str(), version(&copy).unwrap()), ("ok", 1));
+        let mode = std::os::unix::fs::PermissionsExt::mode(&to.metadata().unwrap().permissions());
+        assert_eq!(mode & 0o777, 0o600);
+        assert!(!dir.path().join("b.part").exists());
+
+        // Something that is no database leaves the older copy as it is.
+        std::fs::write(&from, vec![7; 9000]).unwrap();
+        let _ = std::fs::remove_file(dir.path().join("a.db-wal"));
+        let _ = std::fs::remove_file(dir.path().join("a.db-shm"));
+        assert!(super::copy(&from, &to, 8_000_000).is_err());
+        assert!(open_read_only(&to).is_ok() && !dir.path().join("b.part").exists());
     }
 
     #[test]

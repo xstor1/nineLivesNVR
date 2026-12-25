@@ -31,6 +31,7 @@ const MANAGED: [(&str, &[&str]); 8] = [
             "after_event_s",
             "min_free_gb",
             "max_gb",
+            "backup",
         ],
     ),
     (
@@ -383,6 +384,7 @@ impl General {
                 "after_event_s": crate::default_margin_s(),
                 "min_free_gb": crate::default_min_free_gb(),
                 "max_gb": null,
+                "backup": true,
             },
             "detect": {
                 "enabled": detect.enabled,

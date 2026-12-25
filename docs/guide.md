@@ -65,6 +65,21 @@ time-lapse.
 If recordings have a disk of their own and it is missing, recording stops with a message instead of filling the system
 disk.
 
+### When the disk of the system breaks
+
+Recordings on a disk of their own are still there then. So that cameras, zones, names, accounts and events are not lost either,
+a copy of them is kept beside the recordings: settings within a minute after a change, databases once a day.
+
+Put in a new disk, install Linux, connect the disk with the recordings and run the [installation](../README.md#install) again. Choose the same
+directory for recordings. It finds the copy and asks whether to use it. Everybody logs in with the password from before. What was
+found or named since the last copy is missing. Recordings are added again by themselves, also those made after the copy.
+
+- **Passwords of cameras are in the copy**, readable for whoever has the disk. The recordings are not encrypted either. To have
+  no copy, switch it off under *Settings → Recordings → Settings beside the recordings* and delete the directory `.backup` there.
+- It does not help if both are on the same disk, and not if somebody takes the computer along. *Settings → Recordings* tells the
+  first, and for the second there are [copies in another place](#copies-in-another-place).
+- If you answer no, the old copy stays in a directory `.backup-` with a number. The new installation never overwrites it.
+
 ### Copies in another place
 
 Somebody who breaks in can take the computer with the recordings along. *Settings → Recordings → Copies in another place* sends

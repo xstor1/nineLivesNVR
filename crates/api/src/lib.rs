@@ -3,6 +3,7 @@
 //! Reads the databases of the recorder and the analysis and never writes to them; only exports are
 //! written here. Everything may fail or restart without any effect on recording.
 
+mod backup;
 mod bookmarks;
 mod clip;
 mod daily;
@@ -106,6 +107,7 @@ struct App {
     pace: clip::Pace,
     exports: exports::Exports,
     copies: Arc<copies::State>,
+    backup: backup::State,
     notices: notices::Notices,
     summaries: summary::Summaries,
     seen: seen::Seen,
@@ -773,6 +775,7 @@ fn router(config: Config, place: Place, web: &FilePath) -> Result<(Router, Share
         exports: exports::Exports::new(config.storage.exports.clone()),
         notices: notices::Notices::default(),
         copies: Arc::default(),
+        backup: backup::State::default(),
         summaries: summary::Summaries::default(),
         seen: seen::Seen::new(config.storage.seen_file()),
         mode: mode::Kept::new(config.storage.mode_file()),
@@ -980,6 +983,10 @@ pub async fn run(config: Config, watch: Watch, place: Place, web: PathBuf) -> Re
     std::thread::Builder::new()
         .name("copies".into())
         .spawn(move || copies::run(|| copied.config(), &copied.copies, now_ms))?;
+    let kept = app.clone();
+    std::thread::Builder::new()
+        .name("backup".into())
+        .spawn(move || backup::run(&kept))?;
     let router = router.into_make_service_with_connect_info::<SocketAddr>();
     let listener = tokio::net::TcpListener::bind(address)
         .await

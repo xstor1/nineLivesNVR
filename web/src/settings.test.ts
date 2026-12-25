@@ -1,21 +1,35 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { copied, formOfGeneral, type General, meaning, patchOfGeneral, wrongIn } from "./settings.ts";
+import { backedUp, copied, formOfGeneral, type General, meaning, patchOfGeneral, wrongIn } from "./settings.ts";
 
 const general = (values: General["values"]): General => ({
   values,
   defaults: {
-    storage: { keep_days: "auto", keep_motion_days: "auto", keep_events_days: "auto", before_event_s: 5, after_event_s: 5, min_free_gb: 20, max_gb: null },
+    storage: { keep_days: "auto", keep_motion_days: "auto", keep_events_days: "auto", before_event_s: 5, after_event_s: 5, min_free_gb: 20, max_gb: null, backup: true },
     detect: { enabled: true, objects: ["person", "car"], min_score: null, fps: 5, motion_threshold: 20, min_size: 0, keep_days: 60 },
     mqtt: { topic: "ninelives" },
     copies: { keep_days: 30, max_mbit: 100 },
   },
   messages: [],
   copies: null,
+  backup: null,
   notices: { sent: {}, mqtt: null, alive: { time_ms: null, error: null } },
   users: [],
   detects: true,
   fixed: { recordings: "/r", data: "/d", exports: null, listen: "", https: false },
+});
+
+test("the copy beside the recordings is on unless somebody switches it off", () => {
+  const g = general({});
+  assert.deepEqual(patchOfGeneral({ ...formOfGeneral(g), backup: false }, g), { storage: { backup: false } });
+  const off = general({ storage: { backup: false } });
+  assert.deepEqual(patchOfGeneral({ ...formOfGeneral(off), backup: true }, off), { storage: { backup: null } });
+  const now = new Date(2026, 11, 25, 12).getTime();
+  const at = (b: object) => backedUp({ time_ms: now - 3_600_000, error: null, same_disk: false, ...b }, now);
+  assert.equal(at({}), "Last copied at 11:00.");
+  assert.match(at({ same_disk: true }), /same disk/);
+  assert.match(at({ error: "events.db: there is too little space" }), /does not work: events.db.*Last copied/);
+  assert.match(at({ time_ms: null }), /being made/);
 });
 
 test("an untouched form changes nothing", () => {

@@ -7,6 +7,7 @@ data = "/data"              # databases, preferably on an SSD
 exports = "/exports"        # parts of recordings that are kept for good
 # Recordings stay as long as there is space, then the oldest are overwritten.
 min_free_gb = 50            # always leave this free
+# backup = false            # no copy of settings, names and events beside the recordings
 # max_gb = 2000             # recordings may take no more than this
 # keep_days = 14            # delete them once they are older; 0 keeps only those below
 # keep_events_days = 60     # those with events may stay longer

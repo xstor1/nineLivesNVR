@@ -67,6 +67,8 @@ them. Cameras are added on the page: it shows those that it finds in the network
 - **Shows where a recording is damaged**, because packets from the camera got lost, and when that happens to several cameras
   at the same time. That points to a cable or switch they share.
 - **Shows many cameras at once** without wearing out the browser: a picture moves where something happens.
+- **Survives a broken system disk**: a copy of cameras, zones, names and events is kept beside the recordings, and the installation
+  offers it on a new computer.
 - **Keeps a copy elsewhere**, if you like, for when somebody takes the computer along: recordings with events go to another
   place by WebDAV some seconds after they were made. After an outage it catches up.
 - **Gives live video and pictures to other programs**, such as Home Assistant, without telling them the password of the camera.

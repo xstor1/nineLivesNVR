@@ -496,6 +496,7 @@ fn shown(general: &General, app: &Shared) -> Result<Value, Refusal> {
         "messages": general.views()?,
         "notices": app.notices.state(),
         "copies": app.copies.shown(),
+        "backup": app.backup.shown(),
         // Set where the server was installed.
         "fixed": {
             "recordings": config.storage.recordings,

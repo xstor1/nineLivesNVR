@@ -18,6 +18,7 @@ export interface Values {
     after_event_s?: number;
     min_free_gb?: number;
     max_gb?: number;
+    backup?: boolean;
   };
   detect?: {
     enabled?: boolean;
@@ -51,6 +52,13 @@ export interface Copies {
   oldest_ms: number | null;
 }
 
+/** The copy of settings, names and events on the disk with the recordings. */
+export interface Backup {
+  time_ms: number | null;
+  error: string | null;
+  same_disk: boolean;
+}
+
 export interface General {
   /** What is set. Everything else follows the defaults. */
   values: Values;
@@ -61,6 +69,7 @@ export interface General {
     copies: { keep_days: number; max_mbit: number };
   };
   copies: Copies | null;
+  backup: Backup | null;
   messages: Rule[];
   notices: {
     /** What became of the last message, by name. */
@@ -85,6 +94,7 @@ export interface GeneralForm {
   after: string;
   free: string;
   most: string;
+  backup: boolean;
   detect: boolean;
   objects: ObjectName[];
   sure: string;
@@ -136,6 +146,7 @@ export function formOfGeneral({ values, defaults }: General): GeneralForm {
     after: text(storage.after_event_s, defaults.storage.after_event_s),
     free: text(storage.min_free_gb, defaults.storage.min_free_gb),
     most: storage.max_gb === undefined ? "" : String(storage.max_gb),
+    backup: storage.backup ?? defaults.storage.backup,
     detect: detect.enabled ?? defaults.detect.enabled,
     objects: detect.objects ?? defaults.detect.objects,
     sure: percent(detect.min_score),
@@ -221,6 +232,7 @@ export function patchOfGeneral(form: GeneralForm, general: General): Patch {
   set("storage", "after_event_s", "after", amount(defaults.storage.after_event_s));
   set("storage", "min_free_gb", "free", amount(defaults.storage.min_free_gb));
   set("storage", "max_gb", "most", amount());
+  set("storage", "backup", "backup", (on) => (on === defaults.storage.backup ? null : on));
   set("detect", "enabled", "detect", (on) => on);
   set("detect", "objects", "objects", (list) => list);
   set("detect", "min_score", "sure", score);
@@ -292,4 +304,12 @@ export function meaning(form: Pick<GeneralForm, "keep" | "motion" | "events">): 
       : `Those with ${what} stay for ${about(days)}.`,
   );
   return [first, ...rest].join(" ");
+}
+
+/** In a sentence, how the copy beside the recordings is. */
+export function backedUp({ time_ms, error, same_disk }: Backup, now: number): string {
+  const last = time_ms === null ? "" : `Last copied ${when(time_ms, now)}.`;
+  if (error) return `This does not work: ${error}. ${last}`.trim();
+  if (same_disk) return `${last} It is on the same disk as the rest, so it does not help if that breaks.`.trim();
+  return last || "The first copy is being made.";
 }
