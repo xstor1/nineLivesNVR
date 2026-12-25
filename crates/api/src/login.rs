@@ -17,6 +17,7 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use tracing::warn;
 
+use crate::code::{Checked, Tried};
 use crate::now_ms;
 
 const LIFETIME: Duration = Duration::from_secs(30 * 86_400);
@@ -48,7 +49,7 @@ pub fn digest(text: &str) -> String {
 #[derive(Serialize, Deserialize)]
 struct Session {
     user: String,
-    /// Digest of the hash of the password with which it began.
+    /// Digest of the hash of the password with which it began, and of the key for codes.
     password: String,
     expires_ms: i64,
 }
@@ -58,7 +59,12 @@ type Sessions = HashMap<String, Session>;
 
 fn password_of(users: &[User], name: &str) -> Option<String> {
     let user = users.iter().find(|u| u.name == name)?;
-    Some(digest(user.password_hash.reveal()))
+    let password = user.password_hash.reveal();
+    // Without a key it stays what it was before there were any.
+    Some(match &user.code_key {
+        Some(key) => digest(&format!("{password} {}", key.reveal())),
+        None => digest(password),
+    })
 }
 
 /// Those that still hold. The people or their passwords may have been changed
@@ -112,6 +118,7 @@ pub struct Logins {
     decoy: String,
     secure: bool,
     sessions: Mutex<Sessions>,
+    codes: Mutex<Tried>,
     /// Where they outlive a restart.
     path: PathBuf,
     /// Held while the disk is busy.
@@ -132,6 +139,7 @@ impl Logins {
             secure: https,
             sessions: Mutex::new(read(&path, &users)),
             users: Mutex::new(users),
+            codes: Mutex::default(),
             path,
             writing: Mutex::default(),
         })
@@ -188,13 +196,19 @@ impl Logins {
     }
 
     /// Takes a noticeable part of a second on purpose.
-    pub fn check(&self, name: &str, password: &str) -> bool {
+    pub fn check(&self, name: &str, password: &str, code: Option<&str>) -> Checked {
         let known = self.users().iter().find(|u| u.name == name).cloned();
-        match known {
-            Some(u) => matches(password, u.password_hash.reveal()),
-            None => {
-                matches(password, &self.decoy);
-                false
+        let hash = known.as_ref().map(|u| u.password_hash.reveal());
+        let right = matches(password, hash.unwrap_or(&self.decoy));
+        let Some(user) = known.filter(|_| right) else {
+            return Checked::Wrong;
+        };
+        match (&user.code_key, code) {
+            (None, _) => Checked::Right,
+            (Some(_), None) => Checked::NeedsCode,
+            (Some(key), Some(code)) => {
+                let mut codes = self.codes.lock().unwrap_or_else(PoisonError::into_inner);
+                codes.check(name, key, code, now_ms())
             }
         }
     }
@@ -343,6 +357,7 @@ mod tests {
             password_hash: Secret::new(hash_password(password).unwrap()),
             role: Role::Admin,
             cameras: None,
+            code_key: None,
         }
     }
 
@@ -414,10 +429,10 @@ mod tests {
     #[test]
     fn only_the_right_password_opens() {
         let l = logins();
-        assert!(l.check("eva", "správné heslo"));
-        assert!(!l.check("eva", "nobody"));
-        assert!(!l.check("adam", "nobody"));
-        assert!(!l.check("", ""));
+        assert_eq!(l.check("eva", "správné heslo", None), Checked::Right);
+        assert_eq!(l.check("eva", "nobody", None), Checked::Wrong);
+        assert_eq!(l.check("adam", "nobody", None), Checked::Wrong);
+        assert_eq!(l.check("", "", None), Checked::Wrong);
     }
 
     #[test]
@@ -431,7 +446,8 @@ mod tests {
         let users = vec![eva("jiné heslo")];
         l.set_users(users.clone(), Some(&here));
         assert!(l.user(&here).is_some() && l.user(&elsewhere).is_none());
-        assert!(l.check("eva", "jiné heslo") && !l.check("eva", "správné heslo"));
+        assert_eq!(l.check("eva", "jiné heslo", None), Checked::Right);
+        assert_eq!(l.check("eva", "správné heslo", None), Checked::Wrong);
         // Nothing changes when the same comes again from the file.
         l.set_users(users, None);
         assert!(l.user(&here).is_some());

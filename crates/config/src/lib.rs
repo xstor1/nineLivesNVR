@@ -320,6 +320,17 @@ pub struct User {
     /// removed.
     #[serde(default)]
     pub cameras: Option<Vec<String>>,
+    /// Shared with an app on the phone of this person, whose codes are then needed to
+    /// log in. In base 32, as such apps want it.
+    #[serde(default)]
+    pub code_key: Option<Secret>,
+}
+
+/// Whole groups of base 32, and long enough that nobody can guess it.
+pub fn valid_code_key(key: &str) -> bool {
+    (32..=128).contains(&key.len())
+        && key.len().is_multiple_of(8)
+        && key.bytes().all(|b| matches!(b, b'A'..=b'Z' | b'2'..=b'7'))
 }
 
 /// What somebody may do.
@@ -834,6 +845,16 @@ fn check_api(api: &Api, problems: &mut Vec<String>) {
                     u.name
                 ));
             }
+        }
+        // Neither the name of the key nor a part of it: it opens the login.
+        if u.code_key
+            .as_ref()
+            .is_some_and(|k| !valid_code_key(k.reveal()))
+        {
+            problems.push(format!(
+                "api: code_key of user {:?} is not a key; set it up in the browser, or take the line out",
+                u.name
+            ));
         }
         if !u.password_hash.reveal().starts_with("$argon2id$") {
             problems.push(format!(

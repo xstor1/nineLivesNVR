@@ -6,6 +6,7 @@
   import Days from "./Days.svelte";
   import { missesTrucks, type ObjectName, OBJECTS } from "./events.ts";
   import CameraChoice from "./CameraChoice.svelte";
+  import CodeBox from "./CodeBox.svelte";
   import Header from "./Header.svelte";
   import KeyList from "./KeyList.svelte";
   import HomeAway from "./HomeAway.svelte";
@@ -122,6 +123,7 @@
   let role = $state<"admin" | "viewer">("viewer");
   let personProblem = $state("");
   let personNote = $state("");
+  let coding = $state<CodeBox>();
   /** What a new person may see, and what is being changed for a known one. */
   let sight = $state<string[] | null>(null);
   let limiting = $state<{ name: string; seen: string[] | null }>();
@@ -225,7 +227,7 @@
     <h2>Who can log in</h2>
     {#if general.users.length}
       <ul>
-        {#each general.users as { name, role, cameras } (name)}
+        {#each general.users as { name, role, cameras, code } (name)}
           <li>
             <span>{name}</span>
             {#if role === "viewer"}
@@ -240,6 +242,13 @@
                 }}>{sightOf(cameras, overview.cameras)}</button
               >
             {/if}
+            <button
+              class="button"
+              type="button"
+              title={code ? `${name} needs a code from the phone to log in` : `Ask ${name} for a code from the phone as well`}
+              disabled={busy}
+              onclick={() => coding?.open(name, code)}>{code ? "Code is on" : "Add a code"}</button
+            >
             <select
               class="button"
               aria-label="What {name} may do"
@@ -649,6 +658,14 @@
     {/if}
   </form>
 {/if}
+
+<CodeBox
+  bind:this={coding}
+  onchanged={(now, done) => {
+    if (general) general = { ...general, users: now.users };
+    [personProblem, personNote] = ["", done];
+  }}
+/>
 
 <dialog bind:this={asking} class="card" aria-labelledby="leaving">
   <h2 id="leaving">Remove {leaving}?</h2>

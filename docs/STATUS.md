@@ -483,6 +483,14 @@ who walks in and out was right each time, five out of five. Another one stands a
 that counts as well; so the guide asks for a gap between zones. Somebody who was lost for a moment between two zones could have them in the
 wrong order before; that is corrected and tested. **Not tested:** real cameras. The 16 of the owner have no zones yet.
 
+### A code from the phone at the login
+
+See [ADR 0026](adr/0026-code-at-the-login.md). Tests compare the codes with those of the standard and cover that each works once, that five wrong ones lead to a
+rest, that the password alone opens nothing, and that nothing changes before a code has fitted. Tried on the reference
+server with simulated cameras: the reader for QR codes of macOS got the right address from the picture, and codes computed by another program opened the login.
+The page was looked at in Chromium, light and dark and on the width of a phone.
+**Not tested:** with an app on a real phone.
+
 ### Links to exports
 
 *Share* makes a link to one export for some days, see [ADR 0025](adr/0025-links-to-exports.md). Tests cover that it opens this export and nothing else,

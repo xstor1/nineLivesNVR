@@ -304,6 +304,12 @@ and nothing about the computer. Cameras you add later stay hidden until you choo
 Whoever logs in stays logged in on that device for 30 days, also after an update. *Log out* ends it there, and a new password
 ends it everywhere else.
 
+**A code from the phone.** *Add a code* beside a person makes a stolen password useless: from then on the login also asks for six digits that an app
+on their phone shows. Scan the picture with Google Authenticator, 2FAS, the passwords of an iPhone or another app for such codes, and enter
+what it shows. If the phone is lost, somebody else who may change everything switches the code off. If there is nobody else, take the line
+`code_key` out of `settings.toml` in the directory for data on the server. The clock of the server has to be right. A program that asks for `/metrics`
+with name and password needs a [key](#bookmarks-also-from-other-programs) instead.
+
 In `nvr.toml` it is `cameras = ["garden"]` below `role = "viewer"`. Messages and MQTT know nothing of this: whoever gets them
 sees what the rule sends.
 

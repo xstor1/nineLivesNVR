@@ -9,6 +9,7 @@ use axum::response::{IntoResponse, Response};
 use events::{AnalyzerStatus, DetectState, DetectStatus, Events, Histogram};
 use index::{CameraStatus, Index, RecorderStatus, State as RecordState};
 
+use crate::code::Checked;
 use crate::keys::Sent;
 use crate::login::Sight;
 use crate::{Connection, Failure, HEARTBEAT_MS, Shared, now_ms};
@@ -417,7 +418,9 @@ async fn allowed(app: &Shared, connection: &Connection, headers: &HeaderMap) -> 
         return Some(app.logins.sight(headers));
     }
     let (name, password) = crate::login::basic(headers)?;
-    let right = crate::check_password(app, connection, name.clone(), password).await == Some(true);
+    // Programs have no phone. Where a code is needed, they need a key.
+    let checked = crate::check_password(app, connection, name.clone(), password, None).await;
+    let right = checked == Checked::Right;
     right.then(|| app.logins.sight_of(Some(&name)))
 }
 

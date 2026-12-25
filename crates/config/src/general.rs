@@ -375,6 +375,19 @@ impl General {
         })
     }
 
+    /// Asks this person for codes made with the key from now on, or not any more.
+    pub fn set_code_key(&mut self, name: &str, key: Option<&str>) -> Result<(), Problems> {
+        self.change_users(|users| {
+            let user = users.iter_mut().find(|u| is(u, name));
+            if let Some(user) = user.and_then(Value::as_table_mut) {
+                match key {
+                    Some(key) => user.insert("code_key".to_owned(), key.into()),
+                    None => user.remove("code_key"),
+                };
+            }
+        })
+    }
+
     pub fn remove_user(&mut self, name: &str) -> Result<(), Problems> {
         self.change_users(|users| users.retain(|u| !is(u, name)))
     }
