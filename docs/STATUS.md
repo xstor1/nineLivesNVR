@@ -366,10 +366,45 @@ correction has a test that failed before. What mattered most:
 - **Clips** of more than 13 hours had a wrong length.
 - **Speed:** the page asked for much more than it needed, and searching in a time read the numbers of all events.
 
-**All this was tested by programs on GitHub's computers and with a simulated server for the page.** It has not run on the
-server of the home yet, nor with a disk that really breaks, on Btrfs or ZFS, or on an iPhone.
+It was tested by programs on GitHub's computers and with a simulated server for the page. Then the recorder itself ran there:
+
+- `testbed/run.sh nvr-smoke`, 16 simulated cameras with faults: no problem that a fault does not explain. Killing the
+  recorder cost 1.0 s.
+- `testbed/broken-disk.sh`: disks of 1.3 GB that fill up, and an index whose file system stops with an error. The version
+  before deleted 40 files at once on Btrfs, now it is 20, as on ext4. It also did not record at all when it was started with
+  that broken index. Now it does, and the index has every file once its disk is back. On so small a Btrfs, writing failed
+  now and then for lack of space and was repeated; no pause was found in what was left.
+
+The server of the home runs this version since 24 December 2026. The change cost each of 16 cameras 1.5 to 1.8 s. The first
+four minutes had no warning; **longer was not looked at yet**. Not tested: hardware that breaks, a large Btrfs, ZFS and an
+iPhone.
 
 One finding is open, because the owner has to decide: see the open questions.
+
+### A camera that comes back
+
+On 24 December 2026 one real camera sent nonsense and had to be connected to again, which made a gap of 3.4 s. For about
+2.2 s of it no whole picture came. The rest was lost by waiting and connecting, and that led to three mistakes:
+
+- After a good connection broke, the program waited a second for no reason. Now it connects at once.
+- A camera that was away was looked for after 1, 2, 4, 8 and then every 10 s. Now it is every second for the first 600
+  attempts, and later every 10 s. A refused login is still tried less and less often, because cameras lock out who tries
+  too often. So are cameras through go2rtc, which does not say what is wrong.
+- With UDP it waited five seconds for the old session before each attempt. Now only once.
+
+Measured with 13 simulated cameras, each switched off twice for 10 to 20 s, from their return to the first recorded picture:
+
+| | mean | longest |
+|---|---|---|
+| before | 5.8 s | 10.0 s |
+| now | 0.7 s | 1.1 s |
+
+**Not tested** with real cameras that start again.
+
+The connection of that evening did not have to end at all. One packet had a ruined header, and the program can read what
+follows it. Such a packet now costs the picture it belonged to, as other nonsense did before. A report of the camera that
+cannot be read costs nothing; before, it ended the connection as well. Tried with a simulated camera that sends the same
+error. How long the gap would have been that evening is not known, because the camera also sent other nonsense then.
 
 ## Results of M2
 

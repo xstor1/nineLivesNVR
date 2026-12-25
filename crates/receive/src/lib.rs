@@ -19,7 +19,7 @@ use retina::client::{
 use retina::codec::{CodecItem, ParametersRef};
 use sound::{Hearing, Together};
 use tokio::time::{sleep, timeout};
-use tracing::warn;
+use tracing::{debug, warn};
 
 pub use glance::{Glance, glance};
 pub use retina::codec::{AudioFrame, AudioParameters, FrameFormat, VideoFrame, VideoParameters};
@@ -41,6 +41,11 @@ pub const DAMAGED: &str = "packets from the camera get lost, no whole picture ca
 /// A camera has to be recorded again within 30 s after it comes back, so the
 /// pause plus the time to connect must stay well below that.
 const LONGEST_PAUSE: Duration = Duration::from_secs(10);
+/// A camera that starts again is back within minutes, and until it is connected
+/// to nothing of it is recorded.
+const PAUSE_IF_AWAY: Duration = Duration::from_secs(1);
+/// After so many attempts, at least ten minutes, it is not only starting again.
+const SOON: u32 = 600;
 /// Trying often does not help when the camera has to be set up differently.
 const PAUSE_IF_UNSUPPORTED: Duration = Duration::from_secs(60);
 /// Repeated failures are logged once per this many attempts, about hourly.
@@ -73,20 +78,26 @@ impl Arrival {
     }
 }
 
-/// Growing pause between attempts to connect.
-#[derive(Debug)]
-struct Pause(Duration);
+/// Attempts to connect that failed since the last good connection.
+#[derive(Debug, Default)]
+struct Pause(u32);
 
 impl Pause {
-    const SHORTEST: Duration = Duration::from_secs(1);
-
-    fn next(&mut self) -> Duration {
-        let now = self.0;
-        self.0 = (now * 2).min(LONGEST_PAUSE);
-        now
-    }
-    fn reset(&mut self) {
-        self.0 = Self::SHORTEST;
+    /// How long to wait after a connection that lasted this long. A good one is
+    /// made again at once: if the camera only stumbled, waiting loses video.
+    fn after(&mut self, lasted: Duration, refused: bool) -> Duration {
+        if lasted >= GOOD_CONNECTION {
+            self.0 = 0;
+            return Duration::ZERO;
+        }
+        self.0 = self.0.saturating_add(1);
+        // Many cameras lock out whoever tries a wrong password too often.
+        let growing = Duration::from_secs(1 << (self.0 - 1).min(4)).min(LONGEST_PAUSE);
+        if refused || self.0 > SOON {
+            growing
+        } else {
+            growing.min(PAUSE_IF_AWAY)
+        }
     }
 }
 
@@ -122,6 +133,8 @@ impl Wholeness {
 pub enum Failure {
     /// Worth trying again soon.
     Temporary(String),
+    /// The login was refused, or go2rtc does not say whether it was.
+    Refused(String),
     Unsupported(String),
     /// Nobody wants the frames any more; the process is shutting down.
     Stopped,
@@ -129,10 +142,15 @@ pub enum Failure {
 
 fn explain(stream: &Stream, error: &retina::Error) -> Failure {
     let text = match error.status_code() {
-        Some(401 | 403) => "the camera refused the login, check username and password".into(),
+        Some(401 | 403) => {
+            let text = "the camera refused the login, check username and password";
+            return Failure::Refused(text.into());
+        }
         // go2rtc says no more than that.
         _ if stream.relayed.is_some() => {
-            "the camera does not answer or refuses, check address, username and password".into()
+            let text =
+                "the camera does not answer or refuses, check address, username and password";
+            return Failure::Refused(text.into());
         }
         Some(404) => "the camera does not know this stream, check the address".into(),
         Some(453 | 503) => "the camera has no capacity for another connection".into(),
@@ -145,10 +163,27 @@ fn explain(stream: &Stream, error: &retina::Error) -> Failure {
     Failure::Temporary(text)
 }
 
-/// Whether a single packet is at fault and the next one may be good again. The
-/// library tells this only in the text, where it names the packet.
-fn is_broken_packet(error: &retina::Error) -> bool {
-    error.to_string().lines().any(|l| l.starts_with("seq: "))
+/// What cannot go on after an error.
+#[derive(Debug, PartialEq)]
+enum Broken {
+    /// A packet with a part of the picture. The next one may be good again.
+    Packet,
+    /// Only a report about the stream. The pictures are not touched.
+    Report,
+    Connection,
+}
+
+/// The library tells this only in the text, where it names the packet. It can
+/// still read what follows, because the length of a packet stands before it.
+fn what_is_broken(error: &str) -> Broken {
+    let names = |what: &str| error.lines().any(|l| l.starts_with(what));
+    if names("seq: ") || error.starts_with("corrupt RTP header") {
+        Broken::Packet
+    } else if names("pkt: ") {
+        Broken::Report
+    } else {
+        Broken::Connection
+    }
 }
 
 /// The video track to receive, or why there is none.
@@ -223,31 +258,30 @@ struct Connected {
 impl Receiver<'_> {
     /// Runs until the sink stops it or the task is cancelled.
     pub async fn run(&self, sink: &mut impl Sink) {
-        let mut pause = Pause(Pause::SHORTEST);
+        let mut pause = Pause::default();
         let mut last_failure = String::new();
         let mut failures = 0u32;
         let sessions = Arc::new(SessionGroup::default().named(self.name.to_owned()));
         let mut hearing = Hearing::default();
+        let mut waited_for = 0;
         loop {
             sink.connecting();
             let started = tokio::time::Instant::now();
-            // Some servers keep sending over UDP until an old session expires.
+            // Some servers keep sending over UDP until an old session expires. A
+            // camera that is away does not answer, so waiting again is no use.
             let old = sessions.stale_sessions();
-            if old.num_sessions > 0 {
+            if old.num_sessions > waited_for {
                 let _ = timeout(Duration::from_secs(5), sessions.await_stale_sessions(&old)).await;
             }
+            waited_for = sessions.stale_sessions().num_sessions;
             let (text, wait) = match self.receive(&sessions, sink, &mut hearing).await {
                 Failure::Stopped => {
                     let _ = sink.ended(None).await;
                     return;
                 }
                 Failure::Unsupported(text) => (text, PAUSE_IF_UNSUPPORTED),
-                Failure::Temporary(text) => {
-                    if started.elapsed() >= GOOD_CONNECTION {
-                        pause.reset();
-                    }
-                    (text, pause.next())
-                }
+                Failure::Temporary(text) => (text, pause.after(started.elapsed(), false)),
+                Failure::Refused(text) => (text, pause.after(started.elapsed(), true)),
             };
             if sink.ended(Some(&text)).await.is_err() {
                 return;
@@ -396,8 +430,20 @@ impl Receiver<'_> {
                     continue;
                 }
                 Ok(Some(Ok(_))) => continue,
+                Ok(Some(Err(e))) if what_is_broken(&e.to_string()) == Broken::Report => {
+                    if tokio::time::Instant::now() >= deadline {
+                        return explain(self.stream, &e);
+                    }
+                    let text = e.to_string();
+                    let text = self.stream.redact(text.lines().next().unwrap_or_default());
+                    debug!(camera = %self.name, "left out a report that cannot be read: {text}");
+                    continue;
+                }
                 // Sound that never came may be of a kind that cannot be understood.
-                Ok(Some(Err(e))) if is_broken_packet(&e) && (sound.is_none() || heard) => {
+                Ok(Some(Err(e)))
+                    if what_is_broken(&e.to_string()) == Broken::Packet
+                        && (sound.is_none() || heard) =>
+                {
                     let now = tokio::time::Instant::now();
                     if broken == 0 {
                         deadline = deadline.min(now + BROKEN_TIMEOUT);
@@ -466,11 +512,18 @@ mod tests {
 
     #[test]
     fn pauses_grow_and_stay_short_enough() {
-        let mut p = Pause(Pause::SHORTEST);
-        let seconds: Vec<_> = (0..6).map(|_| p.next().as_secs()).collect();
-        assert_eq!(seconds, [1, 2, 4, 8, 10, 10]);
-        p.reset();
-        assert_eq!(p.next().as_secs(), 1);
+        let seconds = |p: &mut Pause, n: u32, refused| -> Vec<_> {
+            let short = Duration::from_millis(10);
+            (0..n).map(|_| p.after(short, refused).as_secs()).collect()
+        };
+        let mut p = Pause::default();
+        assert_eq!(seconds(&mut p, 6, true), [1, 2, 4, 8, 10, 10]);
+        // A connection that was good may only have stumbled, and every second of
+        // waiting is a second without a recording.
+        assert_eq!(p.after(GOOD_CONNECTION, false), Duration::ZERO);
+        // It did not help. The camera may be starting again.
+        assert_eq!(seconds(&mut p, 5, false), [1, 1, 1, 1, 1]);
+        assert_eq!(seconds(&mut p, 600, false).last(), Some(&10));
         // Worst case after a camera returns: a whole pause, then a slow connect.
         assert!(LONGEST_PAUSE + CONNECT_TIMEOUT < Duration::from_secs(30));
     }
