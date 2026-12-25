@@ -344,6 +344,26 @@ A face that is blurred or on a television can be deleted and is not looked for a
 by side on the same 16 simulated 4K streams took 34 instead of 62 MB after 7 minutes, with the same processor time (14.7
 and 14.4 % of a thread). Not measured over days.
 
+### A camera that comes back
+
+On 24 December 2026 one real camera sent nonsense and had to be connected to again, which made a gap of 3.4 s. For about
+2.2 s of it no whole picture came. The rest was lost by waiting and connecting, and that led to three mistakes:
+
+- After a good connection broke, the program waited a second for no reason. Now it connects at once.
+- A camera that was away was looked for after 1, 2, 4, 8 and then every 10 s. Now it is every second for the first 600
+  attempts, and later every 10 s. A refused login is still tried less and less often, because cameras lock out who tries
+  too often. So are cameras through go2rtc, which does not say what is wrong.
+- With UDP it waited five seconds for the old session before each attempt. Now only once.
+
+Measured with 13 simulated cameras, each switched off twice for 10 to 20 s, from their return to the first recorded picture:
+
+| | mean | longest |
+|---|---|---|
+| before | 5.8 s | 10.0 s |
+| now | 0.7 s | 1.1 s |
+
+**Not tested** with real cameras that start again.
+
 ### A second review
 
 Several language models read the whole code again on 24 December 2026 for security, speed and mistakes, and others tried to
