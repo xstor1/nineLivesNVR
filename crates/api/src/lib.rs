@@ -121,8 +121,6 @@ struct App {
     pace: clip::Pace,
     /// Of what is read by links.
     shared_pace: clip::Pace,
-    /// How many videos are read by links at once.
-    watching: Arc<Semaphore>,
     exports: exports::Exports,
     copies: Arc<copies::State>,
     backup: backup::State,
@@ -941,7 +939,6 @@ fn router(config: Config, place: Place, web: &FilePath) -> Result<(Router, Share
         clips: Arc::new(Semaphore::new(1)),
         pace: clip::Pace::default(),
         shared_pace: clip::Pace::new(clip::SHARED_SPEED),
-        watching: Arc::new(Semaphore::new(links::MOST_WATCHING)),
         exports: exports::Exports::new(config.storage.exports.clone()),
         notices: notices::Notices::default(),
         copies: Arc::default(),
@@ -3947,6 +3944,8 @@ mod tests {
         assert_eq!(login.status, 204);
         let entry = json!(["eva", "login", "", "", [], null]);
         assert_eq!(noted(&f, 1).await, [entry]);
+        let db = events::Log::open_read_only(&path).unwrap();
+        assert_eq!(db.list(&[], None, 9).unwrap()[0].times, 1);
     }
 
     #[tokio::test]
@@ -4113,7 +4112,7 @@ mod tests {
         let video: Vec<u8> = (0..300_000_u32).map(|i| b'a' + (i % 23) as u8).collect();
         std::fs::write(file("json"), kept.to_string()).unwrap();
         std::fs::write(file("mp4"), &video).unwrap();
-        let token = f.app.links.for_test("1-cam");
+        let token = f.app.links.for_test("1-cam", "one");
         let (own, shared) = (
             "/api/exports/1-cam/video.mp4".to_owned(),
             format!("/api/shared/{token}/video.mp4"),
@@ -4138,14 +4137,27 @@ mod tests {
             assert!(late.is_err(), "{waits}");
             held.hold(tokio::time::Instant::now()).await;
         }
-        // Only so many at once, and a place is free again when somebody leaves.
-        let all = f.app.watching.clone();
-        let most = u32::try_from(links::MOST_WATCHING).unwrap();
-        assert_eq!(all.available_permits(), links::MOST_WATCHING);
-        let places = all.acquire_many_owned(most).await.unwrap();
-        assert_eq!(f.get(&shared).await.status, 503);
+        // Only so many with one link, and a place is free again when somebody leaves.
+        std::fs::copy(file("json"), f.dir.path().join("exports/2-cam.json")).unwrap();
+        std::fs::copy(file("mp4"), f.dir.path().join("exports/2-cam.mp4")).unwrap();
+        let other = f.app.links.for_test("2-cam", "two");
+        let ask = async || {
+            let request = Request::builder()
+                .uri(&shared)
+                .header("host", "localhost:8080");
+            let request = request.body(Body::empty()).unwrap();
+            f.router.clone().oneshot(request).await.unwrap()
+        };
+        let mut unread = Vec::new();
+        for _ in 0..links::MOST_WATCHING {
+            unread.push(ask().await);
+        }
+        assert!(unread.iter().all(|a| a.status() == 200));
+        assert_eq!(ask().await.status(), 503);
+        let other = format!("/api/shared/{other}/video.mp4");
+        assert_eq!(f.get(&other).await.status, 200);
         assert_eq!(f.get(&own).await.status, 200);
-        drop(places);
+        unread.pop();
         assert_eq!(f.get(&shared).await.status, 200);
     }
 
