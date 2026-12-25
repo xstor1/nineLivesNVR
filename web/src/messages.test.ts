@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { formOfRule, patchOfRule, type Rule, secretTopic, summary, trialOfRule, wrongInRule } from "./messages.ts";
+import { formOfRule, patchOfRule, type Rule, secretTopic, summary, trialOfRule, wordsToChoose, wrongInRule } from "./messages.ts";
 
 const place = { web: "http://nvr:8080", timezone: "Europe/Prague" };
 
@@ -24,6 +24,7 @@ test("mistakes are told in words", () => {
   assert.equal(wrongInRule({ ...form, url: "" }, false), undefined);
   assert.match(wrongInRule({ ...form, url: "ntfy.sh/x" }, true) ?? "", /https/);
   assert.match(wrongInRule({ ...form, events: false, troubles: false }, true) ?? "", /Choose/);
+  assert.equal(wrongInRule({ ...form, events: false, troubles: false, bookmarks: true }, true), undefined);
   assert.match(wrongInRule({ ...form, pause: "a while" }, true) ?? "", /minutes/);
 });
 
@@ -32,7 +33,53 @@ test("a rule is told in one line", () => {
   assert.equal(text({ objects: ["person"], cameras: ["gate"], from: "22:00", to: "06:00" }), "People on GATE from 22:00 to 06:00");
   assert.equal(text({ zones: ["Drive"], troubles: true }), "Everything that is found in Drive · Failures");
   assert.equal(text({ events: false, troubles: true }), "Failures");
+  assert.equal(text({ objects: ["person"], bookmarks: true }), "People on all cameras · Programs and cameras");
+  assert.equal(text({ events: false, bookmarks: true, cameras: ["gate"], when: "home" }), "Programs and cameras on GATE when at home");
+  assert.equal(text({ events: false, bookmarks: true, bookmark_texts: ["Doorbell", "Water"] }), "Doorbell, Water on all cameras");
   assert.equal(text({ when: "away" }), "Everything that is found on all cameras when away");
+});
+
+test("only who comes in is told", () => {
+  const form = formOfRule({ name: "phone", host: null, token: false, zones: ["Yard"], came_from: ["Street"] });
+  assert.deepEqual(patchOfRule(form, place).came_from, ["Street"]);
+  assert.deepEqual(trialOfRule(form, "UTC")?.came_from, ["Street"]);
+  // Without a zone to go to it means nothing.
+  assert.equal(patchOfRule({ ...form, zones: [] }, place).came_from, null);
+  assert.equal(patchOfRule({ ...form, cameFrom: [] }, place).came_from, null);
+  const text = summary({ name: "a", host: null, token: false, zones: ["Yard"], came_from: ["Street"] }, (n) => n, (o) => o);
+  assert.equal(text, "Everything that is found from Street to Yard");
+});
+
+test("only some bookmarks are told about", () => {
+  const form = formOfRule({ name: "phone", host: null, token: false, bookmarks: true, bookmark_texts: ["Doorbell"] });
+  assert.deepEqual(patchOfRule(form, place).bookmark_texts, ["Doorbell"]);
+  assert.equal(patchOfRule({ ...form, texts: [] }, place).bookmark_texts, null);
+  assert.equal(patchOfRule({ ...form, bookmarks: false }, place).bookmark_texts, null);
+  const marked = [
+    { text: "water", source: "Sensor" },
+    { text: "doorbell", source: "Front door" },
+    { text: "Somebody at the shed", source: "eva" },
+    { text: "Without a login", source: null },
+    { text: "", source: "Sensor" },
+  ];
+  assert.deepEqual(wordsToChoose(["Doorbell"], ["Person", "Doorbell"], marked, ["eva"]), ["Doorbell", "Person", "water"]);
+  const many = Array.from({ length: 50 }, (_, i) => ({ text: `${i} degrees`, source: "Sensor" }));
+  const words = wordsToChoose(["Doorbell"], [], many, []);
+  assert.ok(words.length === 12 && words.includes("Doorbell"));
+});
+
+test("a summary of the day has its own time and can be all that is sent", () => {
+  const form = { ...formOfRule(), name: "phone", url: "https://ntfy.sh/x" };
+  assert.equal(patchOfRule(form, place).daily, null);
+  const only = { ...form, events: false, troubles: false, daily: true };
+  assert.equal(wrongInRule(only, true), undefined);
+  assert.equal(patchOfRule(only, place).daily, "07:00");
+  assert.match(wrongInRule({ ...only, dailyAt: "" }, true) ?? "", /time/);
+  assert.equal(formOfRule({ name: "a", host: null, token: false, daily: "21:15" }).dailyAt, "21:15");
+  const text = (r: Partial<Rule>) => summary({ name: "a", host: null, token: false, daily: "07:00", ...r }, (n) => n.toUpperCase(), (o) => o);
+  assert.equal(text({ objects: ["person"], cameras: ["gate"] }), "person on GATE · Summary at 07:00");
+  assert.equal(text({ events: false, objects: ["person"], cameras: ["gate"] }), "Summary of person on GATE at 07:00");
+  assert.equal(text({ events: false }), "Summary at 07:00");
 });
 
 test("a topic cannot be guessed", () => {

@@ -6,11 +6,11 @@ import type { Entry } from "./finder.ts";
 export type Item = [name: string, title: string, words: string];
 
 export const SETTINGS = [
-  ["recordings", "Recordings", "days keep delete disk"],
+  ["recordings", "Recordings", "days keep delete disk copy backup nas webdav"],
   ["detection", "Detection", "objects faces plates sure"],
   ["search", "Search and descriptions", "language model llm"],
   ["notifications", "Notifications", "messages phone ntfy mqtt home assistant"],
-  ["people", "Accounts", "users login password"],
+  ["people", "Accounts", "users login password keys programs api token"],
   ["browser", "This browser", "dark light colours theme keyboard shortcuts"],
   ["installation", "Installation", "paths version"],
 ] as const;
@@ -27,6 +27,7 @@ export function menuOf({ analyzer, exports }: Overview, watches: boolean, limite
       detected && ["events", "Events", "people cars animals"],
       detected && ["activity", "Activity", "hours chart"],
       (faces || plates) && ["people", people, "faces names cars"],
+      ["bookmarks", "Bookmarks", "marked moments doorbell alarm"],
       exports && ["exports", "Exports", "saved videos downloads"],
     ]),
     setup: some([

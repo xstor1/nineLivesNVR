@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { advice, choose, type CameraSetup, formOf, groupsOf, moved, patchOf, type Seen, shortName } from "./setup.ts";
+import { aboutNearby, advice, choose, type CameraSetup, formOf, groupsOf, hostOfNearby, inOrder, moved, type Nearby, patchOf, type Seen, shortName, usualPort } from "./setup.ts";
 
 const defaults = { keep_days: 7, keep_motion_days: null, keep_events_days: null, detect: true, objects: ["person", "cat"] as const, min_score: null, fps: 5, motion_threshold: 20, min_size: 0, recognise: true };
 const usual = { ...defaults, objects: [...defaults.objects] };
@@ -19,6 +19,10 @@ const gate: CameraSetup = {
   keep_events_days: null,
   detect: { min_score: 0.7 },
   ptz_port: null,
+  own_events: null,
+  own_events_port: null,
+  onvif_username: null,
+  has_onvif_password: false,
   sound: false,
 };
 
@@ -87,4 +91,37 @@ test("streams are commented", () => {
   assert.match(advice({ main: seen(640, 480), sub: seen(1280, 720) }, false).join(), /swapped/);
   assert.match(advice({ main: seen(3840, 2160, "hvc1.1"), sub: null }, false).join(), /H\.265.*Without a second/s);
   assert.deepEqual(advice({ main: { error: "x" }, sub: seen(640, 480) }, false), []);
+});
+
+test("whether a covered camera is told is only sent when it changed", () => {
+  const before = formOf(gate, usual);
+  assert.equal(before.watched, true);
+  assert.deepEqual(patchOf({ ...before, watched: false }, before, false), { detect: { watch_view: false } });
+  const off = formOf({ ...gate, detect: { watch_view: false } }, usual);
+  assert.deepEqual(patchOf({ ...off, watched: true }, off, false), { detect: { watch_view: null } });
+});
+
+test("what a camera notices itself is asked for", () => {
+  const before = formOf(gate, usual);
+  const now = { ...before, own: ["person", "doorbell"] as typeof before.own, ownPort: "8000" };
+  assert.deepEqual(patchOf(now, before, false), { own_events: ["doorbell", "person"], own_events_port: 8000 });
+  const set = formOf({ ...gate, own_events: ["person", "doorbell"], own_events_port: 8000 }, usual);
+  assert.deepEqual(patchOf({ ...set, own: ["doorbell", "person"] }, set, false), {});
+  assert.deepEqual(patchOf({ ...set, own: [], ownPort: "" }, set, false), { own_events: null, own_events_port: null });
+  const login = patchOf({ ...before, onvifUser: " nvr ", onvifPassword: "x" }, before, false);
+  assert.deepEqual(login, { onvif_username: "nvr", onvif_password: "x" });
+  assert.deepEqual(patchOf({ ...before, onvifPassword: "x" }, before, false), {});
+  assert.deepEqual([usualPort(before), usualPort({ turns: "2020" })], ["80", "2020"]);
+});
+
+test("cameras in the network are listed with what helps to tell them apart", () => {
+  const camera = (host: string, more: Partial<Nearby> = {}): Nearby => ({ host, port: 80, name: null, model: null, title: null, ...more });
+  const about = (name: string | null, model: string | null) => aboutNearby(camera("10.0.0.2", { name, model })).title;
+  assert.equal(about("HIKVISION", "DS-2CD2143"), "HIKVISION DS-2CD2143");
+  assert.equal(about("HIKVISION DS-2CD2143", "DS-2CD2143"), "HIKVISION DS-2CD2143");
+  assert.equal(about(null, "C320WS"), "C320WS");
+  assert.deepEqual(aboutNearby(camera("10.0.0.2")), { title: "10.0.0.2", more: "" });
+  assert.equal(hostOfNearby(camera("10.0.0.2", { port: 2020 })), "10.0.0.2:2020");
+  const found = [camera("10.0.0.3", { title: "Gate" }), camera("10.0.0.20"), camera("10.0.0.9")];
+  assert.deepEqual(inOrder(found).map((n) => n.host), ["10.0.0.9", "10.0.0.20", "10.0.0.3"]);
 });

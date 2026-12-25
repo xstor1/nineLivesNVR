@@ -4,10 +4,12 @@
 //! and never repeats passwords.
 
 mod cameras;
+mod copies;
 mod detect;
 mod general;
 mod keep;
 mod notify;
+mod own_events;
 mod watch;
 
 use std::collections::BTreeSet;
@@ -20,10 +22,12 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 
 pub use cameras::{Settings, View, write_private};
+pub use copies::Copies;
 pub use detect::{CameraDetect, Detect, Ignored, Object, Polygon, Zone};
 pub use general::General;
 pub use keep::{Keep, KeepRules, Keeping};
 pub use notify::{Alive, Format, Mqtt, Notify, When};
+pub use own_events::{OWN_EVENT_SOURCE, OwnEvent, OwnEvents};
 pub use watch::Watch;
 
 use general::{Files, laid_over};
@@ -72,6 +76,7 @@ pub struct Config {
     pub notify: Vec<Notify>,
     pub alive: Option<Alive>,
     pub mqtt: Option<Mqtt>,
+    pub copies: Option<Copies>,
     pub cameras: Arc<[Camera]>,
     pub others: Vec<Other>,
 }
@@ -97,6 +102,10 @@ pub struct Storage {
     #[serde(default = "default_min_free_gb")]
     pub min_free_gb: f64,
     pub max_gb: Option<f64>,
+    /// Keeps a copy of settings, names and events beside the recordings, for when the
+    /// disk with the data breaks.
+    #[serde(default = "default_true")]
+    pub backup: bool,
     /// All recordings. Missing means as long as there is space.
     keep_days: Option<Keep>,
     /// Recordings with motion, and those with events, can stay longer.
@@ -185,6 +194,11 @@ fn default_margin_s() -> f64 {
     5.0
 }
 
+/// Among the data: the mark of the disk that was used last.
+pub const KNOWN_DISK: &str = "recordings-disk";
+/// The same on the disk itself.
+pub const DISK_MARK: &str = ".recordings-disk";
+
 fn default_min_free_gb() -> f64 {
     20.0
 }
@@ -196,6 +210,14 @@ impl Storage {
     /// Where the analysis answers questions of the web server.
     pub fn questions_socket(&self) -> PathBuf {
         self.data.join("questions.sock")
+    }
+    /// Where the analysis hands out pictures of the cameras.
+    pub fn pictures_socket(&self) -> PathBuf {
+        self.data.join("pictures.sock")
+    }
+    /// What each camera usually shows, so that somebody notices if one is covered.
+    pub fn views(&self) -> PathBuf {
+        self.data.join("views")
     }
     /// How busy the computer was, written by the web server.
     pub fn system_history(&self) -> PathBuf {
@@ -209,6 +231,18 @@ impl Storage {
     pub fn sessions_file(&self) -> PathBuf {
         self.data.join("sessions.json")
     }
+    /// Moments that people or other programs have marked. Only the web server writes to it.
+    pub fn bookmarks_db(&self) -> PathBuf {
+        self.data.join("bookmarks.db")
+    }
+    /// What has been copied to another place.
+    pub fn copies_db(&self) -> PathBuf {
+        self.data.join("copies.db")
+    }
+    /// With which other programs may ask.
+    pub fn keys_file(&self) -> PathBuf {
+        self.data.join("keys.json")
+    }
     /// Whether people are at home, and until when messages rest.
     pub fn mode_file(&self) -> PathBuf {
         self.data.join("mode.json")
@@ -216,6 +250,15 @@ impl Storage {
     /// How it switches by itself, and whose phones belong here.
     pub fn home_file(&self) -> PathBuf {
         self.data.join("home.json")
+    }
+    /// Which summary of the day was sent last.
+    pub fn daily_file(&self) -> PathBuf {
+        self.data.join("daily.json")
+    }
+    /// Tells which disk the recordings are on, among the data and on that disk. The
+    /// recorder writes both if it is a disk of its own.
+    pub fn disk_marks(&self) -> [PathBuf; 2] {
+        [self.data.join(KNOWN_DISK), self.recordings.join(DISK_MARK)]
     }
     /// Names of people and number plates.
     pub fn known_db(&self) -> PathBuf {
@@ -296,7 +339,7 @@ pub struct Origin {
     pub credentials: Option<(String, Secret)>,
 }
 
-/// Where and how a camera can be told to turn.
+/// Where a camera takes orders and questions, and who asks.
 #[derive(Clone, PartialEq)]
 pub struct Turning {
     pub host: String,
@@ -409,6 +452,8 @@ pub struct Camera {
     pub detect: Option<CameraDetect>,
     /// `None` if it stands still.
     pub turning: Option<Turning>,
+    /// `None` if nobody wants to know what it notices itself.
+    pub own_events: Option<OwnEvents>,
     /// Sound is recorded, too, and can be heard live.
     pub sound: bool,
 }
@@ -417,6 +462,11 @@ impl Camera {
     /// Name of the full picture in go2rtc. Names of cameras have no dot.
     pub fn full(name: &str) -> String {
         format!("{name}.main")
+    }
+    /// Whether somebody wants to know that it is covered or turned. One that can turn
+    /// shows something else all the time.
+    pub fn watches_view(&self) -> bool {
+        self.turning.is_none() && self.detect.as_ref().is_some_and(|d| d.watch_view)
     }
 }
 
@@ -437,6 +487,7 @@ struct RawConfig {
     notify: Vec<Notify>,
     alive: Option<Alive>,
     mqtt: Option<Mqtt>,
+    copies: Option<Copies>,
     #[serde(default)]
     camera: Vec<RawCamera>,
 }
@@ -498,6 +549,14 @@ struct RawCamera {
     detect: detect::RawCameraDetect,
     /// Port of ONVIF, if the camera can be turned.
     ptz_port: Option<u16>,
+    /// What the camera notices itself and is asked for.
+    #[serde(default)]
+    own_events: BTreeSet<OwnEvent>,
+    /// Many cameras keep users of their own for ONVIF. Otherwise it is that of the streams.
+    onvif_username: Option<String>,
+    onvif_password: Option<Secret>,
+    /// Port of ONVIF for that. Otherwise the one for turning, or 80.
+    own_events_port: Option<u16>,
     /// Off unless wanted: in many places people may be filmed, but not listened to.
     #[serde(default)]
     sound: bool,
@@ -593,6 +652,9 @@ impl Config {
         if let Some(mqtt) = &raw.mqtt {
             mqtt.check(&mut problems);
         }
+        if let Some(copies) = &raw.copies {
+            copies.check(&mut problems);
+        }
 
         let mut names = BTreeSet::new();
         let mut cameras = Vec::new();
@@ -666,6 +728,7 @@ impl Config {
                 notify: raw.notify,
                 alive: raw.alive.filter(|a| a.enabled),
                 mqtt: raw.mqtt.filter(|m| m.enabled),
+                copies: raw.copies.filter(|c| c.enabled),
                 cameras: cameras.into(),
                 others,
             })
@@ -802,6 +865,11 @@ fn camera(
     let credentials = c
         .username
         .map(|u| (u, password.unwrap_or_else(|| Secret::new(""))));
+    if c.onvif_password.is_some() && c.onvif_username.is_none() {
+        problems.push(format!("{who}: onvif_password needs onvif_username"));
+    }
+    let onvif_password = c.onvif_password.unwrap_or_else(|| Secret::new(""));
+    let onvif = c.onvif_username.map(|u| (u, onvif_password));
     let mut open = |field: &str, address: &Secret| {
         stream(address, credentials.clone(), c.transport)
             .map_err(|e| problems.push(format!("{who}: {field} {e}")))
@@ -810,11 +878,19 @@ fn camera(
     let main = open("main", &c.main);
     let sub = c.sub.as_ref().map(|s| open("sub", s));
     let detect = detect.camera(c.detect, who, problems);
-    let turning = c.ptz_port.zip(main.as_ref()).map(|(port, main)| Turning {
-        host: main.url.host_str().unwrap_or_default().to_owned(),
-        port,
-        credentials: main.credentials.clone(),
-    });
+    let asked_at = |port| {
+        main.as_ref().map(|main| Turning {
+            host: main.url.host_str().unwrap_or_default().to_owned(),
+            port,
+            credentials: onvif.clone().or_else(|| main.credentials.clone()),
+        })
+    };
+    let turning = c.ptz_port.and_then(asked_at);
+    let events_port = c.own_events_port.or(c.ptz_port).unwrap_or(80);
+    let own_events = Some(c.own_events).filter(|wanted| !wanted.is_empty());
+    let own_events = own_events
+        .zip(asked_at(events_port))
+        .map(|(wanted, at)| OwnEvents { at, wanted });
     // Cameras with one stream use the plain name for it, as the live view does.
     let full = match &sub {
         Some(_) => Camera::full(&c.name),
@@ -833,6 +909,7 @@ fn camera(
         },
         detect: detect.filter(|_| c.sub.is_some()),
         turning,
+        own_events,
         sound: c.sound,
         keep: KeepRules {
             all: c.keep_days,
@@ -842,7 +919,8 @@ fn camera(
     })
 }
 
-fn decode(text: &str) -> String {
+/// What `%20` and the like in an address stand for.
+pub fn decode(text: &str) -> String {
     // `form_urlencoded` turns '+' into a space, which is wrong in this place.
     let query = format!("x={}", text.replace('+', "%2B").replace('&', "%26"));
     url::form_urlencoded::parse(query.as_bytes())
@@ -1006,6 +1084,39 @@ mod tests {
         .unwrap();
         assert_eq!(c.cameras.len(), 1);
         assert!(problem("[[camera]]\nname='a'\nmain='x'\nenabled=false").contains("main must be"));
+    }
+
+    #[test]
+    fn cameras_are_asked_for_their_own_events_if_somebody_wants_them() {
+        let c = |more: &str| {
+            let text = format!("[[camera]]\nname='a'\nmain='rtsp://u:p@10.0.0.1/s'\n{more}");
+            parse(&text).map(|c| c.cameras[0].own_events.clone())
+        };
+        for none in ["", "own_events=[]", "own_events_port=8000"] {
+            assert_eq!(c(none).unwrap(), None, "{none}");
+        }
+        let port = |more: &str| {
+            let all = c(&format!("own_events=['person','doorbell']\n{more}")).unwrap();
+            let all = all.unwrap();
+            assert_eq!(all.at.host, "10.0.0.1");
+            assert!(all.at.credentials.is_some());
+            let wanted: Vec<_> = all.wanted.into_iter().collect();
+            assert_eq!(wanted, [OwnEvent::Doorbell, OwnEvent::Person]);
+            all.at.port
+        };
+        assert_eq!(port(""), 80);
+        assert_eq!(port("ptz_port=8000"), 8000);
+        assert_eq!(port("ptz_port=8000\nown_events_port=2020"), 2020);
+        assert!(c("own_events=['ghost']").is_err());
+        let login = |more: &str| {
+            let all = c(&format!("own_events=['doorbell']\n{more}")).unwrap();
+            let (user, password) = all.unwrap().at.credentials.unwrap();
+            (user, password.reveal().to_owned())
+        };
+        assert_eq!(login(""), ("u".into(), "p".into()));
+        let own = "onvif_username='o'\nonvif_password='q'";
+        assert_eq!(login(own), ("o".into(), "q".into()));
+        assert!(c("onvif_password='secret'").is_err_and(|e| !e.to_string().contains("secret")));
     }
 
     #[test]

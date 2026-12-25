@@ -35,6 +35,8 @@
     preview?: number;
     /** Events, shown under the recordings. */
     marks?: { from: number; to: number; title: string }[];
+    /** Moments that somebody has marked, shown above the recordings. */
+    flags?: { from: number; to: number; title: string }[];
     /** A part that is being chosen. Its ends can be dragged. */
     chosen?: Range;
     /** The middle of the bar while a part is chosen; it does not follow the playback then. */
@@ -44,7 +46,7 @@
     ontrim?: (grip: Grip) => void;
     onpick: (ms: number) => void;
   }
-  let { camera, ratio = 16 / 9, at, now, span = $bindable(), live = false, ranges, damaged = [], known, preview = $bindable(), marks = [], chosen = $bindable(), centre = $bindable(), trimming = $bindable(), ontrim, onpick }: Props = $props();
+  let { camera, ratio = 16 / 9, at, now, span = $bindable(), live = false, ranges, damaged = [], known, preview = $bindable(), marks = [], flags = [], chosen = $bindable(), centre = $bindable(), trimming = $bindable(), ontrim, onpick }: Props = $props();
 
   const SHORTEST = 2 * MINUTE;
   /** Width of the small picture above the bar. */
@@ -67,12 +69,14 @@
   const broken = $derived(damaged.filter(([a, b]) => b > range[0] && a < range[1]).map(cut));
   const missing = $derived(known ? gaps(ranges, [range[0], Math.min(range[1], now)]) : []);
   const marked = $derived(marks.filter((m) => m.to > range[0] && m.from < range[1]));
+  const flagged = $derived(flags.filter((f) => f.to >= range[0] && f.from < range[1]));
   /** What the mouse points at. */
   const pointed = $derived.by(() => {
     if (hover === undefined) return "";
     const near = (range[1] - range[0]) / 250;
     const at = hover;
-    return marked.find((m) => at > m.from - near && at < m.to + near)?.title ?? "";
+    const under = [...flagged, ...marked].filter((m) => at > m.from - near && at < m.to + near);
+    return [...new Set(under.map((m) => m.title))].slice(0, 2).join(", ");
   });
   const labels = $derived(
     ticks(range, width).filter((t) => (place(t) / 100) * width > 20 && ((100 - place(t)) / 100) * width > 20),
@@ -96,7 +100,7 @@
   let offset = 0;
   let finger = 0;
   /** Ends stick to these: what was seen, and where recordings begin and end. */
-  const edges = $derived([...marked.flatMap((m) => [m.from, m.to]), ...visible.flat()].filter((t) => t > range[0] && t < range[1]));
+  const edges = $derived([...[...marked, ...flagged].flatMap((m) => [m.from, m.to]), ...visible.flat()].filter((t) => t > range[0] && t < range[1]));
   let bar = $state<HTMLElement>();
 
   function grab(event: Pointer, grip: Grip) {
@@ -252,6 +256,11 @@
     {#each marked as m, i (i)}
       <span class="mark" style:left="{place(m.from)}%" style:width="{place(Math.min(m.to, range[1])) - place(m.from)}%"></span>
     {/each}
+    {#each flagged as f, i (i)}
+      <span class="flag" style:left="{place(f.from)}%" style:width="{place(Math.min(f.to, range[1])) - place(f.from)}%"
+        ><svg width="10" height="13" viewBox="0 0 10 13" aria-hidden="true"><path d="M0 0h10v13l-5-4-5 4z" /></svg></span
+      >
+    {/each}
     {#if shown < now - 5000 && now < range[1]}
       <span class="now" style:left="{place(now)}%">Now</span>
     {/if}
@@ -377,6 +386,17 @@
     min-width: 5px;
     border-radius: 3px;
     background: var(--ink);
+  }
+  .flag {
+    top: 20px;
+    height: 42px;
+    min-width: 2px;
+    border-left: 2px solid var(--ink);
+    background: color-mix(in srgb, var(--ink) 14%, transparent);
+  }
+  .flag svg {
+    display: block;
+    fill: var(--ink);
   }
   .chosen {
     top: 25px;

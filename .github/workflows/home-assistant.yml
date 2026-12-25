@@ -1,11 +1,18 @@
-# What a real Home Assistant makes of the messages over MQTT.
+# What a real Home Assistant makes of the messages over MQTT, and how it marks a moment.
 name: Home Assistant
 on:
   workflow_dispatch:
   pull_request:
     paths:
       - crates/notify/**
+      - crates/api/src/bookmarks.rs
+      - crates/api/src/keys.rs
+      - crates/api/src/live.rs
       - crates/api/src/notices.rs
+      - crates/api/src/own_events.rs
+      - crates/api/src/picture.rs
+      - crates/onvif/**
+      - testbed/camera/onvif.py
       - testbed/home-assistant.py
       - .github/workflows/home-assistant.yml
 permissions:

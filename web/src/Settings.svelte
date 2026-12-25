@@ -10,11 +10,12 @@
   import KeyList from "./KeyList.svelte";
   import HomeAway from "./HomeAway.svelte";
   import Messages from "./Messages.svelte";
+  import ProgramKeys from "./ProgramKeys.svelte";
   import { mayLeave, menu, nothing } from "./menu.svelte.ts";
   import { SETTINGS as PARTS } from "./pages.ts";
   import { choosePreviews, previews } from "./previews.svelte.ts";
   import { PREVIEWS } from "./previews.ts";
-  import { formOfGeneral, type General, type GeneralForm, meaning, patchOfGeneral, wrongIn } from "./settings.ts";
+  import { backedUp, copied, formOfGeneral, type General, type GeneralForm, meaning, patchOfGeneral, wrongIn } from "./settings.ts";
   import { getGeneral, removePerson, saveGeneral, sentence, setPerson } from "./setup.ts";
   import { days, many, size } from "./storage.ts";
   import Switch from "./Switch.svelte";
@@ -66,12 +67,12 @@
     return () => void (menu.unsaved = nothing);
   });
 
-  // Whether messages arrive and the broker answers can change at any time.
+  // Whether messages arrive, the broker answers and copies are made can change at any time.
   $effect(() => {
-    if (open !== "notifications") return;
+    if (open !== "notifications" && open !== "recordings") return;
     const timer = setInterval(async () => {
       const now = document.hidden ? undefined : await getGeneral().catch(() => undefined);
-      if (now && general) general = { ...general, notices: now.notices };
+      if (now && general) general = { ...general, notices: now.notices, copies: now.copies, backup: now.backup };
     }, 4000);
     return () => clearInterval(timer);
   });
@@ -162,7 +163,7 @@
   }}
 />
 
-{#snippet amount(label: string, unit: string, field: "before" | "after" | "free" | "most" | "fps" | "threshold" | "size" | "known", hint: string, placeholder = "")}
+{#snippet amount(label: string, unit: string, field: "before" | "after" | "free" | "most" | "fps" | "threshold" | "size" | "known" | "copiesKeep" | "copiesSpeed", hint: string, placeholder = "")}
   {#if form}
     <label class="field">
       {label}
@@ -304,6 +305,7 @@
       >
     </div>
   </form>
+  <ProgramKeys {overview} />
 {:else if open === "installation"}
   <section class="card">
     <h2>Set on the server</h2>
@@ -383,6 +385,68 @@
           {@render amount("Always leave free", "GB", "free", "Below this, the least important recordings are deleted.")}
           {@render amount("Recordings may take", "GB", "most", "Useful if the disk is shared with something else.", "All")}
         </div>
+      </section>
+      <section class="card">
+        <div class="title">
+          <div>
+            <h2>Settings beside the recordings</h2>
+            <p class="small mute">
+              Keeps a copy of cameras, zones, names, accounts and events on the disk with the recordings, once a day and soon after a change. If the disk of
+              the system breaks, install this program on a new one: it finds the copy and offers it. Passwords of cameras are in it, too.
+            </p>
+          </div>
+          <Switch on={form.backup} label="Settings beside the recordings" onchange={(on) => form && (form.backup = on)} />
+        </div>
+        {#if form.backup && general.backup}
+          <p class={["small", general.backup.error ? "red" : "mute"]}>{backedUp(general.backup, Date.now())}</p>
+        {/if}
+      </section>
+      <section class="card">
+        <div class="title">
+          <div>
+            <h2>Copies in another place</h2>
+            <p class="small mute">
+              If somebody takes this server away or its disk breaks, recordings with events and bookmarks are still there. Each is copied some
+              seconds after it was made.
+            </p>
+          </div>
+          <Switch on={form.copies} label="Copies in another place" onchange={(on) => form && (form.copies = on)} />
+        </div>
+        {#if form.copies}
+          <label class="field"
+            >Address<input
+              class="input"
+              autocapitalize="off"
+              autocomplete="off"
+              spellcheck="false"
+              placeholder="https://nas.example/dav/cameras"
+              bind:value={form.copiesUrl}
+            />
+            <span class="small mute">A folder that can be reached by WebDAV, for example of Nextcloud or a NAS. Use https:// outside of your own network.</span>
+          </label>
+          <div class="two">
+            <label class="field"
+              >Name<input class="input" autocapitalize="off" autocomplete="off" spellcheck="false" bind:value={form.copiesUser} /></label
+            >
+            <label class="field"
+              >Password<input
+                class="input"
+                type="password"
+                autocomplete="off"
+                placeholder={general.values.copies?.password ? "Stays as it is" : ""}
+                bind:value={form.copiesPassword}
+              /></label
+            >
+            {@render amount("Copies stay for", "days", "copiesKeep", "Older ones are deleted there. If the place is full, the oldest go first.")}
+            {@render amount("No faster than", "Mbit/s", "copiesSpeed", "Leaves room for others on your line to the internet.")}
+          </div>
+          {#if !general.detects}
+            <p class="small red">Nothing is detected on any camera, so only bookmarks are copied.</p>
+          {/if}
+          {#if general.copies}
+            <p class={["small", general.copies.error ? "red" : "mute"]}>{copied(general.copies, Date.now())}</p>
+          {/if}
+        {/if}
       </section>
     {:else if open === "detection"}
       <section class="card">

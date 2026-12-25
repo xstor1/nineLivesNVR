@@ -378,6 +378,7 @@ mod tests {
         cameras: vec![],
         objects: vec![],
         zones: vec![],
+        came_from: vec![],
         min_score: None,
         min_ms: None,
         words: vec![],

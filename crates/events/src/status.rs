@@ -49,6 +49,8 @@ pub struct DetectStatus {
     pub events: u64,
     /// Wall clock time of the last motion, 0 for never.
     pub motion_ms: i64,
+    /// Since when the camera shows something else than usual: it is covered or turned.
+    pub unusual_ms: Option<i64>,
 }
 
 /// Counts of measured times in the form Prometheus expects.

@@ -28,6 +28,11 @@ page makes up a long one, and addresses are treated as passwords: the web shows 
 ended. What it doubts is not sent, and what it recognises as something else counts as that. Nobody waits more than a
 minute: then the message goes out unchecked, because a burglar who stays is worse than a wrong message.
 
+**A direction is the order of two zones** (`came_from`, added on 25 December 2026). Other recorders have lines to cross. Zones are drawn already,
+their order is stored with every event, also of the past, and somebody who stands on a line does not cross it ten times. A zone that was left
+and entered again for a second each is in the order again. At first each zone was there only once. Then somebody who came in and went out
+within half a minute, one event, had never gone out, and a rule for it would have been silent.
+
 **Failures are told, too**: a camera or the whole recording has not worked for two minutes, and works again. A recorder
 that does not run is one message, not one for each camera. Added on 25 December 2026: the same for the detection, of all
 cameras or of one that is still recorded. Without it nothing else is ever told, and nobody would wonder. If `nvr api` itself
@@ -42,6 +47,11 @@ not count, because their time is not known. Disks at NVMe, USB or a RAID control
 has no problem, `nvr api` asks for an address every minute. If that stops, a service there tells. Off until somebody enters an
 address, because it is the only way to learn of a power cut and also the only thing that leaves the house regularly. It is
 kept apart from `[[notify]]`: silence is the message.
+
+**A summary once a day** (added on 25 December 2026), for whoever does not want a message for each event. It tells also that all
+is well, so that the day without one is noticed. Its time is part of a rule, because the same cameras and objects count. Which one was
+sent last is in `daily.json`, written before sending: a server that starts again and again would otherwise send it each time. It has no
+picture, because the text beside a picture travels in a header, which has only one line.
 
 **MQTT publishes, but takes no orders.** `status`, `events`, and for each camera `recording`, `picture`, `last` and the
 number of each object. Home Assistant finds the cameras by itself. A broker keeps all that for good, so `nvr api` writes down

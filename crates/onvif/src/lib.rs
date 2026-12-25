@@ -1,8 +1,10 @@
-//! The part of ONVIF that a recorder needs: which streams a camera has, and
-//! turning it.
+//! The part of ONVIF that a recorder needs: which streams a camera has, turning it, and
+//! what it notices itself.
 //!
 //! Errors are words for people and never contain addresses or passwords.
 
+mod events;
+mod nearby;
 mod soap;
 
 use std::time::Duration;
@@ -11,6 +13,8 @@ use config::Secret;
 use roxmltree::Node;
 use url::Url;
 
+pub use events::{Listener, Told};
+pub use nearby::{Nearby, nearby};
 use soap::{Client, all, child, escape, text};
 
 /// Where cameras usually answer, the most common first.
@@ -24,11 +28,18 @@ const PTZ: &str = "http://www.onvif.org/ver20/ptz/wsdl";
 
 pub type Login = Option<(String, Secret)>;
 
+/// Whether this problem is a wrong login. Whoever goes on trying is locked out by many
+/// cameras, and that would stop the recording as well.
+pub fn is_refusal(problem: &str) -> bool {
+    problem == soap::REFUSED
+}
+
 /// A camera that answered.
 pub struct Device {
     client: Client,
     media: String,
     ptz: Option<String>,
+    events: Option<String>,
 }
 
 /// One of the streams that a camera offers.
@@ -99,10 +110,16 @@ impl Device {
             let service = all(answer, name).next()?;
             path(text(service, "XAddr")?)
         };
-        let (media, ptz) = client.ask(soap::DEVICE_PATH, &ask, |answer| {
-            Some((service(answer, "Media")?, service(answer, "PTZ")))
+        let (media, ptz, events) = client.ask(soap::DEVICE_PATH, &ask, |answer| {
+            let (ptz, events) = (service(answer, "PTZ"), service(answer, "Events"));
+            Some((service(answer, "Media")?, ptz, events))
         })?;
-        Ok(Self { client, media, ptz })
+        Ok(Self {
+            client,
+            media,
+            ptz,
+            events,
+        })
     }
 
     fn profiles<T>(&self, read: impl Fn(Node) -> Option<T>) -> Result<Vec<T>, String> {

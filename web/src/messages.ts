@@ -1,5 +1,6 @@
 /** Whom to tell about what: `[[notify]]` on the web. */
 
+import type { Bookmark } from "./bookmarks.ts";
 import type { ObjectName } from "./events.ts";
 import { read } from "./settings.ts";
 import type { Patch } from "./setup.ts";
@@ -23,6 +24,8 @@ export interface Rule {
   cameras?: string[];
   objects?: ObjectName[];
   zones?: string[];
+  /** Zones where it was before. */
+  came_from?: string[];
   when?: When;
   from?: string;
   to?: string;
@@ -30,7 +33,11 @@ export interface Rule {
   checked?: boolean;
   pause_s?: number;
   picture?: boolean;
+  bookmarks?: boolean;
+  bookmark_texts?: string[];
   troubles?: boolean;
+  /** Time of the day for a summary. */
+  daily?: string;
   web?: string;
 }
 
@@ -44,6 +51,7 @@ export interface RuleForm {
   cameras: string[];
   objects: ObjectName[];
   zones: string[];
+  cameFrom: string[];
   when: When;
   hours: boolean;
   from: string;
@@ -52,7 +60,13 @@ export interface RuleForm {
   /** Minutes. */
   pause: string;
   picture: boolean;
+  /** What other programs mark and what cameras tell themselves. */
+  bookmarks: boolean;
+  /** Only those that are called like this. */
+  texts: string[];
   troubles: boolean;
+  daily: boolean;
+  dailyAt: string;
 }
 
 /** What nobody guesses: with ntfy, the topic is the only thing that keeps others out. */
@@ -70,6 +84,7 @@ export const formOfRule = (r?: Rule): RuleForm => ({
   cameras: r?.cameras ?? [],
   objects: r ? (r.objects ?? []) : ["person"],
   zones: r?.zones ?? [],
+  cameFrom: r?.came_from ?? [],
   when: r?.when ?? "always",
   hours: Boolean(r?.from && r.to),
   from: r?.from ?? "22:00",
@@ -77,15 +92,20 @@ export const formOfRule = (r?: Rule): RuleForm => ({
   checked: r?.checked ?? true,
   pause: String((r?.pause_s ?? 60) / 60),
   picture: r?.picture ?? true,
+  bookmarks: r?.bookmarks ?? false,
+  texts: r?.bookmark_texts ?? [],
   troubles: r?.troubles ?? !r,
+  daily: Boolean(r?.daily),
+  dailyAt: r?.daily ?? "07:00",
 });
 
 export function wrongInRule(form: RuleForm, isNew: boolean): string | undefined {
   if (!form.name.trim()) return "Give it a name, such as the one of the phone.";
   if (isNew && !form.url.trim()) return "Enter the address.";
   if (form.url.trim() && !/^https?:\/\/[^/\s]+/.test(form.url.trim())) return "The address has to begin with https:// or http://.";
-  if (!form.events && !form.troubles) return "Choose events, failures or both.";
+  if (!form.events && !form.bookmarks && !form.troubles && !form.daily) return "Choose what it should tell you about.";
   if (form.hours && !(form.from && form.to)) return "Enter both times.";
+  if (form.daily && !form.dailyAt) return "Enter the time for the summary of the day.";
   if (!(read(form.pause) >= 0 && read(form.pause) <= 1440)) return "The pause must be a number of minutes up to 1440.";
   return undefined;
 }
@@ -99,6 +119,7 @@ export function patchOfRule(form: RuleForm, place: { web: string; timezone: stri
     cameras: form.cameras,
     objects: form.objects,
     zones: form.zones,
+    came_from: form.zones.length && form.cameFrom.length ? form.cameFrom : null,
     when: form.when === "always" ? null : form.when,
     from: form.hours ? form.from : null,
     to: form.hours ? form.to : null,
@@ -106,7 +127,10 @@ export function patchOfRule(form: RuleForm, place: { web: string; timezone: stri
     checked: form.checked,
     pause_s: Math.round(read(form.pause) * 60),
     picture: form.picture,
+    bookmarks: form.bookmarks,
+    bookmark_texts: form.bookmarks && form.texts.length ? form.texts : null,
     troubles: form.troubles,
+    daily: form.daily ? form.dailyAt : null,
     web: place.web,
   };
   if (form.url.trim()) patch.url = form.url.trim();
@@ -122,6 +146,7 @@ export function trialOfRule(form: RuleForm, timezone: string): Patch | undefined
     cameras: form.cameras,
     objects: form.objects,
     zones: form.zones,
+    ...(form.zones.length ? { came_from: form.cameFrom } : {}),
     ...(form.hours ? { from: form.from, to: form.to } : {}),
     timezone,
     checked: form.checked,
@@ -129,14 +154,38 @@ export function trialOfRule(form: RuleForm, timezone: string): Patch | undefined
   };
 }
 
+/** So many words can be chosen. A program may tell something else each time, such as a temperature. */
+const MOST_WORDS = 12;
+
+/** What bookmarks can be chosen by: what cameras are asked to tell, and what was marked last,
+ * but not by `people`, because nobody is told about that. */
+export function wordsToChoose(chosen: string[], own: string[], marked: Pick<Bookmark, "text" | "source">[], people: string[]): string[] {
+  const told = marked.filter((b) => b.text && b.source && !people.includes(b.source)).map((b) => b.text);
+  const found = new Map<string, string>();
+  for (const word of [...chosen, ...own, ...told]) {
+    const plain = word.trim().toLowerCase();
+    if (!found.has(plain) && (found.size < MOST_WORDS || chosen.includes(word))) found.set(plain, word);
+  }
+  return [...found.values()].sort((a, b) => a.localeCompare(b));
+}
+
 /** In one line, what a rule does. `titles` are those of cameras. */
 export function summary(r: Rule, titles: (name: string) => string, many: (o: ObjectName) => string): string {
   const parts: string[] = [];
+  const cameras = r.cameras?.length ? (r.cameras.length > 3 ? `on ${r.cameras.length} cameras` : `on ${r.cameras.map(titles).join(", ")}`) : "on all cameras";
+  const when = WHEN.find(([name]) => name === r.when && name !== "always")?.[1].toLowerCase() ?? "";
+  const hours = r.from && r.to ? `from ${r.from} to ${r.to}` : "";
+  const marks = r.bookmark_texts?.length ? r.bookmark_texts.join(", ") : "Programs and cameras";
+  const line = (...words: string[]) => parts.push(words.filter(Boolean).join(" "));
   if (r.events ?? true) {
     const what = r.objects?.length ? r.objects.map(many).join(", ") : "Everything that is found";
-    const where = r.zones?.length ? `in ${r.zones.join(", ")}` : r.cameras?.length ? (r.cameras.length > 3 ? `on ${r.cameras.length} cameras` : `on ${r.cameras.map(titles).join(", ")}`) : "on all cameras";
-    const when = WHEN.find(([name]) => name === r.when && name !== "always")?.[1].toLowerCase() ?? "";
-    parts.push([what, where, when, r.from && r.to ? `from ${r.from} to ${r.to}` : ""].filter(Boolean).join(" "));
+    line(what, r.zones?.length ? [r.came_from?.length ? `from ${r.came_from.join(", ")} to` : "in", r.zones.join(", ")].join(" ") : cameras, when, hours);
+    if (r.bookmarks) line(marks);
+  } else if (r.bookmarks) line(marks, cameras, when, hours);
+  if (r.daily) {
+    // With events it is about the same ones.
+    const what = r.events === false && r.objects?.length ? `of ${r.objects.map(many).join(", ")}` : "";
+    line("Summary", what, r.events === false && r.cameras?.length ? cameras : "", `at ${r.daily}`);
   }
   if (r.troubles) parts.push("Failures");
   return parts.join(" · ");

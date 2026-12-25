@@ -97,13 +97,7 @@ impl Recording {
         let Some(picture) = found else {
             return Ok(None);
         };
-        Ok(Some(Raw {
-            width: picture.image.width,
-            height: picture.image.height,
-            colour: picture.image.colour,
-            stretch: 1.0,
-            data: picture.image.download()?,
-        }))
+        Raw::of(&picture.image, 1.0).map(Some)
     }
 }
 

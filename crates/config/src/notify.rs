@@ -1,6 +1,7 @@
 //! Whom to tell about events and troubles: `[[notify]]`, `[alive]` and `[mqtt]`.
 
 use jiff::Timestamp;
+use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use serde::Deserialize;
 use url::Url;
@@ -52,6 +53,9 @@ pub struct Notify {
     pub objects: Vec<Object>,
     #[serde(default)]
     pub zones: Vec<String>,
+    /// Only who was in one of these zones before, so that coming in is not going out.
+    #[serde(default)]
+    pub came_from: Vec<String>,
     /// Events only while people are at home or away, as switched on the page.
     #[serde(default)]
     pub when: When,
@@ -69,9 +73,19 @@ pub struct Notify {
     pub pause_s: f64,
     #[serde(default = "crate::default_true")]
     pub picture: bool,
+    /// Also when another program marks a moment, such as a doorbell. Of all that is
+    /// about events only the cameras, the hours, the pause and the picture count.
+    #[serde(default)]
+    pub bookmarks: bool,
+    /// Only those that are called like this, such as "Doorbell".
+    #[serde(default)]
+    pub bookmark_texts: Vec<String>,
     /// Also when a camera, the recording or the detection fails, at any time of the day.
     #[serde(default)]
     pub troubles: bool,
+    /// Once a day at this time, such as "07:00", what happened since the day before.
+    /// Of events all that `cameras`, `objects` and `zones` let through count.
+    pub daily: Option<String>,
     /// Address of the web pages, to open the event from the message.
     pub web: Option<String>,
 }
@@ -131,6 +145,36 @@ impl Notify {
         format!("{:02}:{:02}", clock / 60, clock % 60)
     }
 
+    /// When the summary of the day was due the last time, and the time before that.
+    pub fn last_daily(&self, now_ms: i64) -> Option<(i64, i64)> {
+        let time = minutes(self.daily.as_deref()?)?;
+        let hours = i8::try_from(time / 60).ok()?;
+        let minutes = i8::try_from(time % 60).ok()?;
+        let zone = TimeZone::get(&self.timezone).ok()?;
+        // In the night when the clock is put forward, a time that is left out is an
+        // hour later.
+        let at = |date: Date| {
+            let time = date.at(hours, minutes, 0, 0).to_zoned(zone.clone()).ok()?;
+            Some(time.timestamp().as_millisecond())
+        };
+        let now = Timestamp::from_millisecond(now_ms).ok()?;
+        let today = now.to_zoned(zone.clone()).date();
+        let last = if at(today)? <= now_ms {
+            today
+        } else {
+            today.yesterday().ok()?
+        };
+        Some((at(last.yesterday().ok()?)?, at(last)?))
+    }
+
+    /// Whether it tells about moments that are called like this.
+    pub fn wants_bookmark(&self, text: &str) -> bool {
+        let plain = |t: &str| t.trim().to_lowercase();
+        let text = plain(text);
+        let all = self.bookmark_texts.is_empty();
+        self.bookmarks && (all || self.bookmark_texts.iter().any(|t| plain(t) == text))
+    }
+
     /// What is wrong with it.
     pub fn problems(&self) -> Vec<String> {
         let mut problems = Vec::new();
@@ -160,8 +204,14 @@ impl Notify {
         {
             wrong("times are written as \"22:00\"");
         }
+        if self.daily.as_deref().is_some_and(|t| minutes(t).is_none()) {
+            wrong("daily is a time such as \"07:00\"");
+        }
         if TimeZone::get(&self.timezone).is_err() {
             wrong("timezone must be a name such as \"Europe/Prague\"");
+        }
+        if self.bookmark_texts.iter().any(|t| t.trim().is_empty()) {
+            wrong("bookmark_texts are words such as \"Doorbell\"");
         }
         if !(0.0..=86_400.0).contains(&self.pause_s) {
             wrong("pause_s must be from 0 to 86400");
@@ -277,6 +327,24 @@ mod tests {
     }
 
     #[test]
+    fn the_day_ends_at_the_same_time_of_the_clock() {
+        let at = |text: &str| text.parse::<Timestamp>().unwrap().as_millisecond();
+        let morning = rule("daily = \"07:00\"\ntimezone = \"Europe/Prague\"");
+        let last = |now: &str| morning.last_daily(at(now)).unwrap();
+        let day = (at("2026-12-22T06:00:00Z"), at("2026-12-23T06:00:00Z"));
+        assert_eq!(last("2026-12-23T06:00:00Z"), day);
+        assert_eq!(last("2026-12-24T05:59:59Z"), day);
+        // The clock was put forward on this day, so it had 23 hours.
+        let short = (at("2026-03-28T06:00:00Z"), at("2026-03-29T05:00:00Z"));
+        assert_eq!(last("2026-03-29T08:00:00Z"), short);
+        // A time that does not exist on this day.
+        let night = rule("daily = \"02:30\"\ntimezone = \"Europe/Prague\"");
+        let left_out = night.last_daily(at("2026-03-29T08:00:00Z")).unwrap();
+        assert_eq!(left_out.1, at("2026-03-29T01:30:00Z"));
+        assert_eq!(rule("").last_daily(EVENING), None);
+    }
+
+    #[test]
     fn mistakes_are_explained_without_the_address() {
         let of = |more: &str| {
             let mut problems = Vec::new();
@@ -287,6 +355,8 @@ mod tests {
         assert!(of("from = \"22:00\"").contains("belong together"));
         assert!(of("from = \"25:00\"\nto = \"06:00\"").contains("22:00"));
         assert!(of("timezone = \"Prag\"").contains("Europe/Prague"));
+        assert!(of("daily = \"7\"").contains("07:00"));
+        assert!(of("bookmark_texts = [\" \"]").contains("Doorbell"));
         assert!(of("web = \"javascript:alert(1)\"").contains("web must be"));
         let secret: Notify = toml::from_str("name = \"x\"\nurl = \"ntfy.sh/hunter2\"").unwrap();
         let mut problems = Vec::new();

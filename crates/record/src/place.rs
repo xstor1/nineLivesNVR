@@ -10,12 +10,8 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, ensure};
+use config::{DISK_MARK as MARK, KNOWN_DISK as KNOWN};
 use tracing::warn;
-
-/// Among the data: the mark of the disk that was used last.
-const KNOWN: &str = "recordings-disk";
-/// The same on the disk itself.
-const MARK: &str = ".recordings-disk";
 
 fn read(path: &Path) -> io::Result<Option<String>> {
     match fs::read_to_string(path) {

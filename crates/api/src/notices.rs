@@ -1,5 +1,6 @@
 //! Watches what the other processes have stored and tells about it.
 
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -8,7 +9,7 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::HeaderMap;
 use config::General;
-use events::{Events, People};
+use events::{Bookmark, Events, People};
 use notify::{Follower, Link, Message, Mode, News, Rules, Sender};
 use serde_json::{Value, json};
 
@@ -18,13 +19,19 @@ use crate::{HEARTBEAT_MS, Shared, now_ms};
 const LOOK: Duration = Duration::from_secs(1);
 /// Cameras need not be asked about as often.
 const STATUS_EVERY: u32 = 5;
+/// The longer side of a picture for a phone, in pixels.
+const SENT: u16 = 1024;
+/// Marked moments that wait until somebody looks.
+const MOST_MARKS: usize = 50;
 
 #[derive(Default)]
 pub struct Notices {
-    sender: Sender,
+    pub(crate) sender: Sender,
     /// `None` without a broker, else why there is no connection.
     mqtt: Mutex<Option<Option<String>>>,
     alive: Mutex<Alive>,
+    /// What other programs have marked since the last look.
+    marks: Mutex<Vec<Bookmark>>,
 }
 
 /// What became of the last sign of life for a service outside.
@@ -35,6 +42,18 @@ struct Alive {
 }
 
 impl Notices {
+    /// Another program has marked a moment.
+    pub fn marked(&self, mark: Bookmark) {
+        let mut marks = self.marks.lock().unwrap_or_else(PoisonError::into_inner);
+        if marks.len() < MOST_MARKS {
+            marks.push(mark);
+        }
+    }
+
+    pub(crate) fn new_marks(&self) -> Vec<Bookmark> {
+        std::mem::take(&mut *self.marks.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
     /// For the page of settings.
     pub fn state(&self) -> Value {
         let mqtt = self.mqtt.lock().unwrap_or_else(PoisonError::into_inner);
@@ -60,6 +79,7 @@ pub async fn run(app: Shared) {
     let memory = Arc::new(Mutex::new((Follower::default(), Rules::default())));
     let mut link: Option<Link> = None;
     let mut cameras = Vec::new();
+    let mut seen = BTreeMap::new();
     let mut every = tokio::time::interval(LOOK);
     every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut turn = 0_u32;
@@ -80,6 +100,7 @@ pub async fn run(app: Shared) {
         }
         let state = link.as_ref().map(Link::error);
         *(app.notices.mqtt.lock()).unwrap_or_else(PoisonError::into_inner) = state;
+        let marks = app.notices.new_marks();
         if link.is_none() && !config.notify.iter().any(|r| r.enabled) {
             // Whoever switches it on later does not want to hear about the past.
             *memory.lock().unwrap_or_else(PoisonError::into_inner) = Default::default();
@@ -108,6 +129,7 @@ pub async fn run(app: Shared) {
                 if let Some((at_ms, _)) = &failing {
                     memory.1.a_disk_failed(*at_ms, begun_ms);
                 }
+                memory.1.copies_fail(app.copies.trouble(now_ms()));
                 memory.1.troubles(
                     now_ms(),
                     &config,
@@ -117,13 +139,24 @@ pub async fn run(app: Shared) {
                     failing.as_ref().map(|f| f.1.as_str()),
                 )
             };
-            for message in told {
-                app.notices.sender.queue(message, now_ms);
-            }
+            tell_with_pictures(&app, told, PICTURES_WITHIN).await;
             cameras = status;
+            seen = detection.map(|d| d.1).unwrap_or_default();
         }
 
         let mode = app.mode.now();
+        // Before the events: if those cannot be read, a bell still rings.
+        if !marks.is_empty() {
+            if let Some(link) = &link {
+                link.marked(&config, &marks);
+            }
+            let told = {
+                let mut memory = memory.lock().unwrap_or_else(PoisonError::into_inner);
+                let (follower, rules) = &mut *memory;
+                rules.marked(now_ms(), &config, &mode, follower, &marks)
+            };
+            tell_with_pictures(&app, told, PICTURES_WITHIN).await;
+        }
         let mut found = Found::default();
         if config.detect.enabled && config.storage.events_db().exists() {
             let (memory, config) = (memory.clone(), config.clone());
@@ -148,12 +181,53 @@ pub async fn run(app: Shared) {
                 &config,
                 &mode,
                 &found.present,
-                &cameras,
+                (&cameras, &seen),
                 &found.news,
                 &found.pictures,
             );
         }
     }
+}
+
+/// All pictures together may take so long. Whoever waits for a message waits for all of
+/// them.
+const PICTURES_WITHIN: Duration = Duration::from_secs(5);
+
+/// The picture is of whoever was seen at that moment, or else of the whole place. Without
+/// one it is still worth telling.
+pub async fn tell_with_pictures(app: &Shared, messages: Vec<Message>, within: Duration) {
+    let until = tokio::time::Instant::now() + within;
+    // Several people may hear about the same moment.
+    let mut scenes = HashMap::new();
+    for mut message in messages {
+        if message.rule.picture {
+            let add = add_picture(app, &mut message, &mut scenes);
+            let _ = tokio::time::timeout_at(until, add).await;
+        }
+        app.notices.sender.queue(message, now_ms);
+    }
+}
+
+async fn add_picture(
+    app: &Shared,
+    message: &mut Message,
+    scenes: &mut HashMap<(String, i64), Option<Vec<u8>>>,
+) {
+    if let Some(event) = message.event {
+        let picture = app.events.query(move |db| db.thumbnail(event)).await;
+        message.picture = picture.ok().flatten();
+    }
+    let Some((camera, ms)) = message.scene.clone().filter(|_| message.picture.is_none()) else {
+        return;
+    };
+    let scene = match scenes.entry((camera.clone(), ms)) {
+        Entry::Occupied(known) => known.into_mut(),
+        Entry::Vacant(place) => {
+            let taken = crate::picture::take(app, &camera, Some(ms), Some(SENT)).await;
+            place.insert(taken.ok().flatten())
+        }
+    };
+    message.picture.clone_from(scene);
 }
 
 /// How the detection is doing. Where it has never run, nobody misses it.

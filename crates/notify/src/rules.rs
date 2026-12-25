@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
 use config::{Config, Notify};
-use events::{AnalyzerStatus, DetectState, DetectStatus, Event};
+use events::{AnalyzerStatus, Bookmark, DetectState, DetectStatus, Event};
 use index::{CameraStatus, RecorderStatus, State};
 use serde_json::{Value, json};
 
@@ -15,8 +15,14 @@ use crate::title;
 
 /// Cameras drop out for a moment all the time.
 const TROUBLE_MS: i64 = 120_000;
+/// Who rings has been seen a moment before, or still is.
+const NEAR_MS: i64 = 10_000;
+/// A bell that is reported later than this does not call anybody to the door.
+const LATE_MS: i64 = 600_000;
 /// The recorder writes its status every few seconds.
 const SILENT_MS: i64 = 60_000;
+/// The last seconds are not in a finished file yet.
+const RECORDED_MS: i64 = 20_000;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Message {
@@ -27,6 +33,8 @@ pub struct Message {
     pub link: Option<String>,
     /// Its number, to find a picture of it.
     pub event: Option<i64>,
+    /// If there is no such event, what this camera saw at that time is a picture, too.
+    pub scene: Option<(String, i64)>,
     /// A JPEG.
     pub picture: Option<Vec<u8>>,
     pub urgent: bool,
@@ -43,7 +51,9 @@ impl Message {
             "link": self.link,
             "picture": self.picture.as_ref().map(|p| BASE64_STANDARD.encode(p)),
             "event": self.details.get("event"),
+            "bookmark": self.details.get("bookmark"),
             "trouble": self.details.get("trouble"),
+            "day": self.details.get("day"),
         })
     }
 }
@@ -56,6 +66,7 @@ pub fn trial(rule: &Notify) -> Message {
         text: "This is a trial. Events will look like this.".into(),
         link: rule.web.clone(),
         event: None,
+        scene: None,
         picture: None,
         urgent: false,
         details: json!({}),
@@ -68,8 +79,12 @@ pub struct Rules {
     known: Option<Vec<Notify>>,
     /// When a rule was last used for a camera.
     told: HashMap<(String, String), i64>,
+    /// The same for what other programs say: the rule, the camera and the text.
+    rung: HashMap<(String, String, String), i64>,
     /// Troubles that have been reported, with the first moment they were seen.
     troubles: BTreeMap<String, Trouble>,
+    /// Why recordings are not copied to another place.
+    uncopied: Option<String>,
 }
 
 /// What the analysis says about itself and about each camera.
@@ -96,7 +111,7 @@ fn wants(rule: &Notify, event: &Event) -> bool {
     }
     any(&rule.cameras, &event.camera)
         && any(&rule.objects, &event.object)
-        && (rule.zones.is_empty() || event.zones.iter().any(|z| rule.zones.contains(z)))
+        && event.passed(&rule.came_from, &rule.zones)
 }
 
 /// Which of these events, the oldest first, would have been told. Whether
@@ -180,6 +195,39 @@ impl Rules {
         messages
     }
 
+    /// Messages about moments that another program has marked. Whoever is seen there
+    /// at that time is told as well.
+    pub fn marked(
+        &mut self,
+        now_ms: i64,
+        config: &Config,
+        mode: &Mode,
+        follower: &Follower,
+        marks: &[Bookmark],
+    ) -> Vec<Message> {
+        let mut messages = Vec::new();
+        // The longest pause is a day.
+        self.rung
+            .retain(|_, told_ms| now_ms - *told_ms < 86_400_000);
+        for mark in marks.iter().filter(|m| now_ms - m.end_ms < LATE_MS) {
+            let rules = config.notify.iter();
+            for rule in rules.filter(|r| r.enabled && r.wants_bookmark(&mark.text)) {
+                let here = rule.cameras.is_empty() || rule.cameras.contains(&mark.camera);
+                let wanted = rule.awake(mark.start_ms) && mode.lets(rule, mark.start_ms, now_ms);
+                let what = (rule.name.clone(), mark.camera.clone(), mark.text.clone());
+                #[allow(clippy::cast_possible_truncation, reason = "checked in config")]
+                let pause = (rule.pause_s * 1000.0) as i64;
+                let soon = self.rung.get(&what).is_some_and(|t| now_ms - t < pause);
+                if !here || !wanted || soon {
+                    continue;
+                }
+                self.rung.insert(what, now_ms);
+                messages.push(rung(rule, mark, seen_at(follower, mark), config));
+            }
+        }
+        messages
+    }
+
     /// An error of a disk is over at once and only remembered. Whoever was told
     /// before the program started again is not told a second time, except when the
     /// disk fails again.
@@ -195,6 +243,11 @@ impl Rules {
         } else if at_ms >= begun_ms && known.is_some_and(|t| t.since_ms == ASSUMED) {
             self.troubles.remove(FAILING);
         }
+    }
+
+    /// What has been wrong for a while with the copies in another place.
+    pub fn copies_fail(&mut self, why: Option<String>) {
+        self.uncopied = why;
     }
 
     /// Messages about cameras, the recorder and the detection that stopped or work
@@ -221,6 +274,14 @@ impl Rules {
             text: failing_disk.unwrap_or_default().to_owned(),
         };
         broken.push((failing, failing_disk.is_some()));
+        let uncopied = Broken {
+            key: UNCOPIED.into(),
+            camera: None,
+            title: "Recordings are not copied to the other place".into(),
+            again: "Recordings are copied to the other place again".into(),
+            text: self.uncopied.clone().unwrap_or_default(),
+        };
+        broken.push((uncopied, self.uncopied.is_some()));
         let mut messages = Vec::new();
         let mut tell = |title: &str, text: &str, b: &Broken, over: bool| {
             let rules = config.notify.iter().filter(|r| r.enabled && r.troubles);
@@ -235,6 +296,10 @@ impl Rules {
                     text: text.to_owned(),
                     link: linked(rule, &link),
                     event: None,
+                    // What is in front of the camera says more than words.
+                    scene: (b.camera.clone())
+                        .filter(|c| !over && view_of(c) == b.key)
+                        .map(|c| (c, now_ms - RECORDED_MS)),
                     picture: None,
                     urgent: !over,
                     details: json!({ "trouble": { "camera": b.camera, "over": over } }),
@@ -263,7 +328,9 @@ impl Rules {
             let mut names = cameras.iter().map(|(name, _)| name);
             // Time in which nobody looked does not count as time without detection.
             let unwatched = |name: &String| {
-                trouble.reported && detects(config, name) && unwatched_of(name) == *key
+                trouble.reported
+                    && detects(config, name)
+                    && (unwatched_of(name) == *key || view_of(name) == *key)
             };
             key == PROBLEM
                 || broken.iter().any(|(b, _)| b.key == *key)
@@ -280,6 +347,7 @@ const PROBLEM: &str = "disk";
 
 /// A disk that still works.
 const FAILING: &str = "failing disk";
+const UNCOPIED: &str = "copies";
 /// The analysis as a whole.
 const DETECTION: &str = "detection";
 
@@ -294,6 +362,10 @@ fn trouble_of(camera: &str) -> String {
 
 fn unwatched_of(camera: &str) -> String {
     format!("detection {camera}")
+}
+
+fn view_of(camera: &str) -> String {
+    format!("view {camera}")
 }
 
 fn broken(
@@ -387,19 +459,47 @@ fn unwatched(
         };
         let watched = status.is_some_and(|s| s.state == DetectState::Running);
         all.push((broken, !watched));
+        // Without pictures nobody knows what it shows.
+        if !watched {
+            continue;
+        }
+        let covered = Broken {
+            key: view_of(name),
+            camera: Some(name.clone()),
+            title: format!("{title} may be covered or turned"),
+            again: format!("{title} shows what it usually does again"),
+            text: "Its picture is unlike all that it has shown before. If it should be like this, \
+                   say so on the page of the camera."
+                .into(),
+        };
+        let unusual = status.is_some_and(|s| s.unusual_ms.is_some());
+        all.push((covered, unusual));
     }
     all
 }
 
-fn linked(rule: &Notify, place: &str) -> Option<String> {
+pub(crate) fn linked(rule: &Notify, place: &str) -> Option<String> {
     let web = rule.web.as_deref()?.trim_end_matches('/');
     Some(format!("{web}/{place}"))
+}
+
+/// Who or what it was, as well as it is known.
+fn name_of(event: &Event) -> String {
+    let known = &event.recognised;
+    let name = known.name.clone().or_else(|| known.plate_name.clone());
+    name.unwrap_or_else(|| title(event.object))
 }
 
 fn about(rule: &Notify, event: &Event, config: &Config) -> Message {
     let camera = camera_title(config, &event.camera);
     let time = rule.time_of_day(event.start_ms);
-    let mut seen = match event.zones.as_slice() {
+    let mut zones: Vec<&str> = Vec::new();
+    for zone in &event.zones {
+        if !zones.contains(&zone.as_str()) {
+            zones.push(zone);
+        }
+    }
+    let mut seen = match zones.as_slice() {
         [] => format!("Seen at {time}."),
         zones => format!("Seen at {time} in {}.", zones.join(", ")),
     };
@@ -407,8 +507,7 @@ fn about(rule: &Notify, event: &Event, config: &Config) -> Message {
     if let Some(plate) = &known.plate {
         seen = format!("{seen} Number plate {plate}.");
     }
-    let name = known.name.clone().or_else(|| known.plate_name.clone());
-    let name = name.unwrap_or_else(|| title(event.object));
+    let name = name_of(event);
     let text = match &event.description {
         Some(d) => format!("{} {seen}", d.text),
         None => seen,
@@ -426,9 +525,55 @@ fn about(rule: &Notify, event: &Event, config: &Config) -> Message {
             &format!("#camera/{}/{}", event.camera, event.start_ms),
         ),
         event: Some(event.id),
+        scene: None,
         picture: None,
         urgent: false,
         details: json!({ "event": details }),
+    }
+}
+
+/// Whoever was there at that moment. A person rings rather than a parked car.
+fn seen_at<'a>(follower: &'a Follower, mark: &Bookmark) -> Option<&'a Event> {
+    let near = |e: &&Event| {
+        e.camera == mark.camera
+            && e.start_ms <= mark.end_ms + NEAR_MS
+            && e.last_ms >= mark.start_ms - NEAR_MS
+    };
+    let events = follower.open.values().filter(|f| !doubted(f));
+    events
+        .map(|f| &f.event)
+        .filter(near)
+        .max_by_key(|e| (e.object == config::Object::Person, e.last_ms, e.id))
+}
+
+fn rung(rule: &Notify, mark: &Bookmark, seen: Option<&Event>, config: &Config) -> Message {
+    let camera = camera_title(config, &mark.camera);
+    let what = match mark.text.as_str() {
+        "" => "Something",
+        text => text,
+    };
+    let mut text = format!("At {}", rule.time_of_day(mark.start_ms));
+    if let Some(source) = &mark.source {
+        text = format!("{text}, reported by {source}");
+    }
+    text.push('.');
+    if let Some(event) = seen {
+        text = format!("{text} Seen there: {}.", name_of(event));
+    }
+    let mut details = serde_json::to_value(mark).unwrap_or_default();
+    if let Some(details) = details.as_object_mut() {
+        details.insert("camera_title".into(), camera.clone().into());
+    }
+    Message {
+        rule: rule.clone(),
+        title: format!("{what} at {camera}"),
+        text,
+        link: linked(rule, &format!("#camera/{}/{}", mark.camera, mark.start_ms)),
+        event: seen.map(|e| e.id),
+        scene: Some((mark.camera.clone(), mark.start_ms)),
+        picture: None,
+        urgent: false,
+        details: json!({ "bookmark": details }),
     }
 }
 
@@ -558,6 +703,23 @@ mod tests {
     }
 
     #[test]
+    fn coming_in_is_told_and_going_out_is_not() {
+        let rule = "zones = [\"Drive\"]\ncame_from = [\"Street\"]";
+        let went = |id, zones: &[&str]| Event {
+            zones: zones.iter().map(|z| (*z).to_owned()).collect(),
+            ..event(id, T0)
+        };
+        let mut f = Fixture::new(rule, false);
+        for zones in [&["Street"][..], &["Drive"], &["Drive", "Street"]] {
+            put(&mut f.db, went(1, zones));
+            assert_eq!(f.look(T0 + 1000), [], "{zones:?}");
+        }
+        put(&mut f.db, went(2, &["Street", "Steps", "Drive", "Street"]));
+        let messages = f.look(T0 + 2000);
+        assert_eq!(messages[0].text, "Seen at 21:30 in Street, Steps, Drive.");
+    }
+
+    #[test]
     fn an_event_that_goes_on_can_still_enter_a_zone() {
         let mut f = Fixture::new("zones = [\"Drive\"]", false);
         let state = |end_ms, zones: &[&str]| Event {
@@ -616,6 +778,49 @@ mod tests {
         assert_eq!(look(500, 400, State::Waiting), [""; 0]);
         let works = "Front gate is recorded again";
         assert_eq!(look(510, 510, State::Recording), [works]);
+    }
+
+    #[test]
+    fn a_covered_camera_is_told_with_a_picture() {
+        let mut f = Fixture::new("troubles = true", false);
+        let mut look = |after_s: i64, state, unusual: bool| {
+            let now = T0 + after_s * 1000;
+            let recorder = RecorderStatus {
+                heartbeat_ms: now,
+                ..Default::default()
+            };
+            let status = CameraStatus {
+                state: State::Recording,
+                ..Default::default()
+            };
+            let analyzer = AnalyzerStatus {
+                heartbeat_ms: now,
+                ..Default::default()
+            };
+            let gate = DetectStatus {
+                state,
+                unusual_ms: unusual.then_some(T0),
+                ..Default::default()
+            };
+            let seen = (analyzer, BTreeMap::from([("gate".to_owned(), gate)]));
+            let cameras = [("gate".to_owned(), status)];
+            let told = (f.rules).troubles(now, &f.config, &recorder, &cameras, Some(&seen), None);
+            told.into_iter()
+                .map(|m| (m.title, m.scene.map(|(_, ms)| ms)))
+                .collect::<Vec<_>>()
+        };
+        use DetectState::{Running, Waiting};
+        assert_eq!(look(0, Running, false), []);
+        assert_eq!(look(10, Running, true), []);
+        let covered = "Front gate may be covered or turned".to_owned();
+        let scene = Some(T0 + 130_000 - RECORDED_MS);
+        assert_eq!(look(130, Running, true), [(covered, scene)]);
+        assert_eq!(look(300, Running, true), []);
+        // Without pictures nobody knows, so nothing is over.
+        assert_eq!(look(310, Waiting, true), []);
+        assert_eq!(look(320, Running, true), []);
+        let again = "Front gate shows what it usually does again".to_owned();
+        assert_eq!(look(330, Running, false), [(again, None)]);
     }
 
     #[test]
@@ -688,6 +893,31 @@ mod tests {
         assert_eq!(titles(told), ["Detection works again at Front gate"]);
         // Whoever does without detection hears nothing about it.
         assert_eq!(look(900, on, None), []);
+    }
+
+    #[test]
+    fn copies_that_fail_are_told() {
+        let mut f = Fixture::new("troubles = true", false);
+        let mut look = |after_s: i64, why: Option<&str>| {
+            let now = T0 + after_s * 1000;
+            let recorder = RecorderStatus {
+                heartbeat_ms: now,
+                ..Default::default()
+            };
+            f.rules.copies_fail(why.map(str::to_owned));
+            let told = f.rules.troubles(now, &f.config, &recorder, &[], None, None);
+            told.into_iter()
+                .map(|m| (m.title, m.text))
+                .collect::<Vec<_>>()
+        };
+        let why = Some("the server cannot be reached");
+        assert_eq!(look(0, why), []);
+        let told = look(130, why);
+        assert_eq!(told[0].0, "Recordings are not copied to the other place");
+        assert_eq!(Some(told[0].1.as_str()), why);
+        assert_eq!(look(200, why), []);
+        let again = "Recordings are copied to the other place again";
+        assert_eq!(look(210, None), [(again.to_owned(), String::new())]);
     }
 
     #[test]
@@ -1040,5 +1270,84 @@ mod tests {
             "The recorder has no problem any more",
         ];
         assert_eq!(look(370, 370, None), both);
+    }
+
+    fn ring(text: &str, at_ms: i64) -> Bookmark {
+        Bookmark {
+            id: 7,
+            camera: "gate".into(),
+            start_ms: at_ms,
+            end_ms: at_ms,
+            text: text.into(),
+            source: Some("Front door".into()),
+        }
+    }
+
+    impl Fixture {
+        fn ring(&mut self, now_ms: i64, mark: Bookmark) -> Vec<Message> {
+            let (config, mode) = (&self.config, &self.mode);
+            let (follower, marks) = (&self.follower, [mark]);
+            self.rules.marked(now_ms, config, mode, follower, &marks)
+        }
+    }
+
+    #[test]
+    fn a_bell_tells_who_is_at_the_door() {
+        let mut f = Fixture::new("events = false\nbookmarks = true", false);
+        let mut car = event(1, T0);
+        car.object = Object::Car;
+        car.last_ms = T0 + 5000;
+        put(&mut f.db, car);
+        put(&mut f.db, event(2, T0));
+        assert_eq!(f.look(T0 + 1000), []);
+        let told = f.ring(T0 + 3000, ring("Doorbell", T0 + 3000));
+        assert_eq!(told.len(), 1);
+        assert_eq!(told[0].title, "Doorbell at Front gate");
+        assert_eq!(
+            told[0].text,
+            "At 21:30, reported by Front door. Seen there: Person."
+        );
+        assert_eq!(told[0].event, Some(2));
+        let link = format!("http://nvr:8080/#camera/gate/{}", T0 + 3000);
+        assert_eq!(told[0].link.as_deref(), Some(link.as_str()));
+        assert_eq!(told[0].json()["bookmark"]["text"], "Doorbell");
+        // Long after that nobody is seen there any more.
+        let later = T0 + 70_000;
+        let told = f.ring(later, ring("Doorbell", later));
+        assert_eq!((told.len(), told[0].event), (1, None));
+        assert!(!told[0].text.contains("Seen"), "{}", told[0].text);
+        assert_eq!(told[0].scene, Some(("gate".into(), later)));
+    }
+
+    #[test]
+    fn a_bell_is_heard_only_where_and_when_it_is_wanted() {
+        let mut f = Fixture::new("bookmarks = true\ncameras = [\"gate\"]", false);
+        assert_eq!(f.ring(T0, ring("Doorbell", T0)).len(), 1);
+        // The same again within the pause, but something else is told.
+        assert_eq!(f.ring(T0 + 40_000, ring("Doorbell", T0 + 40_000)), []);
+        assert_eq!(f.ring(T0 + 41_000, ring("Alarm", T0 + 41_000)).len(), 1);
+        assert_eq!(f.ring(T0 + 60_000, ring("Doorbell", T0 + 60_000)).len(), 1);
+        let yard = Bookmark {
+            camera: "yard".into(),
+            ..ring("Doorbell", T0)
+        };
+        assert_eq!(f.ring(T0, yard), []);
+        assert_eq!(f.ring(T0 + 900_000, ring("Late", T0)), []);
+        f.mode.quiet_until_ms = T0 + 1_000_000;
+        assert_eq!(f.ring(T0 + 900_000, ring("Quiet", T0 + 900_000)), []);
+        for (rule, told) in [
+            ("bookmarks = true\nfrom = \"22:00\"\nto = \"06:00\"", 0),
+            ("bookmarks = true\nenabled = false", 0),
+            ("bookmarks = true\nbookmark_texts = [\"Water\"]", 0),
+            (
+                "bookmarks = true\nbookmark_texts = [\"Water\", \" bell\"]",
+                1,
+            ),
+            ("bookmark_texts = [\"Bell\"]", 0),
+            ("", 0),
+        ] {
+            let mut f = Fixture::new(rule, false);
+            assert_eq!(f.ring(T0, ring("Bell", T0)).len(), told, "{rule}");
+        }
     }
 }

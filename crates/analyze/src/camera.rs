@@ -17,6 +17,7 @@ use tracing::{info, warn};
 use crate::motion::{Gate, Verdict};
 use crate::queue::{FrameQueue, Item, Pace, Slate};
 use crate::state::CameraState;
+use crate::thumbnail::Raw;
 use crate::track::Taken;
 
 /// About five seconds of video; more would only be late.
@@ -282,6 +283,12 @@ impl Eye {
                             last_motion = Some(now);
                             self.state.update(|s| s.motion_ms = receive::now_ms());
                         }
+                        let stretch = watch.as_ref().and_then(|w: &Watch| w.stretch);
+                        let stretch = stretch.unwrap_or(1.0);
+                        for asked in self.state.asked() {
+                            // Whoever asked may have given up.
+                            let _ = asked.try_send(Raw::of(&picture.image, stretch)?);
+                        }
                         let within = |since: Option<Instant>, time| {
                             since.is_some_and(|s: Instant| now - s < time)
                         };
@@ -295,10 +302,7 @@ impl Eye {
                                 image: picture.image,
                                 taken,
                                 received,
-                                stretch: watch
-                                    .as_ref()
-                                    .and_then(|w: &Watch| w.stretch)
-                                    .unwrap_or(1.0),
+                                stretch,
                             }));
                         } else {
                             self.state.update(|s| s.quiet += 1);

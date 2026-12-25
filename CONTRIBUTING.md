@@ -35,10 +35,12 @@ A change that improves one at the cost of an earlier one will not be accepted.
 | `crates/gpu` | decoding, scaling and models on the graphics card; the only place with `unsafe` |
 | `crates/analyze` | motion, detection, following objects |
 | `crates/search`, `crates/recognise` | searching by description; number plates and faces |
-| `crates/notify`, `crates/onvif`, `crates/import` | messages and MQTT; finding and turning cameras; settings of Frigate |
+| `crates/notify`, `crates/onvif`, `crates/import` | messages and MQTT; finding and turning cameras and what they notice themselves; settings of Frigate |
+| `crates/copies` | copies of recordings in another place |
 | `crates/api`, `crates/machine`, `web` | HTTP interface; how busy the computer is; pages in Svelte |
 | `crates/testkit`, `testbed` | [simulated cameras, faults and measurements](testbed/README.md) |
 | `models` | export of models and measuring of their accuracy; the only Python |
+| `docs/api.md` | what other programs can ask for; tested against the program |
 | `docs/adr`, `docs/reports` | decisions and their reasons; what was measured |
 
 `nvr record`, `nvr analyze` and `nvr api` are one program and three processes. They meet only in databases and files, so

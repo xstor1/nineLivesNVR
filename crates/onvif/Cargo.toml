@@ -17,6 +17,7 @@ getrandom = "0.4"
 http-auth = { version = "0.1", default-features = false, features = ["digest-scheme"] }
 jiff = "0.2"
 roxmltree = "0.21"
+serde = { version = "1", features = ["derive"] }
 sha1 = "0.10"
 ureq = { version = "3.3", default-features = false }
 url = "2"

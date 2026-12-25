@@ -34,6 +34,7 @@ import {
   timeText,
   update,
   visits,
+  zonesBefore,
 } from "./events.ts";
 
 const at = (day: number, h: number, m = 0) => new Date(2026, 11, day, h, m).getTime();
@@ -70,11 +71,20 @@ test("a visit is called after those who were recognised", () => {
   assert.equal(parseChoice("person=unknown").person, "unknown");
 });
 
+test("somebody can only come from another zone of the same camera", () => {
+  const cameras = [{ detect: { zones: ["street", "yard"] } }, { detect: { zones: ["cellar"] } }, { detect: null }];
+  assert.deepEqual(zonesBefore(cameras, ["yard"]), ["street"]);
+  assert.deepEqual(zonesBefore(cameras, []), []);
+  assert.equal(parseChoice("from=street").from, undefined);
+  assert.equal(choiceQuery({ objects: [], cameras: [], zone: "yard", from: "street" }, 0), "zone=yard&came_from=street");
+});
+
 test("a choice survives the address", () => {
   const choice = {
     objects: ["person" as const, "dog" as const],
     cameras: ["gate", "yard"],
     zone: "back yard",
+    from: "street",
     day: at(5, 0),
     until: at(7, 0),
     hours: [22 * 60, 6 * 60 + 30] as [number, number],
@@ -91,7 +101,7 @@ test("a choice survives the address", () => {
   const address = choiceAddress(choice);
   assert.equal(
     address,
-    "?text=caf%C3%A9+%26+dog&spot=gate@1700&like=7,9&unlike=8&object=person,dog&camera=gate,yard&zone=back+yard&day=2026-12-05&until=2026-12-07&hours=22:00-06:30&long=10&sure=1&person=3&plate=1AB",
+    "?text=caf%C3%A9+%26+dog&spot=gate@1700&like=7,9&unlike=8&object=person,dog&camera=gate,yard&zone=back+yard&from=street&day=2026-12-05&until=2026-12-07&hours=22:00-06:30&long=10&sure=1&person=3&plate=1AB",
   );
   assert.deepEqual(parseChoice(address.slice(1)), choice);
   assert.equal(choiceAddress({ objects: [], cameras: [] }), "");

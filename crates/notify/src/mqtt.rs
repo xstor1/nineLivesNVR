@@ -5,7 +5,11 @@
 //! | `status` | `online` or `offline`, also after a crash |
 //! | `mode` | `home` or `away`, as switched on the page |
 //! | `events` | JSON for each event that began, ended, goes on, was described or recognised |
+//! | `bookmarks` | JSON for each moment that a camera or another program has marked |
+//! | `CAMERA/doorbell` | JSON whenever the bell of the camera rings |
+//! | `CAMERA/noticed` | JSON whenever the camera itself notices something else |
 //! | `CAMERA/recording` | `ON` or `OFF` |
+//! | `CAMERA/unusual` | `ON` if it may be covered or turned, otherwise `OFF` |
 //! | `CAMERA/OBJECT` | how many are there now |
 //! | `CAMERA/picture` | JPEG of the last event |
 //! | `CAMERA/last` | JSON: what the last event was, in words |
@@ -18,7 +22,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use config::{Config, Mqtt, Object};
+use config::{Config, Mqtt, OWN_EVENT_SOURCE, Object, OwnEvent};
+use events::{Bookmark, DetectStatus};
 use index::{CameraStatus, State};
 use rumqttc::{AsyncClient, ConnectionError, Event, LastWill, MqttOptions, Packet, QoS};
 use serde::{Deserialize, Serialize};
@@ -38,6 +43,8 @@ const FILE: &str = "mqtt.json";
 
 /// How many objects are there now, by camera.
 type Present = BTreeMap<(String, Object), usize>;
+/// What the analysis says about each camera.
+type Seen = BTreeMap<String, DetectStatus>;
 type Topics = BTreeMap<String, Vec<u8>>;
 type Last = HashMap<String, (i64, i64)>;
 
@@ -188,7 +195,7 @@ impl Link {
         config: &Config,
         mode: &Mode,
         present: &Present,
-        cameras: &[(String, CameraStatus)],
+        (cameras, seen): (&[(String, CameraStatus)], &Seen),
         news: &[News],
         pictures: &HashMap<i64, Vec<u8>>,
     ) {
@@ -201,7 +208,7 @@ impl Link {
             self.kept.values_mut().for_each(Vec::clear);
         }
         let topic = self.settings.topic.clone();
-        let mut states = states(&topic, config, present, cameras);
+        let mut states = states(&topic, config, present, cameras, seen);
         states.insert(format!("{topic}/mode"), mode.name().into());
         if self.settings.discovery {
             states.extend(discovery(&topic, config));
@@ -257,6 +264,26 @@ impl Link {
 }
 
 impl Link {
+    /// Tells about moments that a camera or another program has marked just now. They are
+    /// not kept: whoever comes later must not think that the bell rings.
+    pub fn marked(&self, config: &Config, marks: &[Bookmark]) {
+        if self.error().is_some() {
+            return;
+        }
+        let told = marks
+            .iter()
+            .flat_map(|m| rung(&self.settings.topic, config, m));
+        for (name, content) in told {
+            let content = content.to_string();
+            let sent = self
+                .client
+                .try_publish(name, QoS::AtLeastOnce, false, content);
+            if sent.is_err() {
+                warn!("too many MQTT messages wait, one is dropped");
+            }
+        }
+    }
+
     fn remember(&mut self) {
         let same = self.kept.len() == self.remembered.topics.len()
             && self.kept.keys().all(|k| self.remembered.topics.contains(k));
@@ -331,6 +358,27 @@ fn told(config: &Config, News { what, event }: &News) -> Value {
     })
 }
 
+/// What is told about a marked moment: to all, and as an event of the camera if it was the
+/// camera that noticed it.
+fn rung(topic: &str, config: &Config, mark: &Bookmark) -> Vec<(String, Value)> {
+    let Some(camera) = config.cameras.iter().find(|c| c.name == mark.camera) else {
+        return Vec::new();
+    };
+    let all = json!({ "camera_title": camera.title, "bookmark": mark });
+    let mut told = vec![(format!("{topic}/bookmarks"), all)];
+    let by_camera = mark.source.as_deref() == Some(OWN_EVENT_SOURCE);
+    let mut own = camera.own_events.iter().flat_map(|own| &own.wanted);
+    if let Some(what) = own.find(|w| by_camera && w.text() == mark.text) {
+        let (name, kind) = match what {
+            OwnEvent::Doorbell => ("doorbell", json!("ring")),
+            other => ("noticed", json!(other)),
+        };
+        let event = json!({ "event_type": kind, "start_ms": mark.start_ms });
+        told.push((format!("{topic}/{}/{name}", camera.name), event));
+    }
+    told
+}
+
 /// Objects that are looked for on each camera.
 fn looked_for(config: &Config) -> impl Iterator<Item = (&config::Camera, Object)> {
     let cameras = config.cameras.iter().filter(|_| config.detect.enabled);
@@ -340,17 +388,31 @@ fn looked_for(config: &Config) -> impl Iterator<Item = (&config::Camera, Object)
     })
 }
 
+/// Cameras that somebody would notice to be covered.
+fn with_views(config: &Config) -> impl Iterator<Item = &config::Camera> {
+    let cameras = config.cameras.iter().filter(|_| config.detect.enabled);
+    cameras.filter(|c| c.watches_view())
+}
+
 fn states(
     topic: &str,
     config: &Config,
     present: &Present,
     cameras: &[(String, CameraStatus)],
+    seen: &Seen,
 ) -> Topics {
     let mut states = Topics::from([(format!("{topic}/status"), b"online".to_vec())]);
     for (name, status) in cameras {
         let recording = status.state == State::Recording;
         let text = if recording { "ON" } else { "OFF" };
         states.insert(format!("{topic}/{name}/recording"), text.into());
+    }
+    for camera in with_views(config) {
+        let unusual = seen
+            .get(&camera.name)
+            .is_some_and(|s| s.unusual_ms.is_some());
+        let text = if unusual { "ON" } else { "OFF" };
+        states.insert(format!("{topic}/{}/unusual", camera.name), text.into());
     }
     for (camera, object) in looked_for(config) {
         let count = present.get(&(camera.name.clone(), object)).unwrap_or(&0);
@@ -390,6 +452,26 @@ fn discovery(topic: &str, config: &Config) -> Topics {
             "state_topic": format!("{base}/recording"),
         });
         add("binary_sensor", camera, "recording", recording);
+        let own = camera.own_events.iter().flat_map(|own| &own.wanted);
+        let (bell, others): (Vec<&OwnEvent>, Vec<&OwnEvent>) =
+            own.partition(|w| **w == OwnEvent::Doorbell);
+        if !bell.is_empty() {
+            let bell = json!({
+                "name": "Doorbell",
+                "device_class": "doorbell",
+                "event_types": ["ring"],
+                "state_topic": format!("{base}/doorbell"),
+            });
+            add("event", camera, "doorbell", bell);
+        }
+        if !others.is_empty() {
+            let noticed = json!({
+                "name": "Noticed by the camera",
+                "event_types": others,
+                "state_topic": format!("{base}/noticed"),
+            });
+            add("event", camera, "noticed", noticed);
+        }
         if camera.detect.is_some() && config.detect.enabled {
             let picture = json!({
                 "name": "Last event",
@@ -406,6 +488,15 @@ fn discovery(topic: &str, config: &Config) -> Topics {
             });
             add("sensor", camera, "last", last);
         }
+    }
+    for camera in with_views(config) {
+        let unusual = json!({
+            "name": "Covered or turned",
+            "device_class": "problem",
+            "entity_category": "diagnostic",
+            "state_topic": format!("{topic}/{}/unusual", camera.name),
+        });
+        add("binary_sensor", camera, "unusual", unusual);
     }
     for (camera, object) in looked_for(config) {
         let presence = json!({
@@ -462,6 +553,7 @@ mod tests {
                 "homeassistant/binary_sensor/ninelives/gate_cat/config",
                 "homeassistant/binary_sensor/ninelives/gate_person/config",
                 "homeassistant/binary_sensor/ninelives/gate_recording/config",
+                "homeassistant/binary_sensor/ninelives/gate_unusual/config",
                 "homeassistant/image/ninelives/gate_picture/config",
                 "homeassistant/sensor/ninelives/gate_last/config",
                 "homeassistant/sensor/ninelives/mode/config",
@@ -471,6 +563,43 @@ mod tests {
         assert_eq!(person["state_topic"], "ninelives/gate/person");
         assert_eq!(person["device"]["name"], "Front gate");
         assert_eq!(person["unique_id"], "ninelives_gate_person");
+    }
+
+    #[test]
+    fn the_bell_of_a_camera_rings_in_home_assistant() {
+        let mut config = config(1883);
+        let with = "[storage]\nrecordings='/r'\ndata='/d'\n[[camera]]\nname='gate'\n\
+                    main='rtsp://10.0.0.1/a'\nown_events=['doorbell','person','line']\n";
+        let with = Config::parse(with, |_| None).unwrap();
+        config.cameras = with.cameras.clone();
+        let topics = discovery("ninelives", &config);
+        let read = |what: &str| -> Value {
+            let name = format!("homeassistant/event/ninelives/gate_{what}/config");
+            serde_json::from_slice(&topics[&name]).unwrap()
+        };
+        assert_eq!(read("doorbell")["event_types"], json!(["ring"]));
+        assert_eq!(read("noticed")["event_types"], json!(["person", "line"]));
+        let mark = |camera: &str, text: &str, source: &str| Bookmark {
+            id: 7,
+            camera: camera.into(),
+            start_ms: T0,
+            end_ms: T0,
+            text: text.into(),
+            source: Some(source.into()),
+        };
+        let told = |mark: Bookmark| rung("ninelives", &config, &mark);
+        let bell = told(mark("gate", "Doorbell", OWN_EVENT_SOURCE));
+        assert_eq!(bell[0].0, "ninelives/bookmarks");
+        assert_eq!(bell[0].1["bookmark"]["text"], "Doorbell");
+        // Where Home Assistant was told to listen, and with a type it knows.
+        assert_eq!(json!(bell[1].0), read("doorbell")["state_topic"]);
+        assert_eq!(bell[1].1["event_type"], "ring");
+        let line = told(mark("gate", "Line crossed", OWN_EVENT_SOURCE));
+        assert_eq!(json!(line[1].0), read("noticed")["state_topic"]);
+        assert_eq!(line[1].1["event_type"], "line");
+        // Another program has marked it, so no camera noticed it.
+        assert_eq!(told(mark("gate", "Doorbell", "Alarm")).len(), 1);
+        assert!(told(mark("gone", "Doorbell", OWN_EVENT_SOURCE)).is_empty());
     }
 
     #[test]
@@ -503,12 +632,12 @@ mod tests {
         without.cameras = left.cloned().collect();
         let topic = "ninelives";
         let mut kept: HashMap<String, Vec<u8>> = HashMap::new();
-        kept.extend(states(topic, &with, &Present::new(), &[]));
+        kept.extend(states(topic, &with, &Present::new(), &[], &Seen::new()));
         kept.extend(discovery(topic, &with));
         kept.insert("ninelives/gate/picture".into(), b"JPEG".to_vec());
         kept.insert("ninelives/attic/picture".into(), b"JPEG".to_vec());
         let now = |config: &Config| {
-            let mut now = states(topic, config, &Present::new(), &[]);
+            let mut now = states(topic, config, &Present::new(), &[], &Seen::new());
             now.extend(discovery(topic, config));
             now
         };
@@ -566,6 +695,11 @@ mod tests {
             ..Default::default()
         };
         let cameras = [("gate".to_owned(), status)];
+        let turned = DetectStatus {
+            unusual_ms: Some(T0),
+            ..Default::default()
+        };
+        let seen = Seen::from([("gate".to_owned(), turned)]);
         let pictures = HashMap::from([(1, b"JPEG!".to_vec())]);
         let mode = Mode {
             away: true,
@@ -578,7 +712,7 @@ mod tests {
                 &config,
                 &mode,
                 &follower.present(),
-                &cameras,
+                (&cameras, &seen),
                 &news,
                 &pictures,
             );
@@ -594,13 +728,20 @@ mod tests {
                 &config,
                 &mode,
                 &follower.present(),
-                &cameras,
+                (&cameras, &seen),
                 &news,
                 &pictures,
             );
             let kept = |name: &str| link.kept.get(name).map(Vec::as_slice);
             assert_eq!(kept("ninelives/gate/person"), Some(b"1".as_slice()));
             assert_eq!(kept("ninelives/gate/cat"), Some(b"0".as_slice()));
+            let mark = Bookmark {
+                camera: "gate".into(),
+                text: "Water".into(),
+                ..Bookmark::default()
+            };
+            link.marked(&config, &[mark]);
+            assert!(!link.kept.contains_key("ninelives/bookmarks"));
             tokio::time::sleep(Duration::from_millis(300)).await;
         });
         // The next start knows what is there, but not at another broker.
@@ -618,9 +759,12 @@ mod tests {
             "ninelives/statusonline",
             "ninelives/modeaway",
             "ninelives/gate/recordingON",
+            "ninelives/gate/unusualON",
             "ninelives/gate/pictureJPEG!",
             "ninelives/gate/last{",
             "\"type\":\"new\"",
+            "ninelives/bookmarks{",
+            "\"text\":\"Water\"",
         ] {
             let found = all.contains(part);
             assert!(found, "{part} missing");

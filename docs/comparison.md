@@ -51,6 +51,9 @@ repository, so anybody can repeat it.
 | [Motion in a part of the picture](https://docs.frigate.video/usage/review) | recordings are read again when somebody asks; a list of times | written down while recording, so the answer comes at once, but only for the time since then; every time with its picture |
 | When something came or was gone | the same search | a search of its own that halves the time again and again: some dozens of pictures for a day; a change of light is left out |
 | [Rights for single cameras](https://docs.frigate.video/configuration/authentication) | roles with lists of cameras | a list of cameras for each person who only watches |
+| [Events from other programs](https://docs.frigate.video/integrations/api/create-event-events-camera-name-label-create-post) | with a login that may change everything | with a key for each program, which only adds bookmarks unless it may read as well |
+| What cameras notice themselves (doorbell, wired contact) | not found in its documentation; another program can pass it on | asked for by ONVIF, becomes a bookmark and a message |
+| Copies of recordings in another place | none; [scripts of others](https://github.com/blakeblackshear/frigate/discussions/4315) | those with events and bookmarks, seconds after they were made, by WebDAV |
 | Licence | MIT | Apache-2.0 |
 
 ## What Frigate has and Ninelives does not
@@ -58,7 +61,7 @@ repository, so anybody can repeat it.
 | | |
 |---|---|
 | Other hardware for detection | the largest difference; nothing is planned before NVIDIA works for weeks |
-| Integration for Home Assistant | sensors, the last picture and what happened in words come over MQTT; no live view there, no recordings and no switches |
+| Integration for Home Assistant | sensors, the last picture, what happened in words and the bell of a camera come over MQTT, and live video with its *Generic Camera*; no recordings there and no switches |
 | Talking through the camera, WebRTC | |
 | [Recognising sounds](https://docs.frigate.video/configuration/audio_detectors) and transcription | sound is only recorded |
 | [Following with a camera that turns](https://docs.frigate.video/configuration/autotracking) | turning by hand and saved positions exist |
@@ -74,8 +77,9 @@ repository, so anybody can repeat it.
 - Playing the same moment on several cameras in full size with a row of events for each, where the times without events are
   left out and the camera that sees something becomes large by itself. Frigate has
   [a grid of all cameras](https://docs.frigate.video/usage/review) with one time and marks those with motion.
-- Webhooks for single rules, and messages when a camera has not been recorded for two minutes, when detection has stopped or
-  when Linux reports errors of a disk. A sign of life for an outside service, which notices that the whole computer is gone.
+- Webhooks for single rules, and messages when a camera has not been recorded for two minutes, was covered or turned, when detection
+  has stopped or when Linux reports errors of a disk. A sign of life for an outside service, which notices that the whole computer is gone.
 - An update that does not record goes back to the version before by itself.
+- A copy of the settings beside the recordings, which the installation offers after the system disk broke.
 - Detection of a recording disk that is not mounted, before the system disk fills up.
 - Recording that carries on with the last good settings if there is a mistake in the file.

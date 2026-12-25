@@ -2,7 +2,7 @@
 
 use anyhow::{Context, Result};
 use events::Area;
-use gpu::Colour;
+use gpu::{Colour, Image};
 use jpeg_encoder::{ColorType, Encoder};
 use recognise::{Photo, Scene};
 
@@ -35,6 +35,16 @@ pub struct Raw {
 }
 
 impl Raw {
+    pub fn of(image: &Image, stretch: f32) -> Result<Self> {
+        Ok(Self {
+            width: image.width,
+            height: image.height,
+            colour: image.colour,
+            stretch,
+            data: image.download()?,
+        })
+    }
+
     /// Brightness and both colour differences at a place given in pixels.
     fn sample(&self, x: f32, y: f32) -> [f32; 3] {
         let plane = |start: usize, step: usize, width: usize, height: usize, x: f32, y: f32| {
@@ -124,9 +134,13 @@ pub fn close(raw: &Raw, area: &Area) -> Result<[Vec<u8>; 2]> {
 }
 
 /// Everything the camera sees, in its own shape.
+pub fn whole(raw: &Raw, longest: f32) -> Result<Vec<u8>> {
+    let all = [0.0, 0.0, raw.width as f32, raw.height as f32];
+    compress(raw, all, longest)
+}
+
 pub fn scene(raw: &Raw) -> Result<Vec<u8>> {
-    let whole = [0.0, 0.0, raw.width as f32, raw.height as f32];
-    compress(raw, whole, LONGEST_SIDE)
+    whole(raw, LONGEST_SIDE)
 }
 
 /// The object with some space around it, relative to its size, for looking closely.

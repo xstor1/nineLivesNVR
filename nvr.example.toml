@@ -7,12 +7,22 @@ data = "/data"              # databases, preferably on an SSD
 exports = "/exports"        # parts of recordings that are kept for good
 # Recordings stay as long as there is space, then the oldest are overwritten.
 min_free_gb = 50            # always leave this free
+# backup = false            # no copy of settings, names and events beside the recordings
 # max_gb = 2000             # recordings may take no more than this
 # keep_days = 14            # delete them once they are older; 0 keeps only those below
 # keep_events_days = 60     # those with events may stay longer
 # keep_motion_days = 30     # those with motion, too
 # before_event_s = 5        # how much stays before and after them
 # after_event_s = 5
+
+# If somebody takes the computer away: recordings with events and bookmarks are
+# copied to another place by WebDAV, for example to Nextcloud or a NAS.
+# [copies]
+# url = "https://nas.example/dav/cameras"
+# username = "nvr"
+# password = "change me"
+# keep_days = 30            # older copies are deleted there
+# max_mbit = 100            # no faster than this
 
 [api]
 listen = "127.0.0.1:8080"
@@ -63,11 +73,15 @@ listen = "127.0.0.1:8080"
 # url = "https://ntfy.sh/a-long-secret-topic"   # whoever knows it can read the messages
 # format = "ntfy"           # or "json" for a webhook
 # objects = ["person"]      # also cameras = [...] and zones = [...]
+# came_from = ["Street"]    # with zones: only who was in this one before
 # when = "away"            # or "home"; switched in the menu of the page
 # from = "22:00"            # only at these hours
 # to = "06:00"
 # timezone = "Europe/Prague"
+# bookmarks = true          # also when a doorbell or another program marks a moment
+# bookmark_texts = ["Doorbell"]   # only those that are called like this
 # troubles = true           # also when a camera, the recording or detection fails
+# daily = "07:00"           # and once a day, what happened since the day before
 # web = "http://192.168.1.5:8080"               # opened from the message
 
 # A computer without power cannot tell anybody. This address is asked for every
@@ -94,6 +108,12 @@ password = "change me"      # or password_env = "GATE_PASSWORD"
 # transport = "udp"
 # sound = true              # record sound, too. The camera has to send it as AAC
 # ptz_port = 80             # the camera can turn and takes orders by ONVIF here
+# What the camera notices itself and tells by ONVIF becomes a bookmark: doorbell, person,
+# vehicle, animal, motion, line, area, sound, input, covered.
+# own_events = ["doorbell", "input"]
+# own_events_port = 8000    # port of ONVIF; otherwise ptz_port or 80
+# onvif_username = "nvr"    # if the camera keeps users of their own for ONVIF
+# onvif_password = "change me"
 # keep_days = 30            # or "auto"; also keep_events_days and keep_motion_days
 
 # Detection on this camera only. Areas are lists of points [x, y], measured from
@@ -103,6 +123,7 @@ password = "change me"      # or password_env = "GATE_PASSWORD"
 # objects = ["person", "dog"]
 # min_scores = { person = 0.7 }
 # recognise = false         # no number plates and faces on this camera
+# watch_view = false        # do not tell when it is covered or turned
 # only_zones = true         # ignore objects that were in no zone
 # masks = [                 # never look here, such as at a road or a flag
 #   [[0.0, 0.0], [1.0, 0.0], [1.0, 0.2], [0.0, 0.25]],

@@ -3,6 +3,8 @@
 import type { ObjectName } from "./events.ts";
 import type { Rule } from "./messages.ts";
 import type { Patch } from "./setup.ts";
+import { size } from "./storage.ts";
+import { when } from "./time.ts";
 
 /** "auto" or a number of days. */
 export type Keep = "auto" | number;
@@ -16,6 +18,7 @@ export interface Values {
     after_event_s?: number;
     min_free_gb?: number;
     max_gb?: number;
+    backup?: boolean;
   };
   detect?: {
     enabled?: boolean;
@@ -34,7 +37,28 @@ export interface Values {
   alive?: { enabled?: boolean; host?: string };
   /** Of the password only that there is one. */
   mqtt?: { enabled?: boolean; server?: string; username?: string; password?: true; topic?: string; discovery?: boolean };
+  /** The same holds for this password. */
+  copies?: { enabled?: boolean; url?: string; username?: string; password?: true; keep_days?: number; max_mbit?: number };
 }
+
+/** How it goes with the copies in another place. */
+export interface Copies {
+  /** The end of the last recording that was copied since the program started. */
+  time_ms: number | null;
+  error: string | null;
+  /** Something could be written there. */
+  works: boolean;
+  bytes: number;
+  oldest_ms: number | null;
+}
+
+/** The copy of settings, names and events on the disk with the recordings. */
+export interface Backup {
+  time_ms: number | null;
+  error: string | null;
+  same_disk: boolean;
+}
+
 export interface General {
   /** What is set. Everything else follows the defaults. */
   values: Values;
@@ -42,7 +66,10 @@ export interface General {
     storage: Required<Omit<NonNullable<Values["storage"]>, "max_gb">> & { max_gb: number | null };
     detect: { enabled: boolean; objects: ObjectName[]; min_score: number | null; fps: number; motion_threshold: number; min_size: number; keep_days: number };
     mqtt: { topic: string };
+    copies: { keep_days: number; max_mbit: number };
   };
+  copies: Copies | null;
+  backup: Backup | null;
   messages: Rule[];
   notices: {
     /** What became of the last message, by name. */
@@ -67,6 +94,7 @@ export interface GeneralForm {
   after: string;
   free: string;
   most: string;
+  backup: boolean;
   detect: boolean;
   objects: ObjectName[];
   sure: string;
@@ -93,6 +121,13 @@ export interface GeneralForm {
   mqttPassword: string;
   topic: string;
   discovery: boolean;
+  copies: boolean;
+  copiesUrl: string;
+  copiesUser: string;
+  /** Empty means that the known one stays. */
+  copiesPassword: string;
+  copiesKeep: string;
+  copiesSpeed: string;
 }
 
 const percent = (score: number | undefined): string => (score === undefined ? "" : String(Math.round(score * 100)));
@@ -101,7 +136,7 @@ export const daysText = (keep: Keep | null | undefined): string =>
   keep === undefined || keep === null || keep === "auto" ? "" : String(keep);
 
 export function formOfGeneral({ values, defaults }: General): GeneralForm {
-  const { storage = {}, detect = {}, search = {}, recognise = {}, describe = {}, alive = {}, mqtt = {} } = values;
+  const { storage = {}, detect = {}, search = {}, recognise = {}, describe = {}, alive = {}, mqtt = {}, copies = {} } = values;
   const text = (value: number | undefined, usual: number) => String(value ?? usual);
   return {
     keep: daysText(storage.keep_days),
@@ -111,6 +146,7 @@ export function formOfGeneral({ values, defaults }: General): GeneralForm {
     after: text(storage.after_event_s, defaults.storage.after_event_s),
     free: text(storage.min_free_gb, defaults.storage.min_free_gb),
     most: storage.max_gb === undefined ? "" : String(storage.max_gb),
+    backup: storage.backup ?? defaults.storage.backup,
     detect: detect.enabled ?? defaults.detect.enabled,
     objects: detect.objects ?? defaults.detect.objects,
     sure: percent(detect.min_score),
@@ -133,6 +169,12 @@ export function formOfGeneral({ values, defaults }: General): GeneralForm {
     mqttPassword: "",
     topic: mqtt.topic ?? defaults.mqtt.topic,
     discovery: mqtt.discovery ?? true,
+    copies: (copies.enabled ?? true) && Boolean(copies.url),
+    copiesUrl: copies.url ?? "",
+    copiesUser: copies.username ?? "",
+    copiesPassword: "",
+    copiesKeep: text(copies.keep_days, defaults.copies.keep_days),
+    copiesSpeed: text(copies.max_mbit, defaults.copies.max_mbit),
   };
 }
 
@@ -153,6 +195,8 @@ export function wrongIn(form: GeneralForm, general?: General): string | undefine
     ["The change that counts as motion", form.threshold, 2, 200, false],
     ["The smallest size", form.size, 0, 90, false],
     ["The days in the list of events", form.known, 0.01, 36500, false],
+    ["The days for copies", form.copiesKeep, 0.01, 36500, false],
+    ["The speed for copies", form.copiesSpeed, 0.1, 10000, false],
   ];
   for (const [name, text, least, most, optional] of amounts) {
     if (optional && text.trim() === "") continue;
@@ -163,6 +207,7 @@ export function wrongIn(form: GeneralForm, general?: General): string | undefine
   if (form.describe && !form.server.trim()) return "Enter the address of the language model, or turn descriptions off.";
   if (form.alive && !form.aliveUrl.trim() && !general?.values.alive?.host) return "Enter the address for the sign of life, or turn it off.";
   if (form.mqtt && !form.broker.trim()) return "Enter the address of the MQTT broker, or turn MQTT off.";
+  if (form.copies && !form.copiesUrl.trim()) return "Enter the address for the copies, or turn them off.";
   return undefined;
 }
 
@@ -187,6 +232,7 @@ export function patchOfGeneral(form: GeneralForm, general: General): Patch {
   set("storage", "after_event_s", "after", amount(defaults.storage.after_event_s));
   set("storage", "min_free_gb", "free", amount(defaults.storage.min_free_gb));
   set("storage", "max_gb", "most", amount());
+  set("storage", "backup", "backup", (on) => (on === defaults.storage.backup ? null : on));
   set("detect", "enabled", "detect", (on) => on);
   set("detect", "objects", "objects", (list) => list);
   set("detect", "min_score", "sure", score);
@@ -213,9 +259,26 @@ export function patchOfGeneral(form: GeneralForm, general: General): Patch {
   set("mqtt", "password", "mqttPassword", text);
   set("mqtt", "topic", "topic", (t) => (t.trim() === defaults.mqtt.topic ? null : text(t)));
   set("mqtt", "discovery", "discovery", (on) => on);
+  set("copies", "enabled", "copies", (on) => on);
+  set("copies", "url", "copiesUrl", text);
+  set("copies", "username", "copiesUser", text);
+  set("copies", "password", "copiesPassword", text);
+  set("copies", "keep_days", "copiesKeep", amount(defaults.copies.keep_days));
+  set("copies", "max_mbit", "copiesSpeed", amount(defaults.copies.max_mbit));
   // Without a name there is no password either.
-  if (patch.mqtt && "username" in patch.mqtt && !patch.mqtt.username) patch.mqtt.password = null;
+  for (const section of [patch.mqtt, patch.copies]) {
+    if (section && "username" in section && !section.username) section.password = null;
+  }
   return patch;
+}
+
+/** How it goes with the copies, in words. */
+export function copied({ time_ms, error, works, bytes, oldest_ms }: Copies, now: number): string {
+  const there = oldest_ms === null ? "" : ` ${size(bytes)} are there, the oldest recorded ${when(oldest_ms, now)}.`;
+  if (error) return `Not copied at the moment: ${error}. What is missing will follow, as long as it is still recorded here.${there}`;
+  if (!works) return "Trying the address …";
+  if (oldest_ms === null) return "It works. The first copy follows after the next event.";
+  return `${time_ms === null ? "It works." : `It works. The last copied recording ended ${when(time_ms, now)}.`}${there}`;
 }
 
 const about = (text: string): string => (read(text) === 1 ? "1 day" : `${text.trim()} days`);
@@ -241,4 +304,12 @@ export function meaning(form: Pick<GeneralForm, "keep" | "motion" | "events">): 
       : `Those with ${what} stay for ${about(days)}.`,
   );
   return [first, ...rest].join(" ");
+}
+
+/** In a sentence, how the copy beside the recordings is. */
+export function backedUp({ time_ms, error, same_disk }: Backup, now: number): string {
+  const last = time_ms === null ? "" : `Last copied ${when(time_ms, now)}.`;
+  if (error) return `This does not work: ${error}. ${last}`.trim();
+  if (same_disk) return `${last} It is on the same disk as the rest, so it does not help if that breaks.`.trim();
+  return last || "The first copy is being made.";
 }
