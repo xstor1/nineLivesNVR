@@ -17,4 +17,10 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - run: testbed/monitoring.py
+      - run: testbed/monitoring.py overview.png
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: overview
+          path: overview.png
+          if-no-files-found: ignore

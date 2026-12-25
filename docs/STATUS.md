@@ -521,6 +521,12 @@ title, and one that was lost during the trial was told with its gap, then as not
 164,000 entries for the 16 real cameras there, took a small script 0.8 seconds. The choice of the language model was tried with an imitated one.
 **Not tested:** a real phone, and a summary of a whole day.
 
+### Prometheus and Grafana
+
+On 25 December 2026 an overview and alerts were added in `monitoring`. `testbed/monitoring.py` lets a real Grafana (13.4.1) take the overview on GitHub's
+computers and asks every panel for its values, with invented measurements. `promtool` tries when each alert comes and when not. A test looks whether the
+program has all measurements that are asked for. **Not tested:** real cameras, for days, or in older versions. The limits of the alerts are chosen, not measured.
+
 ### Home Assistant
 
 Until 24 December 2026 the messages over MQTT were only tried with a broker. Then a real Home Assistant (2026.12.3) ran

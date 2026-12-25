@@ -468,6 +468,10 @@ It also shows in which half hours each camera lost packets. If some cameras lose
 what only they share, such as a switch or a wireless link, is then the first thing to look at.
 `http://localhost:8080/metrics` has the same for Prometheus; if there is a login, use a [key](#bookmarks-also-from-other-programs) that may read, or a name and password as `basic_auth`. The latter does not work for people who need a code from the phone.
 
+**Prometheus and Grafana**, if you run them already: the folder [`monitoring`](../monitoring) has what belongs into `prometheus.yml`, alerts such as a camera that is
+not recorded, and an overview. In Grafana open *Dashboards → New → Import*, choose `grafana.json` and then your Prometheus. The alerts are sent by
+the Alertmanager of Prometheus, not by Ninelives; its own [messages](#messages-to-your-phone) need none of this.
+
 ## When something does not work
 
 | | |

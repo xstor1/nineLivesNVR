@@ -1,15 +1,19 @@
 #!/usr/bin/env python3
 """Tries the files in `monitoring` with a real Prometheus and a real Grafana.
 
-    testbed/monitoring.py
+    testbed/monitoring.py [PICTURE.png]
 
+With a name it also saves how the overview looks, if Google Chrome is there.
 Needs Docker and the ports 3000, 9090 and 18090. It makes containers of its own and removes them at the end.
 The measurements are invented here; a test in `crates/api` looks whether the program has all of them.
 """
 
 import http.server
 import json
+import math
+import os
 import pathlib
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -30,10 +34,15 @@ began = time.time()
 
 def measured():
     passed = time.time() - began
-    lines = [f"{name} 1" for name in STATES]
-    for camera in ("gate", "yard"):
-        lines += [f'{name}{{camera="{camera}"}} 1' for name in OF_CAMERAS]
-        lines += [f'{name}{{camera="{camera}"}} {passed}' for name in COUNTERS]
+    wave = 1 + math.sin(passed / 5) / 3
+    values = {"nvr_recordings_free_bytes": 4e12, "nvr_gpu_memory_used_bytes": 7e8 * wave, "nvr_gpu_memory_bytes": 8e9}
+    values |= {"nvr_gpu_busy_ratio": wave / 4, "nvr_gpu_decoder_busy_ratio": wave / 3}
+    lines = [f"{name} {values.get(name, 1)}" for name in STATES]
+    for i, camera in enumerate(("gate", "yard")):
+        # One camera fails for a while.
+        states = {"nvr_camera_unusual": 0, "nvr_camera_recording": int(i == 0 or not 20 < passed < 30)}
+        lines += [f'{name}{{camera="{camera}"}} {states.get(name, 1)}' for name in OF_CAMERAS]
+        lines += [f'{name}{{camera="{camera}"}} {passed * (1e6 if "bytes" in name else 1) * (i + 1)}' for name in COUNTERS]
         lines += [f'nvr_detect_dropped_frames_total{{camera="{camera}",reason="late"}} {passed}']
     lines += [f'nvr_detection_stored_seconds_bucket{{le="{le}"}} {passed}' for le in ("0.5", "+Inf")]
     lines += [f'nvr_process_cpu_seconds_total{{process="record"}} {passed}', 'nvr_process_memory_bytes{process="record"} 1']
@@ -109,6 +118,10 @@ def main():
                     print("ok   " if right else "FAIL ", panel["title"], "" if right else str(answer)[:400], flush=True)
                     failures += not right
             failures += len(shown.get("panels", [])) < 15
+            if len(sys.argv) > 1 and shutil.which("google-chrome"):
+                page = f"{HOME}/d/ninelives?kiosk&from=now-2m&to=now&theme={os.environ.get('THEME', 'light')}"
+                look = ["google-chrome", "--headless=new", "--no-sandbox", "--window-size=1400,1900", "--virtual-time-budget=30000"]
+                subprocess.run([*look, f"--screenshot={sys.argv[1]}", page], check=True, capture_output=True, timeout=120)
         finally:
             subprocess.run(["docker", "rm", "-f", "try-prometheus", "try-grafana"], capture_output=True, check=False)
     print("Result:", "PASS" if not failures else f"FAIL ({failures})")
