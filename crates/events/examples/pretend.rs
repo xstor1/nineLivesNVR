@@ -2,7 +2,7 @@
 //!
 //! `pretend EVENTS_DB` makes an empty database, `pretend EVENTS_DB CAMERA MS_AGO TEXT PICTURE`
 //! adds a person with a description. For what comes one after the other:
-//! `EVENTS_DB begin CAMERA PICTURE` tells the number of a new event, `EVENTS_DB enter ID ZONE`
+//! `EVENTS_DB begin CAMERA PICTURE [OBJECT]` tells the number of a new event, `EVENTS_DB enter ID ZONE`
 //! lets it go into a zone, `EVENTS_DB kind ID OBJECT` makes something else of it,
 //! `EVENTS_DB back ID` lets it go on after its end, and `EVENTS_DB say ID TEXT yes|no` ends and describes it.
 
@@ -21,8 +21,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         change(&mut event);
         Ok(db.apply(&[Change::Event(event)])?)
     };
+    let mut object = Object::Person;
     let (camera, ago, text, picture) = match words[..] {
         ["begin", camera, picture] => (camera, "0", None, picture),
+        ["begin", camera, picture, name] => {
+            object = Object::from_name(name).ok_or("no such object")?;
+            (camera, "0", None, picture)
+        }
         ["enter", id, zone] => return change(id, &|e| e.zones.push(zone.into())),
         ["kind", id, name] => {
             let object = Object::from_name(name).ok_or("no such object")?;
@@ -41,7 +46,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let event = Event {
         id: now,
         camera: camera.into(),
-        object: Object::Person,
+        object,
         start_ms,
         last_ms: start_ms,
         end_ms: text.map(|_| start_ms),
