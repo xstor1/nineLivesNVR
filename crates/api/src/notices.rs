@@ -147,15 +147,12 @@ pub async fn run(app: Shared) {
         let mode = app.mode.now();
         // Before the events: if those cannot be read, a bell still rings.
         if !marks.is_empty() {
-            let mut told = {
+            let told = {
                 let mut memory = memory.lock().unwrap_or_else(PoisonError::into_inner);
                 let (follower, rules) = &mut *memory;
                 rules.marked(now_ms(), &config, &mode, follower, &marks)
             };
-            add_pictures(&app, &mut told).await;
-            for message in told {
-                app.notices.sender.queue(message, now_ms);
-            }
+            tell_with_pictures(&app, told, PICTURES_WITHIN).await;
         }
         let mut found = Found::default();
         if config.detect.enabled && config.storage.events_db().exists() {
@@ -189,27 +186,45 @@ pub async fn run(app: Shared) {
     }
 }
 
-/// Of whoever was seen at that moment, or else of the whole place. Without a picture it is still worth telling.
-async fn add_pictures(app: &Shared, messages: &mut [Message]) {
+/// All pictures together may take so long. Whoever waits for a message waits for all of
+/// them.
+const PICTURES_WITHIN: Duration = Duration::from_secs(5);
+
+/// The picture is of whoever was seen at that moment, or else of the whole place. Without
+/// one it is still worth telling.
+pub async fn tell_with_pictures(app: &Shared, messages: Vec<Message>, within: Duration) {
+    let until = tokio::time::Instant::now() + within;
     // Several people may hear about the same moment.
     let mut scenes = HashMap::new();
-    for message in messages.iter_mut().filter(|m| m.rule.picture) {
-        if let Some(event) = message.event {
-            let picture = app.events.query(move |db| db.thumbnail(event)).await;
-            message.picture = picture.ok().flatten();
+    for mut message in messages {
+        if message.rule.picture {
+            let add = add_picture(app, &mut message, &mut scenes);
+            let _ = tokio::time::timeout_at(until, add).await;
         }
-        let Some((camera, ms)) = message.scene.clone().filter(|_| message.picture.is_none()) else {
-            continue;
-        };
-        let scene = match scenes.entry((camera.clone(), ms)) {
-            Entry::Occupied(known) => known.into_mut(),
-            Entry::Vacant(place) => {
-                let taken = crate::picture::take(app, &camera, Some(ms), Some(SENT)).await;
-                place.insert(taken.ok().flatten())
-            }
-        };
-        message.picture.clone_from(scene);
+        app.notices.sender.queue(message, now_ms);
     }
+}
+
+async fn add_picture(
+    app: &Shared,
+    message: &mut Message,
+    scenes: &mut HashMap<(String, i64), Option<Vec<u8>>>,
+) {
+    if let Some(event) = message.event {
+        let picture = app.events.query(move |db| db.thumbnail(event)).await;
+        message.picture = picture.ok().flatten();
+    }
+    let Some((camera, ms)) = message.scene.clone().filter(|_| message.picture.is_none()) else {
+        return;
+    };
+    let scene = match scenes.entry((camera.clone(), ms)) {
+        Entry::Occupied(known) => known.into_mut(),
+        Entry::Vacant(place) => {
+            let taken = crate::picture::take(app, &camera, Some(ms), Some(SENT)).await;
+            place.insert(taken.ok().flatten())
+        }
+    };
+    message.picture.clone_from(scene);
 }
 
 /// How the detection is doing. Where it has never run, nobody misses it.

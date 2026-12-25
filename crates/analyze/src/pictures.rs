@@ -10,6 +10,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use events::DetectState;
 use serde::Deserialize;
 use serde_json::json;
 use tracing::{debug, warn};
@@ -23,6 +24,8 @@ use crate::thumbnail::{Raw, whole};
 const NEXT_WITHIN: Duration = Duration::from_secs(3);
 /// The web server asks at once, anything slower is broken.
 const PATIENCE: Duration = Duration::from_secs(2);
+/// After a crash.
+const PAUSE: Duration = Duration::from_secs(1);
 const LONGEST_QUESTION: u64 = 4096;
 /// A file is in the index when it is finished, and lasts ten seconds.
 const RECORDED_MS: i64 = 15_000;
@@ -48,15 +51,18 @@ impl Pictures {
         let stop: Arc<AtomicBool> = Arc::default();
         let asked_to_stop = stop.clone();
         let thread = crate::thread("pictures".into(), move || {
-            answer(&listener, &asked_to_stop, |wanted| match wanted.at {
-                Some(ms) => recording.picture(&wanted.camera, ms),
-                // Nobody decodes the video of a camera without detection.
-                None if state.cameras.iter().all(|c| c.name != wanted.camera) => {
-                    recording.picture(&wanted.camera, receive::now_ms() - RECORDED_MS)
-                }
-                None => Ok(next(&state, &wanted.camera)),
-            });
-            Ok(())
+            let work = || {
+                answer(&listener, &asked_to_stop, |wanted| match wanted.at {
+                    Some(ms) => recording.picture(&wanted.camera, ms),
+                    // Nobody decodes the video of a camera without detection.
+                    None if state.cameras.iter().all(|c| c.name != wanted.camera) => {
+                        recording.picture(&wanted.camera, receive::now_ms() - RECORDED_MS)
+                    }
+                    None => Ok(next(&state, &wanted.camera)),
+                });
+                Ok(())
+            };
+            crate::steady("taking pictures", &asked_to_stop, PAUSE, work, |_| ())
         })?;
         Ok(Self {
             stop,
@@ -77,6 +83,10 @@ impl Pictures {
 /// The next picture that is decoded anyway.
 fn next(state: &State, camera: &str) -> Option<Raw> {
     let camera = state.cameras.iter().find(|c| c.name == camera)?;
+    // Others wait for their pictures, too.
+    if camera.get().state != DetectState::Running {
+        return None;
+    }
     camera.ask().recv_timeout(NEXT_WITHIN).ok()
 }
 
@@ -190,6 +200,10 @@ mod tests {
         };
         assert!(next(&state, "yard").is_none());
         assert!(camera.asked().is_none());
+        // It sends nothing, so nobody waits for it.
+        assert!(next(&state, "gate").is_none());
+        assert!(camera.asked().is_none());
+        camera.update(|s| s.state = DetectState::Running);
         let eye = std::thread::spawn(move || {
             let asked = loop {
                 if let Some(asked) = camera.asked() {

@@ -70,6 +70,19 @@ impl Bookmarks {
         index::open_read_only(path).map(|conn| Self { conn })
     }
 
+    /// Whether the file is damaged, not just unavailable.
+    pub fn is_damaged(path: &Path) -> bool {
+        let look = || {
+            let db = Self::open_read_only(path)?;
+            let sql = "PRAGMA quick_check(1)";
+            db.conn.query_row(sql, [], |r| r.get::<_, String>(0))
+        };
+        match look() {
+            Ok(answer) => answer != "ok",
+            Err(e) => index::Index::is_corrupt(&e),
+        }
+    }
+
     /// Returns what is stored now, and whether it is a new one. The same text from the same source on the same
     /// camera, not more than `join_ms` away, makes the one before longer instead: a
     /// bell is pressed three times and a sensor reports again and again.

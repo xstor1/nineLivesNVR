@@ -958,6 +958,7 @@ pub async fn run(config: Config, watch: Watch, place: Place, web: PathBuf) -> Re
     tokio::spawn(settings::follow(app.clone(), watch));
     tokio::spawn(notices::run(app.clone()));
     tokio::spawn(notices::stay_alive(app.clone()));
+    tokio::spawn(bookmarks::stay_whole(app.clone()));
     tokio::spawn(home::run(app.clone()));
     let copied = app.clone();
     // Not one of the threads that are waited for at the end: the other place may be slow.
@@ -3146,6 +3147,49 @@ mod tests {
         assert_eq!(ask(eva, "DELETE", uri, json!(null)).await.0, 404);
         assert_eq!(ask(bell, "POST", marks, ring).await.0, 401);
         assert_eq!(ask(bell, "GET", "/api/cameras", json!(null)).await.0, 401);
+    }
+
+    #[tokio::test]
+    async fn damaged_bookmarks_do_not_stop_a_bell() {
+        let f = Fixture::new("");
+        let path = f.app.config().storage.bookmarks_db();
+        let ring = || json!({ "camera": "cam", "text": "Bell" });
+        assert_eq!(ask(&f, "POST", "/api/bookmarks", ring()).await.0, 200);
+        std::fs::write(&path, vec![0x55; 8192]).unwrap();
+        assert_eq!(ask(&f, "POST", "/api/bookmarks", ring()).await.0, 200);
+        let list = f.get("/api/bookmarks").await.body;
+        let list: serde_json::Value = serde_json::from_str(&list).unwrap();
+        assert_eq!(list["bookmarks"].as_array().unwrap().len(), 1);
+        // Somebody may still be able to save something from it.
+        assert!(path.with_file_name("bookmarks.db.damaged").exists());
+        assert!(!events::Bookmarks::is_damaged(&path));
+    }
+
+    #[tokio::test]
+    async fn nobody_waits_long_for_pictures() {
+        let f = Fixture::new("[[notify]]\nname='phone'\nurl='http://127.0.0.1:9/x'");
+        // The analysis takes the question and never answers.
+        let socket = f.app.config().storage.pictures_socket();
+        let _hangs = std::os::unix::net::UnixListener::bind(socket).unwrap();
+        let rule = f.app.config().notify[0].clone();
+        let message = |n: i64| notify::Message {
+            rule: config::Notify {
+                picture: true,
+                ..rule.clone()
+            },
+            title: "Alarm".into(),
+            text: String::new(),
+            link: None,
+            event: None,
+            scene: Some(("cam".into(), T0 + n)),
+            picture: None,
+            urgent: true,
+            details: json!(null),
+        };
+        let begun = std::time::Instant::now();
+        let within = Duration::from_millis(300);
+        notices::tell_with_pictures(&f.app, (0..20).map(message).collect(), within).await;
+        assert!(begun.elapsed() < Duration::from_secs(5));
     }
 
     #[tokio::test]

@@ -293,6 +293,20 @@ fn is_older(file: &Path, age: Duration) -> bool {
     changed.is_ok_and(|t| t.elapsed().is_ok_and(|e| e > age))
 }
 
+/// Makes room for a new database if this one is damaged. Whoever still has the old one
+/// open keeps it.
+pub fn put_aside(path: &Path) -> std::io::Result<()> {
+    for suffix in ["", "-wal", "-shm"] {
+        let from = PathBuf::from(format!("{}{suffix}", path.display()));
+        let to = PathBuf::from(format!("{}.damaged{suffix}", path.display()));
+        match std::fs::rename(&from, &to) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 pub fn open_read_only(path: &Path) -> Result<Connection> {
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let conn = Connection::open_with_flags(path, flags)?;
