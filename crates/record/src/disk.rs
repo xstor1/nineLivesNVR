@@ -44,17 +44,7 @@ pub fn open_index(path: &Path, root: &Path) -> Result<(Index, Vec<Segment>)> {
 
 /// Makes room for a new index. Whoever still has the old one open keeps it.
 pub fn put_aside(path: &Path) -> Result<()> {
-    for suffix in ["", "-wal", "-shm"] {
-        let from = PathBuf::from(format!("{}{suffix}", path.display()));
-        let to = PathBuf::from(format!("{}.damaged{suffix}", path.display()));
-        match fs::rename(&from, &to) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => {
-                return Err(e).context("cannot put the damaged index aside");
-            }
-            _ => {}
-        }
-    }
-    Ok(())
+    index::put_aside(path).context("cannot put the damaged index aside")
 }
 
 fn entries(dir: &Path) -> io::Result<Vec<PathBuf>> {
@@ -570,11 +560,11 @@ impl Retention {
     /// as something in them could be.
     fn unprotected(&mut self, segments: Vec<Segment>, now: i64) -> Vec<Segment> {
         let known = match self.known(&segments) {
-            Ok(known) => {
+            (known, None) => {
                 self.unknown = false;
                 Some(known)
             }
-            Err(e) => {
+            (_, Some(e)) => {
                 if !self.unknown {
                     warn!("cannot read events, recordings are kept without them: {e}");
                 }
@@ -592,20 +582,46 @@ impl Retention {
         left
     }
 
-    /// What happened while these were recorded, by camera. What somebody has marked is
-    /// as good as an event.
-    fn known(&self, segments: &[Segment]) -> events::Result<HashMap<String, Known>> {
+    /// Of these, what has the least in it as far as anybody knows. For when room is
+    /// needed and one of the databases cannot be read.
+    fn guessed(&self, segments: &[Segment], now: i64) -> Vec<Segment> {
+        let known = self.known(segments).0;
+        let nothing = Known::default();
+        let mut left = segments.to_vec();
+        left.retain(|s| {
+            let known = known.get(&s.camera).unwrap_or(&nothing);
+            !self.looks_old(s) && !self.rules.of(&s.camera).protects(s, Some(known), now)
+        });
+        left
+    }
+
+    /// What happened while these were recorded, by camera, and what is missing in it.
+    /// What somebody has marked is as good as an event.
+    fn known(&self, segments: &[Segment]) -> (HashMap<String, Known>, Option<events::Error>) {
         // The analysis may never have run, and nobody may have marked anything.
         let there = |path: &Path| !matches!(path.try_exists(), Ok(false));
         let (events, marked) = (
             self.rules.storage.events_db(),
             self.rules.storage.bookmarks_db(),
         );
-        let events = there(&events).then(|| Events::open_read_only(&events));
-        let marked = there(&marked).then(|| Bookmarks::open_read_only(&marked));
-        let (events, marked) = (events.transpose()?, marked.transpose()?);
+        let mut trouble = None;
+        let events = match there(&events).then(|| Events::open_read_only(&events)) {
+            Some(Err(e)) => {
+                trouble = Some(e);
+                None
+            }
+            other => other.and_then(Result::ok),
+        };
+        let marked = match there(&marked).then(|| Bookmarks::open_read_only(&marked)) {
+            Some(Err(e)) => {
+                trouble = Some(e);
+                None
+            }
+            other => other.and_then(Result::ok),
+        };
+        let mut found: HashMap<String, Known> = HashMap::new();
         if events.is_none() && marked.is_none() {
-            return Ok(HashMap::new());
+            return (found, trouble);
         }
         let mut times: HashMap<&str, (i64, i64)> = HashMap::new();
         for s in segments {
@@ -613,18 +629,24 @@ impl Retention {
             let all = times.entry(&s.camera).or_insert((from, to));
             *all = (all.0.min(from), all.1.max(to));
         }
-        times
-            .into_iter()
-            .map(|(camera, (from, to))| {
-                let known = events.as_ref().map(|e| e.known(camera, from, to));
-                let mut known = known.transpose()?.unwrap_or_default();
-                if let Some(marked) = &marked {
-                    known.events.extend(marked.times(camera, from, to)?);
+        for (camera, (from, to)) in times {
+            let mut known = Known::default();
+            match events.as_ref().map(|e| e.known(camera, from, to)) {
+                Some(Ok(seen)) => known = seen,
+                Some(Err(e)) => trouble = Some(e),
+                None => {}
+            }
+            match marked.as_ref().map(|m| m.times(camera, from, to)) {
+                Some(Ok(marks)) => {
+                    known.events.extend(marks);
                     known.events.sort_unstable();
                 }
-                Ok((camera.to_owned(), known))
-            })
-            .collect()
+                Some(Err(e)) => trouble = Some(e),
+                None => {}
+            }
+            found.insert(camera.to_owned(), known);
+        }
+        (found, trouble)
     }
 
     /// What should go first when there is no space: the oldest that nothing
@@ -647,6 +669,10 @@ impl Retention {
                 if self.unknown {
                     // Room is needed now, but the next time may know better, so
                     // nothing is passed over. Everything before was protected.
+                    if found.is_empty() {
+                        found = self.guessed(&page, now);
+                        self.leave_stuck(&mut found);
+                    }
                     if found.is_empty() {
                         found = page;
                         found.retain(|s| !self.looks_old(s));
@@ -1536,6 +1562,25 @@ mod tests {
         let mut r = f.retention(&limit(2));
         r.by_size(&mut f.index, now).unwrap();
         assert_eq!(f.starts("a"), [old(20), 0]);
+    }
+
+    #[test]
+    fn events_stay_the_last_to_go_if_only_the_bookmarks_are_damaged() {
+        let mut f = Fixture::new();
+        let old = |s: i64| s - 3 * DAY_S;
+        for s in [0, 10, 20, 30] {
+            f.file("a", T0 + old(s) * 1000, b"");
+        }
+        reconcile(&f.shared, &mut f.index, &[]).unwrap();
+        f.analysed(&[old(4), old(14)]);
+        fs::write(f.dir.path().join("bookmarks.db"), vec![0x55; 8192]).unwrap();
+        let max = (3 * f.index.total_bytes().unwrap() / 4) as f64 / GB;
+        let mut r = f.retention(&format!(
+            "keep_events_days=30\nbefore_event_s=0\nafter_event_s=0\nmax_gb={max}"
+        ));
+        r.by_size(&mut f.index, T0 + 60_000).unwrap();
+        assert!(r.unknown);
+        assert_eq!(f.starts("a"), [old(0), old(10), old(30)]);
     }
 
     #[test]

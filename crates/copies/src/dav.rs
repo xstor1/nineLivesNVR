@@ -11,6 +11,8 @@ use ureq::http::{Request, StatusCode};
 const TIMEOUT: Duration = Duration::from_secs(20);
 /// A server may take its time to store what it has got.
 const ANSWER: Duration = Duration::from_secs(60);
+/// A server that takes nothing for so long hangs.
+const STALLED: Duration = Duration::from_secs(20);
 /// Slower than this is as good as broken, in bytes per second.
 const SLOWEST: u64 = 20_000;
 /// Enough to see whether a directory is empty.
@@ -69,10 +71,15 @@ impl<R: Read> Read for Paced<'_, R> {
 
 impl Place {
     pub fn new(settings: &Copies) -> Self {
+        Self::with_patience(settings, STALLED)
+    }
+
+    fn with_patience(settings: &Copies, stalled: Duration) -> Self {
         let agent = ureq::Agent::config_builder()
             .timeout_connect(Some(TIMEOUT))
             .timeout_recv_response(Some(ANSWER))
             .timeout_recv_body(Some(TIMEOUT))
+            .timeout_per_write(Some(stalled))
             .http_status_as_error(false)
             .allow_non_standard_methods(true)
             .proxy(None)
@@ -270,6 +277,29 @@ fn unreachable(e: &ureq::Error) -> Trouble {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_server_that_hangs_is_noticed_soon() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        // It takes the connection, and nothing more.
+        let hangs = std::thread::spawn(move || listener.accept().unwrap());
+        let settings = Copies {
+            enabled: true,
+            url: format!("http://{address}"),
+            username: None,
+            password: None,
+            keep_days: 30.0,
+            max_mbit: 100_000.0,
+        };
+        let place = Place::with_patience(&settings, Duration::from_millis(300));
+        let begun = Instant::now();
+        let bytes = 200 << 20;
+        let result = place.put("a.mp4", bytes, || Ok(io::repeat(0)));
+        assert!(matches!(&result, Err(Trouble::Place(t)) if t.contains("in time")));
+        assert!(begun.elapsed() < Duration::from_secs(10));
+        drop(hangs.join().unwrap());
+    }
 
     #[test]
     fn an_empty_directory_is_known_by_its_list() {

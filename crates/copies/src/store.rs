@@ -88,6 +88,22 @@ impl Store {
         rows.collect()
     }
 
+    /// Other copies of this camera that begin in this time and have the same size.
+    pub fn alike(
+        &self,
+        (camera, start_ms, bytes): (&str, i64, i64),
+        near_ms: i64,
+    ) -> Result<Vec<(String, i64, i64)>> {
+        let sql = "SELECT camera, start_ms, bytes FROM copy
+                   WHERE camera = ? AND start_ms BETWEEN ? AND ? AND start_ms <> ? AND bytes = ?";
+        let mut statement = self.conn.prepare_cached(sql)?;
+        let (from, to) = (start_ms - near_ms, start_ms + near_ms);
+        let rows = statement.query_map(params![camera, from, to, start_ms, bytes], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })?;
+        rows.collect()
+    }
+
     pub fn any_between(&self, camera: &str, from_ms: i64, to_ms: i64) -> Result<bool> {
         let sql = "SELECT EXISTS (SELECT 1 FROM copy
                    WHERE camera = ? AND start_ms >= ? AND start_ms < ?)";

@@ -21,7 +21,13 @@ five minutes with a camera that rarely sends whole pictures. Otherwise
 somebody who stays for five minutes has five minutes to pull the plug.
 
 **After an outage the latest comes first.** Everything from the last 15 minutes is looked at every three seconds. Older times
-are looked at once, hour by hour, back to where everything was copied. What was deleted here in the meantime is lost.
+are looked at every five minutes, hour by hour, back to where everything was copied. A file that is not finished or cannot be
+copied holds this place for up to a day. What was deleted here in the meantime is lost.
+
+**One file that the server refuses does not stop the others.** If the server takes a small file right after that, it is about the
+recording, for example its size. It is tried again after 30 seconds, then after a minute and so on, and the page tells about it.
+
+**A moment that is marked later is copied as well**, as long as copies are kept, even if it is older than the first copy.
 
 **WebDAV**, because Nextcloud, many NAS and rented storage speak it, and it is HTTP: a server that is gone is an error after
 some seconds.
@@ -37,7 +43,8 @@ works. It reads no faster than `max_mbit`, because the disk is the one the recor
 
 **Copies are deleted after some days**, and earlier if the place is full: the oldest give way to newer ones. If that does not
 help, somebody else has filled it, and nothing more is given up. Only files that `copies.db` knows are deleted, and
-directories only when a list says that they are empty.
+directories only when a list says that they are empty. If the clock went forward by more than an hour, nothing is deleted because
+of its age for a day, as in the recorder.
 
 **It is told when it does not work**: on the page at once, and to phones that hear about failures after ten minutes.
 

@@ -1,7 +1,7 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::path::Path;
-use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering};
 
 use config::Secret;
 use events::{Area, Bookmark, Change, Event};
@@ -20,6 +20,8 @@ struct Server {
     refuses: Arc<AtomicU16>,
     /// So many files have space.
     room: Arc<AtomicU16>,
+    /// Anything larger is refused with 413.
+    largest: Arc<AtomicUsize>,
 }
 
 fn serve() -> Server {
@@ -28,7 +30,9 @@ fn serve() -> Server {
     let url = format!("http://{}/dav", listener.local_addr().unwrap());
     let refuses = Arc::new(AtomicU16::new(0));
     let room = Arc::new(AtomicU16::new(u16::MAX));
+    let largest = Arc::new(AtomicUsize::new(usize::MAX));
     let (dir, refused, space) = (root.path().to_owned(), refuses.clone(), room.clone());
+    let limit = largest.clone();
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let stream = stream.unwrap();
@@ -61,6 +65,8 @@ fn serve() -> Server {
                     && recordings(&dir).len() >= space.load(Ordering::Relaxed).into();
                 let refused = if full {
                     507
+                } else if body.len() > limit.load(Ordering::Relaxed) {
+                    413
                 } else {
                     refused.load(Ordering::Relaxed)
                 };
@@ -82,6 +88,7 @@ fn serve() -> Server {
         url,
         refuses,
         room,
+        largest,
     }
 }
 
@@ -147,8 +154,18 @@ impl Fixture {
 
     /// Files of ten seconds each.
     fn record(&mut self, camera: &str, from_ms: i64, count: i64) {
+        self.record_with(camera, from_ms, count, |_| ());
+    }
+
+    fn record_with(
+        &mut self,
+        camera: &str,
+        from_ms: i64,
+        count: i64,
+        change: impl Fn(&mut Segment),
+    ) {
         for n in 0..count {
-            let s = Segment {
+            let mut s = Segment {
                 camera: camera.into(),
                 start_ms: from_ms + n * 10_000,
                 duration_ms: 10_000,
@@ -160,12 +177,13 @@ impl Fixture {
                 done: true,
                 ..Segment::default()
             };
+            change(&mut s);
             self.index.save([&s]).unwrap();
             let file = s.path(&self.config.storage.recordings);
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();
             // It may have more at the end than what can be used.
             let mut content = s.start_ms.to_string().into_bytes();
-            content.resize(1024, b'v');
+            content.resize(s.bytes as usize + 24, b'v');
             std::fs::write(file, content).unwrap();
         }
     }
@@ -190,14 +208,20 @@ impl Fixture {
     }
 
     fn copier(&self, settings: Copies, now_ms: i64) -> Result<Copier, String> {
-        Copier::new(&self.config, settings, now_ms)
+        Copier::new(&self.config, settings, now_ms, Duration::ZERO)
     }
+}
+
+/// How long the program runs if the clock is right.
+fn up(copier: &Copier, now_ms: i64) -> Duration {
+    let (before, up) = copier.clock.before;
+    up + Duration::from_millis((now_ms - before).max(0).unsigned_abs())
 }
 
 /// Until there is nothing more to do.
 fn work(copier: &mut Copier, f: &Fixture, now_ms: i64) {
     let mut steps = 0;
-    while copier.step(&f.config, now_ms).unwrap() {
+    while copier.step(&f.config, now_ms, up(copier, now_ms)).unwrap() {
         steps += 1;
         assert!(steps < 10_000, "it never ends");
     }
@@ -253,7 +277,7 @@ fn what_matters_is_copied_as_it_is() {
 
     // It goes on, and only what is new is sent.
     server.refuses.store(500, Ordering::Relaxed);
-    assert_eq!(copier.step(&f.config, now), Ok(false));
+    assert_eq!(copier.step(&f.config, now, up(&copier, now)), Ok(false));
     server.refuses.store(0, Ordering::Relaxed);
     f.see("gate", T0 + 111_000, T0 + 128_000);
     work(&mut copier, &f, now);
@@ -273,13 +297,13 @@ fn after_an_outage_the_latest_comes_first_and_nothing_is_missing() {
         f.see("gate", start, start + 5_000);
     }
     let now = T0 + 4 * HOUR_MS + 120_000;
-    let error = copier.step(&f.config, now).unwrap_err();
+    let error = copier.step(&f.config, now, up(&copier, now)).unwrap_err();
     assert!(error.contains("503"), "{error}");
     drop(copier);
     server.refuses.store(0, Ordering::Relaxed);
     // The program was started again in the meantime.
     let mut copier = f.copier(settings(&server.url), now).unwrap();
-    copier.step(&f.config, now).unwrap();
+    copier.step(&f.config, now, up(&copier, now)).unwrap();
     let first = copied(&server, "gate");
     assert!(first.ends_with(&[4 * 3600 + 40, 4 * 3600 + 50, 4 * 3600 + 60]));
     assert!(first[0] > 2 * 3600, "{first:?}");
@@ -338,7 +362,8 @@ fn a_full_place_gives_up_the_oldest() {
     f.see("gate", T0 + 806_000, T0 + 807_000);
     server.refuses.store(507, Ordering::Relaxed);
     for _ in 0..5 {
-        let error = copier.step(&f.config, T0 + 820_000).unwrap_err();
+        let now = T0 + 820_000;
+        let error = copier.step(&f.config, now, up(&copier, now)).unwrap_err();
         assert_eq!(error, "there is no space left");
     }
     assert_eq!(copied(&server, "gate").len(), 11);
@@ -426,6 +451,177 @@ fn another_place_begins_with_nothing() {
         work(&mut copier, &f, now);
         assert_eq!(copied(server, "gate"), [0]);
     }
+}
+
+#[test]
+fn a_clock_that_runs_ahead_deletes_nothing_and_hides_nothing() {
+    let (server, mut f) = (serve(), Fixture::new());
+    f.record("gate", T0, 1);
+    f.see("gate", T0 + 6_000, T0 + 7_000);
+    let mut copier = f.copier(settings(&server.url), T0 + 20_000).unwrap();
+    work(&mut copier, &f, T0 + 20_000);
+    let minutes = |n: u64| Duration::from_secs(60 * n);
+    let year = 365 * DAY_MS;
+    for n in 1..9 {
+        let now = T0 + year + n * MINUTE_MS;
+        while copier.step(&f.config, now, minutes(n as u64)).unwrap() {}
+    }
+    assert_eq!(copied(&server, "gate"), [0]);
+    // It is right again, and something from an hour ago was missed.
+    f.record("gate", T0 + HOUR_MS, 1);
+    f.see("gate", T0 + HOUR_MS + 6_000, T0 + HOUR_MS + 7_000);
+    let now = T0 + 2 * HOUR_MS;
+    while copier.step(&f.config, now, minutes(120)).unwrap() {}
+    assert_eq!(copied(&server, "gate"), [0, 3600]);
+
+    // The same if the program begins with a wrong clock.
+    let mut copier = f.copier(settings(&server.url), T0 + year).unwrap();
+    while copier.step(&f.config, T0 + year, minutes(1)).unwrap() {}
+    assert_eq!(copied(&server, "gate"), [0, 3600]);
+    // After a day nobody doubts it any more.
+    let day = T0 + year + DAY_MS;
+    while copier.step(&f.config, day, minutes(1500)).unwrap() {}
+    assert_eq!(copied(&server, "gate"), [0; 0]);
+    // It was wrong after all.
+    f.record("gate", now, 1);
+    f.see("gate", now + 6_000, now + 7_000);
+    let later = now + HOUR_MS;
+    while copier.step(&f.config, later, minutes(1501)).unwrap() {}
+    assert_eq!(copied(&server, "gate").last(), Some(&7200));
+}
+
+#[test]
+fn a_file_that_is_finished_late_is_not_forgotten() {
+    let (server, mut f) = (serve(), Fixture::new());
+    let mut copier = f.copier(settings(&server.url), T0).unwrap();
+    work(&mut copier, &f, T0);
+    // The power went off while it was written.
+    f.record_with("gate", T0 + 10_000, 1, |s| s.done = false);
+    f.see("gate", T0 + 16_000, T0 + 17_000);
+    let now = T0 + HOUR_MS;
+    work(&mut copier, &f, now);
+    assert!(copied(&server, "gate").is_empty());
+    f.record("gate", T0 + 10_000, 1);
+    work(&mut copier, &f, now + 2 * SETTLE_EVERY_MS);
+    assert_eq!(copied(&server, "gate"), [10]);
+}
+
+#[test]
+fn a_file_that_the_server_refuses_holds_up_nobody() {
+    let (server, mut f) = (serve(), Fixture::new());
+    let mut copier = f.copier(settings(&server.url), T0).unwrap();
+    work(&mut copier, &f, T0);
+    f.record("gate", T0, 9);
+    f.record_with("gate", T0 + 50_000, 1, |s| s.bytes = 5000);
+    f.see("gate", T0 + 6_000, T0 + 84_000);
+    server.largest.store(4000, Ordering::Relaxed);
+    let now = T0 + HOUR_MS;
+    work(&mut copier, &f, now);
+    assert_eq!(copied(&server, "gate"), [0, 10, 20, 30, 40, 60, 70, 80]);
+    let said = copier.refusal().unwrap();
+    assert!(said.contains("(413)"), "{said}");
+    // It is tried again, but not all the time.
+    server.largest.store(usize::MAX, Ordering::Relaxed);
+    work(&mut copier, &f, now + 20_000);
+    assert_eq!(copied(&server, "gate").len(), 8);
+    work(&mut copier, &f, now + 2 * SETTLE_EVERY_MS);
+    assert_eq!(copied(&server, "gate").len(), 9);
+    assert_eq!(copier.refusal(), None);
+    assert_eq!(
+        copier.settled_ms,
+        now + 2 * SETTLE_EVERY_MS - SETTLED_MS,
+        "it goes on from there"
+    );
+}
+
+#[test]
+fn a_file_that_is_never_taken_is_given_up_after_a_day() {
+    let (server, mut f) = (serve(), Fixture::new());
+    let mut copier = f.copier(settings(&server.url), T0).unwrap();
+    f.record_with("gate", T0, 1, |s| s.bytes = 5000);
+    f.see("gate", T0 + 6_000, T0 + 7_000);
+    server.largest.store(4000, Ordering::Relaxed);
+    work(&mut copier, &f, T0 + HOUR_MS);
+    assert_eq!(copier.settled_ms, T0);
+    assert!(copier.refusal().is_some());
+    let now = T0 + 25 * HOUR_MS;
+    work(&mut copier, &f, now);
+    assert_eq!(copier.refusal(), None);
+    assert_eq!(copier.settled_ms, now - SETTLED_MS);
+}
+
+#[test]
+fn old_copies_go_even_if_no_new_one_can_be_made() {
+    let (server, mut f) = (serve(), Fixture::new());
+    f.record("gate", T0, 1);
+    f.see("gate", T0 + 6_000, T0 + 7_000);
+    let mut copier = f.copier(settings(&server.url), T0 + 20_000).unwrap();
+    work(&mut copier, &f, T0 + 20_000);
+    let now = T0 + 31 * DAY_MS;
+    f.record("gate", now - 20_000, 1);
+    f.see("gate", now - 14_000, now - 13_000);
+    server.refuses.store(503, Ordering::Relaxed);
+    let error = copier.step(&f.config, now, up(&copier, now)).unwrap_err();
+    assert!(error.contains("503"), "{error}");
+    assert!(copied(&server, "gate").is_empty());
+}
+
+#[test]
+fn an_old_moment_that_is_marked_now_is_copied_too() {
+    let (server, mut f) = (serve(), Fixture::new());
+    f.record("gate", T0, 6);
+    f.see("gate", T0 + 46_000, T0 + 47_000);
+    let now = T0 + 5 * HOUR_MS;
+    let mut copier = f.copier(settings(&server.url), now).unwrap();
+    work(&mut copier, &f, now);
+    assert!(copied(&server, "gate").is_empty(), "it was before");
+    let mut marks = Bookmarks::open(&f.config.storage.bookmarks_db()).unwrap();
+    let mark = Bookmark {
+        camera: "gate".into(),
+        start_ms: T0 + 16_000,
+        end_ms: T0 + 16_000,
+        text: "That was the parcel".into(),
+        ..Bookmark::default()
+    };
+    marks.add(&mark, 0).unwrap();
+    // Not the event that is as old.
+    work(&mut copier, &f, now + 3 * SETTLE_EVERY_MS);
+    assert_eq!(copied(&server, "gate"), [10, 20]);
+}
+
+#[test]
+fn events_are_copied_even_if_nobody_can_read_the_bookmarks() {
+    let (server, mut f) = (serve(), Fixture::new());
+    f.record("gate", T0, 1);
+    f.see("gate", T0 + 6_000, T0 + 7_000);
+    let marks = f.config.storage.bookmarks_db();
+    std::fs::write(&marks, vec![0x55; 8192]).unwrap();
+    let now = T0 + 20_000;
+    let mut copier = f.copier(settings(&server.url), now).unwrap();
+    work(&mut copier, &f, now);
+    assert_eq!(copied(&server, "gate"), [0]);
+    assert!(copier.refusal().unwrap().contains("marked"));
+    std::fs::remove_file(&marks).unwrap();
+    work(&mut copier, &f, now);
+    assert_eq!(copier.refusal(), None);
+}
+
+#[test]
+fn a_file_whose_time_was_corrected_is_there_once() {
+    let (server, mut f) = (serve(), Fixture::new());
+    f.record("gate", T0, 3);
+    f.see("gate", T0 - 60_000, T0 + 60_000);
+    let now = T0 + 40_000;
+    let mut copier = f.copier(settings(&server.url), now).unwrap();
+    work(&mut copier, &f, now);
+    assert_eq!(copied(&server, "gate"), [0, 10, 20]);
+    // The recorder found out that all of it began seven seconds earlier.
+    let old = f.index.between("gate", T0, T0 + 30_000).unwrap();
+    f.index.remove(&old).unwrap();
+    f.record("gate", T0 - 7_000, 3);
+    work(&mut copier, &f, now);
+    assert_eq!(copied(&server, "gate"), [-7, 3, 13]);
+    assert_eq!(copier.sum.0, 3000);
 }
 
 #[test]
