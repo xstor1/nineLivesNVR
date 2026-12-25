@@ -529,6 +529,10 @@ But a camera that was removed stayed there for good. This is corrected, also if 
 New are the last event in words and whether somebody is at home. The events are invented. **Not tested:** Home Assistant with
 real cameras, for days, or in an older version.
 
+The connection to the broker can be encrypted since 25 December 2026. The trial on GitHub connects to a real Mosquitto that way, with a certificate as
+people make them at home. Unit tests cover a wrong name, an expired, an unknown and a replaced certificate, and a broker that does not encrypt.
+**Not tested:** brokers on the internet, and others than Mosquitto.
+
 It can now show live video, too. Home Assistant takes the address, plays a test picture that go2rtc makes, and records it,
 in H.264 and in H.265 with sound.
 `ffmpeg` read both streams of a simulated 4K camera. Ten programs at once with the large stream needed 1 % of a processor and
