@@ -322,8 +322,8 @@ impl Known {
         self.faults.drain(..many);
     }
 
-    /// Why a disk should be looked at now.
-    fn failing(&self, now_ms: i64) -> Option<String> {
+    /// Why a disk should be looked at now, and since when.
+    fn failing(&self, now_ms: i64) -> Option<(i64, String)> {
         let last = self.faults.last()?;
         if now_ms - last.at_ms >= FAILING_MS {
             return None;
@@ -334,10 +334,11 @@ impl Known {
             Fault::Link => "sent something broken, often because of its cable",
             Fault::Files => "has an error in its file system",
         };
-        Some(format!(
+        let text = format!(
             "The disk with {} {what}. Copy what matters to another one and have it checked.",
             last.uses.join(", ")
-        ))
+        );
+        Some((last.at_ms, text))
     }
 
     fn add(&mut self, statuses: Statuses, values: Values) {
@@ -433,8 +434,8 @@ async fn statuses(app: &Shared) -> Statuses {
     }
 }
 
-/// Why a disk should be looked at, for a message.
-pub fn failing(app: &Shared) -> Option<String> {
+/// Why a disk should be looked at, for a message, with the time of the last error.
+pub fn failing(app: &Shared) -> Option<(i64, String)> {
     app.system.lock().failing(now_ms())
 }
 
@@ -696,7 +697,8 @@ mod tests {
             assert_eq!(known.failing(0), None);
             known.failed(1000, &["recordings", "exports"], vec![Fault::Timeout; 3]);
             known.failed(2000, &["data"], vec![]);
-            let text = known.failing(day).unwrap();
+            let (at_ms, text) = known.failing(day).unwrap();
+            assert_eq!(at_ms, 1000);
             assert!(text.starts_with("The disk with recordings, exports did not answer"));
             assert_eq!(known.failing(day + 1000), None);
             let shown = json!({ "count": 3, "last_ms": 1000, "kind": "timeout" });

@@ -203,7 +203,7 @@ recorded. **Not tested** with healthchecks.io, Uptime Kuma or a real power cut.
 The disk at home had three commands that it did not answer in time, and nobody was told. `nvr api` now reads the lists that
 Linux keeps about errors of SATA disks and of ext4, sends a message and shows it on the page *System*. Tested with invented
 lists; on the reference server it finds the list of the right disk. **Not tested** with an error that happens while it runs, and
-the names of errors other than a timeout come from the source of Linux.
+the names of errors other than a timeout were read out of the kernel module of Debian 13.
 
 ### What other recorders can do
 

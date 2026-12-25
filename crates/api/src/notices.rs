@@ -63,6 +63,7 @@ pub async fn run(app: Shared) {
     let mut every = tokio::time::interval(LOOK);
     every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut turn = 0_u32;
+    let begun_ms = now_ms();
     loop {
         every.tick().await;
         turn = turn.wrapping_add(1);
@@ -103,13 +104,16 @@ pub async fn run(app: Shared) {
             let failing = crate::system::failing(&app);
             let told = {
                 let mut memory = memory.lock().unwrap_or_else(PoisonError::into_inner);
+                if failing.as_ref().is_some_and(|f| f.0 < begun_ms) {
+                    memory.1.knows_of_the_failing_disk();
+                }
                 memory.1.troubles(
                     now_ms(),
                     &config,
                     &recorder,
                     &status,
                     detection.as_ref(),
-                    failing.as_deref(),
+                    failing.as_ref().map(|f| f.1.as_str()),
                 )
             };
             for message in told {

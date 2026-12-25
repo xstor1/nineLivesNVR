@@ -136,14 +136,17 @@ fn entry(line: &str) -> Option<(Stamp, String)> {
     Some((at, text.trim().to_owned()))
 }
 
-/// Others are no sign of a bad disk, such as a command that it does not know.
+/// One error can have several names, such as `DeviceError, MediaError`. Others are
+/// no sign of a bad disk, such as a command that it does not know.
 fn fault(text: &str) -> Option<Fault> {
-    match text {
-        "Timeout" => Some(Fault::Timeout),
-        "Media error" => Some(Fault::Media),
-        "ATA bus error" => Some(Fault::Link),
-        _ => None,
-    }
+    let has = |name| text.split(',').any(|part| part.trim() == name);
+    let names = [
+        ("MediaError", Fault::Media),
+        ("BusError", Fault::Link),
+        ("Timeout", Fault::Timeout),
+    ];
+    let known = names.into_iter().find(|(name, _)| has(name));
+    known.map(|(_, fault)| fault)
 }
 
 fn seconds(file: &Path) -> Option<u64> {
@@ -205,7 +208,7 @@ mod tests {
         sys.tell(3, OLD);
         let (mut faults, mut other) = (sys.faults(3), sys.faults(4));
         assert_eq!(faults.new_ones(), []);
-        let new = "[20813529.144000000]Media error\n[20813529.000000001]Device error\n";
+        let new = "[20813529.144000000]DeviceError, MediaError\n[20813529.000000001]DeviceError\n";
         sys.tell(3, &format!("[20813568.056000000]Timeout\n{new}{OLD}"));
         assert_eq!(faults.new_ones(), [Fault::Timeout, Fault::Media]);
         assert_eq!(faults.new_ones(), [], "told once");
@@ -237,7 +240,7 @@ mod tests {
         }
         sys.link("devices/virtual/block/dm-0", "dev/block/8:9");
         let mut faults = sys.faults(9);
-        sys.tell(4, "[5.000000000]ATA bus error\n");
+        sys.tell(4, "[5.000000000]BusError\n");
         assert_eq!(faults.new_ones(), [Fault::Link]);
         assert_eq!(sys.faults(77).new_ones(), [], "there is no such disk");
     }
