@@ -19,7 +19,7 @@ use retina::client::{
 use retina::codec::{CodecItem, ParametersRef};
 use sound::{Hearing, Together};
 use tokio::time::{sleep, timeout};
-use tracing::warn;
+use tracing::{debug, warn};
 
 pub use glance::{Glance, glance};
 pub use retina::codec::{AudioFrame, AudioParameters, FrameFormat, VideoFrame, VideoParameters};
@@ -163,10 +163,27 @@ fn explain(stream: &Stream, error: &retina::Error) -> Failure {
     Failure::Temporary(text)
 }
 
-/// Whether a single packet is at fault and the next one may be good again. The
-/// library tells this only in the text, where it names the packet.
-fn is_broken_packet(error: &retina::Error) -> bool {
-    error.to_string().lines().any(|l| l.starts_with("seq: "))
+/// What cannot go on after an error.
+#[derive(Debug, PartialEq)]
+enum Broken {
+    /// A packet with a part of the picture. The next one may be good again.
+    Packet,
+    /// Only a report about the stream. The pictures are not touched.
+    Report,
+    Connection,
+}
+
+/// The library tells this only in the text, where it names the packet. It can
+/// still read what follows, because the length of a packet stands before it.
+fn what_is_broken(error: &str) -> Broken {
+    let names = |what: &str| error.lines().any(|l| l.starts_with(what));
+    if names("seq: ") || error.starts_with("corrupt RTP header") {
+        Broken::Packet
+    } else if names("pkt: ") {
+        Broken::Report
+    } else {
+        Broken::Connection
+    }
 }
 
 /// The video track to receive, or why there is none.
@@ -413,8 +430,20 @@ impl Receiver<'_> {
                     continue;
                 }
                 Ok(Some(Ok(_))) => continue,
+                Ok(Some(Err(e))) if what_is_broken(&e.to_string()) == Broken::Report => {
+                    if tokio::time::Instant::now() >= deadline {
+                        return explain(self.stream, &e);
+                    }
+                    let text = e.to_string();
+                    let text = self.stream.redact(text.lines().next().unwrap_or_default());
+                    debug!(camera = %self.name, "left out a report that cannot be read: {text}");
+                    continue;
+                }
                 // Sound that never came may be of a kind that cannot be understood.
-                Ok(Some(Err(e))) if is_broken_packet(&e) && (sound.is_none() || heard) => {
+                Ok(Some(Err(e)))
+                    if what_is_broken(&e.to_string()) == Broken::Packet
+                        && (sound.is_none() || heard) =>
+                {
                     let now = tokio::time::Instant::now();
                     if broken == 0 {
                         deadline = deadline.min(now + BROKEN_TIMEOUT);

@@ -24,6 +24,10 @@ const OTHER: &[u8] = &[0x41, 0x9a, 0x11, 0x11];
 const NONSENSE: &[u8] = &[0xff, 0x11, 0x11, 0x11];
 /// Sent as an extension of the header that is longer than the packet.
 const RUINED: &[u8] = &[0x00, 0x00, 0xff, 0xff];
+/// Sent on the channel for reports, where it is none.
+const REPORT: &[u8] = &[0x80, 0xc8, 0xff, 0xff];
+/// Sent as it is, so nobody knows any more where the next packet begins.
+const TORN: &[u8] = &[0x00, 0x01, 0x02, 0x03, b'\r', b'\n', b'\r', b'\n'];
 
 /// Payload and whether it ends a picture.
 type Payload = (&'static [u8], bool);
@@ -32,6 +36,17 @@ async fn send(to: &mut OwnedWriteHalf, pictures: &[&[Payload]]) {
     let mut number = 0u16;
     for (i, picture) in (0u32..).zip(pictures) {
         for (payload, end) in *picture {
+            if *payload == TORN || *payload == REPORT {
+                let mut raw = Vec::new();
+                if *payload == REPORT {
+                    raw.extend([b'$', 1, 0, payload.len() as u8]);
+                }
+                raw.extend(*payload);
+                if to.write_all(&raw).await.is_err() {
+                    return;
+                }
+                continue;
+            }
             let mut packet = vec![b'$', 0];
             packet.extend((12 + payload.len() as u16).to_be_bytes());
             let extended = u8::from(*payload == RUINED) << 4;
@@ -167,6 +182,38 @@ async fn a_broken_packet_costs_one_picture_and_not_the_connection() {
     assert_eq!(connections.load(Ordering::Relaxed), 1);
 }
 
+/// A real camera sent one of these, and connecting again cost three seconds.
+#[tokio::test]
+async fn a_ruined_header_costs_one_picture_and_not_the_connection() {
+    const PICTURES: &[&[Payload]] = &[
+        &[(KEY, true)],
+        &[(OTHER, true)],
+        &[(RUINED, true)],
+        &[(OTHER, true)],
+        &[(KEY, true)],
+        &[(OTHER, true)],
+    ];
+    let (stream, connections) = camera(PICTURES).await;
+    let seen = receive(&stream, 5).await;
+    assert_eq!(seen.ended, Vec::<String>::new());
+    assert_eq!((seen.pictures, seen.broken), (5, 1));
+    assert_eq!(connections.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
+async fn a_report_that_cannot_be_read_costs_nothing() {
+    const PICTURES: &[&[Payload]] = &[
+        &[(KEY, true)],
+        &[(REPORT, false), (OTHER, true)],
+        &[(OTHER, true)],
+    ];
+    let (stream, connections) = camera(PICTURES).await;
+    let seen = receive(&stream, 3).await;
+    assert_eq!(seen.ended, Vec::<String>::new());
+    assert_eq!((seen.pictures, seen.broken), (3, 0));
+    assert_eq!(connections.load(Ordering::Relaxed), 1);
+}
+
 #[tokio::test]
 async fn nothing_but_broken_packets_is_a_reason_to_connect_again() {
     const PICTURES: &[&[Payload]] = &[&[(KEY, true)], &[(NONSENSE, true)], &[(NONSENSE, true)]];
@@ -184,7 +231,7 @@ async fn what_came_before_the_connection_broke_is_kept() {
         &[(KEY, true)],
         &[(OTHER, true)],
         &[(OTHER, true)],
-        &[(RUINED, true)],
+        &[(TORN, true)],
     ])
     .await;
     // The fourth one is the first of the next connection.
@@ -192,11 +239,7 @@ async fn what_came_before_the_connection_broke_is_kept() {
     assert_eq!(seen.pictures, 4);
     assert_eq!(connections.load(Ordering::Relaxed), 2);
     assert_eq!(seen.ended.len(), 1);
-    assert!(
-        seen.ended[0].contains("corrupt RTP header"),
-        "{:?}",
-        seen.ended
-    );
+    assert!(seen.ended[0].contains("framing error"), "{:?}", seen.ended);
 }
 
 /// A camera over UDP that goes away right after it was connected to. Returns the
