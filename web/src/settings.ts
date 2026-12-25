@@ -263,7 +263,9 @@ export function patchOfGeneral(form: GeneralForm, general: General): Patch {
   set("mqtt", "username", "mqttUser", text);
   set("mqtt", "password", "mqttPassword", text);
   set("mqtt", "encrypted", "mqttEncrypted", (on) => on || null);
-  set("mqtt", "certificate", "mqttCertificate", text);
+  // Its field is not to be seen then, and nobody could take back what is wrong in it.
+  if (form.mqttEncrypted) set("mqtt", "certificate", "mqttCertificate", text);
+  else if (before.mqttCertificate) (patch.mqtt ??= {}).certificate = null;
   set("mqtt", "topic", "topic", (t) => (t.trim() === defaults.mqtt.topic ? null : text(t)));
   set("mqtt", "discovery", "discovery", (on) => on);
   set("copies", "enabled", "copies", (on) => on);

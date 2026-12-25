@@ -311,6 +311,9 @@ impl Mqtt {
         } else if text.len() > 65_536 || self.certificates().is_none() {
             let form = "a text that begins with -----BEGIN CERTIFICATE-----";
             problems.push(format!("mqtt: certificate must be {form}"));
+        } else if !text.is_empty() && !self.encrypted {
+            // Somebody believes that it is, and the password would go in clear.
+            problems.push("mqtt: a certificate needs encrypted = true".into());
         }
         if self.host_and_port().is_none() {
             problems
@@ -414,7 +417,10 @@ mod tests {
     #[test]
     fn only_certificates_are_taken_for_one() {
         let of = |text: &str| {
-            let text = format!("server='ha'\ncertificate={}", toml::Value::from(text));
+            let text = format!(
+                "server='ha'\nencrypted=true\ncertificate={}",
+                toml::Value::from(text)
+            );
             let mqtt: Mqtt = toml::from_str(&text).unwrap();
             let mut problems = Vec::new();
             mqtt.check(&mut problems);
@@ -431,6 +437,14 @@ mod tests {
         for bad in ["", "x", cut, &one.replace("AAEC", "?")] {
             assert!(of(bad).1.contains("begins with"), "{bad}");
         }
+        let text = format!(
+            "server='ha'\ncertificate={}",
+            toml::Value::from(one.as_str())
+        );
+        let mut problems = Vec::new();
+        let clear: Mqtt = toml::from_str(&text).unwrap();
+        clear.check(&mut problems);
+        assert!(problems[0].contains("encrypted = true"), "{problems:?}");
         let (_, problem) = of(&format!("{one}{}", block("PRIVATE KEY")));
         assert!(problem.contains("private key") && !problem.contains("AAEC"));
     }

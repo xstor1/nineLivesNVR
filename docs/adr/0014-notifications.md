@@ -62,7 +62,8 @@ until somebody needs it: it would be a way around the login.
 **The connection to the broker can be encrypted** (added on 25 December 2026; before, it never was, and the broker belonged into the
 local network). It is off unless somebody turns it on, because most brokers at home do not offer it. Many of those that do have a
 certificate made at home, so it can be given in the settings: that of the broker or of whoever signed it. Then nothing else is trusted,
-and the certificate itself is enough, whatever name it has. There is no switch to trust anybody, as other programs have: it looks
+and the certificate itself is enough, whatever name it has and also if it is of the old version 1. Another certificate needs the password of
+the broker again, as another address does. There is no switch to trust anybody, as other programs have: it looks
 safe, but gives the password to whoever pretends to be the broker. A broker that asks for a certificate of ours is not supported.
 
 **Home and away is a switch on the page, not a setting.** Rules can be for one of them. `nvr api` keeps the switch in

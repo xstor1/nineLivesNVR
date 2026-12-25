@@ -445,7 +445,7 @@ are `new`, `end`, `resumed` (somebody came back within ten minutes and the same 
 
 **Encrypted:** without it, everybody in the network could read along, the password as well. Your broker has to offer it, usually at port 8883; for
 Mosquitto that is a `listener 8883` with `certfile` and `keyfile`. If the certificate was made at home, paste the text of `certfile` below the switch.
-Then only this broker is trusted. If it is made anew, paste the new one.
+Then only this broker is trusted. If it is made anew, paste the new one and enter the password of the broker once more.
 
 ## Measurements
 

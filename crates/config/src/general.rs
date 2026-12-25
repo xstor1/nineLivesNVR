@@ -250,7 +250,8 @@ impl General {
             let on = t.get("mqtt").and_then(|m| m.get("encrypted"));
             on.and_then(Value::as_bool).unwrap_or_default()
         };
-        let was_encrypted = encrypted(&self.table);
+        let trusted = |t: &Table| t.get("mqtt").and_then(|m| m.get("certificate")).cloned();
+        let (was_encrypted, trusted_before) = (encrypted(&self.table), trusted(&self.table));
         let old = places(&self.table);
         let named =
             ["mqtt", "copies"].map(|s| patch.get(s).is_some_and(|p| p.get("password").is_some()));
@@ -266,12 +267,19 @@ impl General {
                 )));
             }
             // Or anybody with a login could make it readable for the network.
-            let opened = section == "mqtt" && was_encrypted && !encrypted(&self.table);
-            if opened && !named && has.is_some() {
-                return Err(wrong(format!(
-                    "enter the password of {title} again, because it will be sent in clear"
-                )));
+            if section != "mqtt" || !was_encrypted || named || has.is_none() {
+                continue;
             }
+            let why = if !encrypted(&self.table) {
+                "it will be sent in clear"
+            } else if trusted(&self.table) != trusted_before {
+                "another certificate will be trusted"
+            } else {
+                continue;
+            };
+            return Err(wrong(format!(
+                "enter the password of {title} again, because {why}"
+            )));
         }
         Ok(())
     }
@@ -710,6 +718,15 @@ mod tests {
         assert!(general.save().unwrap().mqtt.unwrap().encrypted);
         let error = general.change(encrypt(false)).unwrap_err();
         assert!(error.to_string().contains("sent in clear"), "{error}");
+        let other = "-----BEGIN CERTIFICATE-----\nAAEC\n-----END CERTIFICATE-----\n";
+        let mut general = General::open(&path).unwrap();
+        let swap = json!({ "mqtt": { "certificate": other } });
+        let error = general.change(patch(swap)).unwrap_err();
+        assert!(error.to_string().contains("another certificate"), "{error}");
+        let mut general = General::open(&path).unwrap();
+        let renewed = json!({ "mqtt": { "certificate": other, "password": "hunter6" } });
+        general.change(patch(renewed)).unwrap();
+        general.save().unwrap();
 
         let mut general = General::open(&path).unwrap();
         let copies = json!({ "copies": { "url": "https://nas/dav", "username": "me", "password": "hunter7" } });

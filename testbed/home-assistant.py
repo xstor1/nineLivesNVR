@@ -194,8 +194,15 @@ def main():
             (work / name).mkdir()
         # Ninelives talks to it encrypted, with a certificate as people make them at home.
         (work / "broker").mkdir()
-        make = "openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj /CN=broker.home -keyout key.pem -out cert.pem"
-        subprocess.run(make.split(), cwd=work / "broker", check=True, capture_output=True)
+        # The commands are those of Mosquitto. With OpenSSL before 3.2 they make an old kind.
+        for make in (
+            "req -new -x509 -days 30 -nodes -subj /CN=home -keyout ca.key -out ca.crt",
+            "req -new -newkey rsa:2048 -nodes -subj /CN=broker.home -keyout key.pem -out broker.csr",
+            "x509 -req -in broker.csr -CA ca.crt -CAkey ca.key -CAcreateserial -out cert.pem -days 30",
+        ):
+            subprocess.run(["openssl", *make.split()], cwd=work / "broker", check=True, capture_output=True)
+        kind = subprocess.run(["openssl", "x509", "-in", work / "broker/cert.pem", "-noout", "-text"], check=True, capture_output=True, text=True)
+        print("Certificate of the broker:", next(l.strip() for l in kind.stdout.splitlines() if "Version" in l))
         os.chmod(work / "broker/key.pem", 0o644)
         (work / "broker/mosquitto.conf").write_text(
             "allow_anonymous true\nlistener 1883 127.0.0.1\nlistener 8883 127.0.0.1\n"
