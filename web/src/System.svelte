@@ -2,6 +2,7 @@
   /** How busy the computer is that records. */
   import { getSystem, type Series, type System } from "./api.ts";
   import Chart from "./Chart.svelte";
+  import { failing } from "./disk.ts";
   import Header from "./Header.svelte";
   import Losses from "./Losses.svelte";
   import { bytes, ceiling, count, facts, megabits, percent, rate, skipped, speed } from "./system.ts";
@@ -12,6 +13,7 @@
     [1440, "24 hours"],
   ] as const;
   const USES = { recordings: "recordings", data: "database", exports: "exports" };
+  const nameOf = (uses: (keyof typeof USES)[]) => `Disk with ${new Intl.ListFormat("en-GB").format(uses.map((use) => USES[use]))}`;
   const PROCESSES = { record: "Recording", analyze: "Detection and search", api: "Web" };
 
   let minutes = $state<number>(60);
@@ -80,7 +82,7 @@
         : []),
       ...disks.map((disk) =>
         share(
-          `Disk with ${new Intl.ListFormat("en-GB").format(disk.uses.map((use) => USES[use]))}`,
+          nameOf(disk.uses),
           disk.now.busy,
           disk.series.busy,
           facts(`Writes ${speed(disk.now.write)}`, `reads ${speed(disk.now.read)}`, `${bytes(disk.free_bytes)} free of ${bytes(disk.total_bytes)}`),
@@ -116,6 +118,15 @@
       <button type="button" aria-pressed={minutes === length} onclick={() => (minutes = length)}>{name}</button>
     {/each}
   </div>
+
+  {#each system.disks as disk (disk.uses.join())}
+    {#if disk.faults}
+      <section class="card" role="alert">
+        <h2 class="red">{nameOf(disk.uses)} may be failing</h2>
+        <p class="small">{failing(disk.faults, Date.now())}</p>
+      </section>
+    {/if}
+  {/each}
 
   <ul>
     {#each tiles as tile (tile.name)}

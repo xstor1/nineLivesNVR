@@ -181,7 +181,8 @@ impl Rules {
     }
 
     /// Messages about cameras, the recorder and the detection that stopped or work
-    /// again. Without `detection` there is none.
+    /// again. Without `detection` there is none. `failing_disk` is what is wrong
+    /// with a disk that still works.
     pub fn troubles(
         &mut self,
         now_ms: i64,
@@ -189,11 +190,20 @@ impl Rules {
         recorder: &RecorderStatus,
         cameras: &[(String, CameraStatus)],
         detection: Option<&Detection>,
+        failing_disk: Option<&str>,
     ) -> Vec<Message> {
         let mut broken = broken(now_ms, config, recorder, cameras);
         if let Some(detection) = detection {
             broken.extend(unwatched(now_ms, config, detection, cameras));
         }
+        let failing = Broken {
+            key: "failing disk".into(),
+            camera: None,
+            title: "A disk may be failing".into(),
+            again: "The disk has had no new error for a day".into(),
+            text: failing_disk.unwrap_or_default().to_owned(),
+        };
+        broken.push((failing, failing_disk.is_some()));
         let mut messages = Vec::new();
         let mut tell = |title: &str, text: &str, b: &Broken, over: bool| {
             let rules = config.notify.iter().filter(|r| r.enabled && r.troubles);
@@ -557,7 +567,7 @@ mod tests {
             };
             let told = f
                 .rules
-                .troubles(now, &f.config, &recorder, &camera(state), None);
+                .troubles(now, &f.config, &recorder, &camera(state), None, None);
             told.into_iter().map(|m| m.title).collect::<Vec<_>>()
         };
         assert_eq!(look(0, 0, State::Waiting), [""; 0]);
@@ -600,7 +610,8 @@ mod tests {
             };
             let cameras = [("gate".to_owned(), status)];
             let config = &f.config;
-            let told = (f.rules).troubles(now, config, &recorder, &cameras, detection.as_ref());
+            let told =
+                (f.rules).troubles(now, config, &recorder, &cameras, detection.as_ref(), None);
             told.into_iter()
                 .map(|m| (m.title, m.text))
                 .collect::<Vec<_>>()
@@ -644,6 +655,30 @@ mod tests {
     }
 
     #[test]
+    fn a_failing_disk_is_told_once_while_recording_goes_on() {
+        let mut f = Fixture::new("troubles = true", false);
+        let mut look = |after_s: i64, disk: Option<&str>| {
+            let now = T0 + after_s * 1000;
+            let recorder = RecorderStatus {
+                heartbeat_ms: now,
+                ..Default::default()
+            };
+            let told = f.rules.troubles(now, &f.config, &recorder, &[], None, disk);
+            told.into_iter()
+                .map(|m| (m.title, m.text))
+                .collect::<Vec<_>>()
+        };
+        let text = Some("The disk with recordings did not answer in time.");
+        assert_eq!(look(0, text), []);
+        let told = look(130, text);
+        assert_eq!(told[0].0, "A disk may be failing");
+        assert_eq!(Some(told[0].1.as_str()), text);
+        assert_eq!(look(4000, text), []);
+        assert_eq!(look(90_000, None).len(), 1);
+        assert_eq!(look(90_010, None), []);
+    }
+
+    #[test]
     fn one_visit_is_one_message() {
         let mut f = Fixture::new("pause_s = 60", false);
         put(&mut f.db, event(1, T0));
@@ -684,7 +719,7 @@ mod tests {
         put(&mut f.db, event(1, T0 + 500));
         assert_eq!(f.look(T0 + 1000), []);
         let old = RecorderStatus::default();
-        let mut look = |now| f.rules.troubles(now, &f.config, &old, &[], None);
+        let mut look = |now| f.rules.troubles(now, &f.config, &old, &[], None, None);
         assert_eq!(look(T0 + 1000), []);
         assert_eq!(look(T0 + 122_000).len(), 1);
         // What was seen meanwhile is not told later.
@@ -719,7 +754,7 @@ mod tests {
         let mut look = |after: i64, state| {
             let now = T0 + after * 1000;
             f.rules
-                .troubles(now, &f.config, &working(now), &camera(state), None)
+                .troubles(now, &f.config, &working(now), &camera(state), None, None)
         };
         assert_eq!(look(0, State::Recording), []);
         assert_eq!(look(10, State::Waiting), []);
@@ -746,7 +781,7 @@ mod tests {
             ..Default::default()
         };
         let cameras = [("gate".to_owned(), CameraStatus::default())];
-        let mut look = |now| f.rules.troubles(now, &f.config, &old, &cameras, None);
+        let mut look = |now| f.rules.troubles(now, &f.config, &old, &cameras, None, None);
         assert_eq!(look(T0 + 61_000), []);
         let told = look(T0 + 200_000);
         assert_eq!(told.len(), 1);
@@ -826,7 +861,7 @@ mod tests {
             };
             let told = f
                 .rules
-                .troubles(T0 + now_s * 1000, &f.config, &recorder, &[], None);
+                .troubles(T0 + now_s * 1000, &f.config, &recorder, &[], None, None);
             told.into_iter().map(|m| m.title).collect::<Vec<_>>()
         };
         let broken = Some("cannot free space");

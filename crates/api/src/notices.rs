@@ -100,11 +100,17 @@ pub async fn run(app: Shared) {
                 (index::RecorderStatus::default(), unknown.collect())
             });
             let detection = detection(&app, &config).await;
+            let failing = crate::system::failing(&app);
             let told = {
                 let mut memory = memory.lock().unwrap_or_else(PoisonError::into_inner);
-                memory
-                    .1
-                    .troubles(now_ms(), &config, &recorder, &status, detection.as_ref())
+                memory.1.troubles(
+                    now_ms(),
+                    &config,
+                    &recorder,
+                    &status,
+                    detection.as_ref(),
+                    failing.as_deref(),
+                )
             };
             for message in told {
                 app.notices.sender.queue(message, now_ms);

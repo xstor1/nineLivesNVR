@@ -313,6 +313,8 @@ export interface System {
     uses: ("recordings" | "data" | "exports")[];
     total_bytes: number;
     free_bytes: number;
+    /** Errors of the last week that the system has seen. */
+    faults: { count: number; last_ms: number; kind: "timeout" | "media" | "link" | "files" } | null;
     now: Record<OfDisk, number | null>;
     series: Record<OfDisk, Series>;
   }[];

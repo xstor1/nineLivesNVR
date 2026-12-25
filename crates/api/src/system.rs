@@ -14,7 +14,7 @@ use axum::Json;
 use axum::extract::{Query, State};
 use events::{AnalyzerStatus, DetectStatus, Events};
 use index::{CameraStatus, Index, RecorderStatus};
-use machine::{Cpu, Disk, Memory, Process, Volume};
+use machine::{Cpu, Disk, Fault, Faults, Memory, Process, Volume};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tracing::warn;
@@ -67,13 +67,31 @@ struct Place {
     device: u64,
     volume: Volume,
     last: Option<(Instant, Disk)>,
+    faults: Faults,
 }
+
+/// An error of a disk, with what is on that disk.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Failed {
+    at_ms: i64,
+    uses: Vec<String>,
+    kind: Fault,
+}
+
+/// So long errors of a disk are shown, and no more than this.
+const FAULTS_MS: i64 = 7 * 86_400_000;
+const MOST_FAULTS: usize = 100;
+/// So long after an error the disk still counts as failing.
+const FAILING_MS: i64 = 86_400_000;
 
 /// The file with the history. `columns` says what the values are.
 #[derive(Serialize, Deserialize)]
 struct Saved {
     columns: Vec<String>,
     samples: VecDeque<(i64, Values)>,
+    /// Older versions did not write them.
+    #[serde(default)]
+    faults: Vec<Failed>,
 }
 
 #[derive(Default)]
@@ -84,6 +102,8 @@ struct Known {
     statuses: VecDeque<Statuses>,
     memory_bytes: u64,
     disks: Vec<(Vec<&'static str>, Volume)>,
+    /// The latest at the end.
+    faults: Vec<Failed>,
 }
 
 /// Most losses are short, so a rate of the last minute would frighten or say nothing.
@@ -109,6 +129,7 @@ impl System {
             Saved {
                 columns: known.columns.clone(),
                 samples: known.samples.clone(),
+                faults: known.faults.clone(),
             }
         };
         if let Err(e) = write(file, &saved) {
@@ -124,6 +145,15 @@ fn write(file: &Path, saved: &Saved) -> std::io::Result<()> {
     serde_json::to_writer(&mut out, saved)?;
     out.flush()?;
     std::fs::rename(part, file)
+}
+
+/// Errors do not depend on what else is measured.
+fn read_faults(file: &Path, now_ms: i64) -> Vec<Failed> {
+    let saved = std::fs::read(file).unwrap_or_default();
+    let saved = serde_json::from_slice::<Saved>(&saved);
+    let mut faults = saved.map(|s| s.faults).unwrap_or_default();
+    faults.retain(|f| (0..FAULTS_MS).contains(&(now_ms - f.at_ms)));
+    faults
 }
 
 /// What was measured in the last day, if the same things are measured now.
@@ -171,6 +201,7 @@ fn places(directories: Vec<(&'static str, PathBuf)>) -> Vec<Place> {
                 device: volume.device,
                 volume,
                 last: None,
+                faults: Faults::of(volume.device),
             }),
         }
     }
@@ -194,6 +225,7 @@ pub async fn watch(app: Shared) {
     {
         let mut known = app.system.lock();
         (known.columns, known.samples) = (columns, samples);
+        known.faults = read_faults(&file, now_ms());
     }
     let mut unsaved = 0;
     let mut cpu = Cpu::read();
@@ -236,6 +268,9 @@ pub async fn watch(app: Shared) {
             let mut known = app.system.lock();
             known.memory_bytes = memory.map_or(0, |m| m.total);
             known.disks = places.iter().map(|p| (p.uses.clone(), p.volume)).collect();
+            for place in &mut places {
+                known.failed(statuses.at_ms, &place.uses, place.faults.new_ones());
+            }
             let values = values.into_iter().map(|v| v.map(|v| v as f32)).collect();
             known.add(statuses, values);
         }
@@ -276,6 +311,35 @@ impl Place {
 }
 
 impl Known {
+    fn failed(&mut self, at_ms: i64, uses: &[&str], kinds: Vec<Fault>) {
+        for kind in kinds {
+            warn!(?kind, "an error of the disk with {}", uses.join(", "));
+            let uses = uses.iter().map(|u| (*u).to_owned()).collect();
+            self.faults.push(Failed { at_ms, uses, kind });
+        }
+        self.faults.retain(|f| at_ms - f.at_ms < FAULTS_MS);
+        let many = self.faults.len().saturating_sub(MOST_FAULTS);
+        self.faults.drain(..many);
+    }
+
+    /// Why a disk should be looked at now.
+    fn failing(&self, now_ms: i64) -> Option<String> {
+        let last = self.faults.last()?;
+        if now_ms - last.at_ms >= FAILING_MS {
+            return None;
+        }
+        let what = match last.kind {
+            Fault::Timeout => "did not answer in time",
+            Fault::Media => "could not read or write a part of it",
+            Fault::Link => "sent something broken, often because of its cable",
+            Fault::Files => "has an error in its file system",
+        };
+        Some(format!(
+            "The disk with {} {what}. Copy what matters to another one and have it checked.",
+            last.uses.join(", ")
+        ))
+    }
+
     fn add(&mut self, statuses: Statuses, values: Values) {
         if self.samples.len() >= KEEP {
             self.samples.pop_front();
@@ -369,6 +433,11 @@ async fn statuses(app: &Shared) -> Statuses {
     }
 }
 
+/// Why a disk should be looked at, for a message.
+pub fn failing(app: &Shared) -> Option<String> {
+    app.system.lock().failing(now_ms())
+}
+
 /// The shares for the menu, each `null` while unknown.
 pub fn load(app: &Shared) -> Value {
     app.system.lock().load()
@@ -412,6 +481,7 @@ pub async fn system(
                 "uses": uses,
                 "total_bytes": volume.total,
                 "free_bytes": volume.free,
+                "faults": faults(&known, uses),
                 "now": pack(&DISK, first, &|c| known.last(c)),
                 "series": pack(&DISK, first, &|c| json!(series(c))),
             })
@@ -471,6 +541,14 @@ fn processes(known: &Known, analysed: bool) -> Vec<Value> {
             }))
         })
         .collect()
+}
+
+/// The errors of one disk in the last week.
+fn faults(known: &Known, uses: &[&str]) -> Option<Value> {
+    let own = |f: &&Failed| f.uses.iter().any(|u| uses.contains(&u.as_str()));
+    let count = known.faults.iter().filter(own).count();
+    let last = known.faults.iter().rfind(own)?;
+    Some(json!({ "count": count, "last_ms": last.at_ms, "kind": last.kind }))
 }
 
 /// Packets lost by every camera in each half hour of the last day.
@@ -604,6 +682,40 @@ mod tests {
         assert!(read(&file, &columns("data"), day + 1500).is_empty());
         std::fs::write(&file, "{\"columns\":[").unwrap();
         assert!(read(&file, &columns("recordings"), day).is_empty());
+    }
+
+    #[test]
+    fn a_failing_disk_is_known_for_a_week_and_told_for_a_day() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("system.json");
+        let system = System::default();
+        let day = 86_400_000;
+        {
+            let mut known = system.lock();
+            known.columns = vec!["cpu".to_owned()];
+            assert_eq!(known.failing(0), None);
+            known.failed(1000, &["recordings", "exports"], vec![Fault::Timeout; 3]);
+            known.failed(2000, &["data"], vec![]);
+            let text = known.failing(day).unwrap();
+            assert!(text.starts_with("The disk with recordings, exports did not answer"));
+            assert_eq!(known.failing(day + 1000), None);
+            let shown = json!({ "count": 3, "last_ms": 1000, "kind": "timeout" });
+            assert_eq!(faults(&known, &["recordings"]), Some(shown));
+            assert_eq!(faults(&known, &["data"]), None);
+        }
+        system.save(&file);
+        assert_eq!(read_faults(&file, 6 * day).len(), 3);
+        assert_eq!(read_faults(&file, 8 * day), []);
+        std::fs::write(&file, r#"{"columns":["cpu"],"samples":[[1000,[0.5]]]}"#).unwrap();
+        assert_eq!(read_faults(&file, 2000), []);
+        assert_eq!(
+            read(&file, &["cpu".to_owned()], 2000).len(),
+            1,
+            "of an older version"
+        );
+        let mut known = Known::default();
+        known.failed(0, &["data"], vec![Fault::Files; 500]);
+        assert_eq!(known.faults.len(), MOST_FAULTS);
     }
 
     #[test]
