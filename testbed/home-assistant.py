@@ -82,6 +82,8 @@ events = false
 bookmarks = true
 """
 told = []
+# What comes to a phone with the app of Home Assistant.
+pushed = []
 failures = 0
 
 
@@ -123,9 +125,12 @@ class Analysis(socketserver.StreamRequestHandler):
 
 class Phone(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
-        told.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        (pushed if self.path == "/push" else told).append(body)
         self.send_response(200)
+        self.send_header("Content-Type", "application/json")
         self.end_headers()
+        self.wfile.write(b"{}")
 
     def log_message(self, *_):
         pass
@@ -212,7 +217,13 @@ def main():
         )
         certificate = (work / "broker/cert.pem").read_text()
         os.chmod(work, 0o755)
-        (work / "home/configuration.yaml").write_text("frontend:\n" + MARKS)
+        parts = "frontend:\nmobile_app:\nautomation: !include automations.yaml\n"
+        (work / "home/configuration.yaml").write_text(parts + MARKS)
+        (work / "home/automations.yaml").write_text("[]\n")
+        blueprints = work / "home/blueprints/automation/ninelives"
+        blueprints.mkdir(parents=True)
+        blueprint = pathlib.Path(__file__).resolve().parent.parent / "home-assistant/message.yaml"
+        (blueprints / "message.yaml").write_text(blueprint.read_text())
         (work / "web/index.html").write_text("No page is needed here.")
         (work / "picture.jpg").write_bytes(PICTURE)
         settings = (
@@ -228,7 +239,8 @@ def main():
         events = str(work / "data/events.db")
 
         def pretend(*args):
-            subprocess.run([programs / "examples/pretend", events, *map(str, args)], check=True)
+            words = [programs / "examples/pretend", events, *map(str, args)]
+            return subprocess.run(words, check=True, stdout=subprocess.PIPE, text=True).stdout.strip()
 
         def start():
             return subprocess.Popen([programs / "nvr", "--config", work / "nvr.toml", "api", "--web", work / "web"])
@@ -304,6 +316,57 @@ def main():
             wait(lambda: len(told) > 1, 10)
             check("where nobody is seen, the picture is of the place", told[-1].get("picture") == base64.b64encode(SCENE).decode(), told)
 
+            phone = {"app_id": "try", "app_name": "Try", "app_version": "1", "device_name": "Eva's phone", "device_id": "try"}
+            phone |= {"manufacturer": "Try", "model": "Try", "os_name": "Try", "os_version": "1", "supports_encryption": False}
+            phone |= {"app_data": {"push_token": "try", "push_url": "http://127.0.0.1:18081/push"}}
+            ask("/api/mobile_app/registrations", phone, token)
+            device = ask("/api/template", {"template": "{{ device_id(\"Eva's phone\") }}"}, token)
+            device = device.decode() if isinstance(device, bytes) else device
+
+            def automate(name, **chosen):
+                use = {"path": "ninelives/message.yaml", "input": {"phones": [device], **chosen}}
+                ask(f"/api/config/automation/config/{name}", {"alias": name, "use_blueprint": use}, token)
+                on = wait(lambda: states().get(f"automation.{name}"), 20) or {}
+                check(f"Home Assistant takes the blueprint for {name}", on.get("state") == "on", on)
+
+            automate("gate", cameras=["Front gate"], address="http://nvr.home:8080/")
+            light = {"action": "rest_command.nvr_bookmark", "data": {"camera": "{{ event.camera }}", "text": "Light for {{ title }}"}}
+            automate("attic", cameras=["attic"], zones=["Yard"], take_back=True, actions=[light])
+
+            def push(count):
+                wait(lambda: len(pushed) >= count, 20)
+                # Nothing more may come.
+                time.sleep(3)
+                right = len(pushed) == count
+                last = pushed[-1] if pushed else {}
+                return right, last, last.get("data", {})
+
+            (work / "scene.jpg").write_bytes(SCENE)
+            number = pretend("begin", "gate", work / "scene.jpg")
+            right, last, data = push(1)
+            check("the phone is told who is there", right and last.get("title") == "Person at Front gate", pushed)
+            shown = data.get("image")
+            check("with the picture of this event", shown and ask(shown, token=token) == SCENE, data)
+            link = data.get("url", "")
+            check("a tap leads to the video", link.startswith("http://nvr.home:8080/#camera/gate/") and f"event={number}" in link, data)
+            pretend("say", number, "A man with a box.", "yes")
+            right, last, more = push(2)
+            check("the description completes the message", right and last.get("message") == "A man with a box.", pushed)
+            check("in its place and silently", more.get("tag") == data.get("tag") and more["push"]["interruption-level"] == "passive", more)
+
+            number = pretend("begin", "attic", work / "scene.jpg")
+            check("nobody is told before the zone", push(2)[0], pushed)
+            pretend("enter", number, "Yard")
+            right, last, data = push(3)
+            check("who comes into the zone is told", right and "Yard" in last.get("message", ""), pushed)
+            pretend("enter", number, "Door")
+            check("once", push(3)[0], pushed)
+            pretend("say", number, "An empty yard.", "no")
+            right, last, more = push(4)
+            check("a false alarm disappears", right and last.get("message") == "clear_notification" and more.get("tag") == data.get("tag"), pushed)
+            lights = [b["text"] for b in nvr_api("/api/bookmarks")["bookmarks"] if b["text"].startswith("Light")]
+            check("something else is done once", lights == ["Light for Person at Attic"], lights)
+
             def press(word):
                 urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:18082/{word}", method="PUT"), timeout=5).close()
 
@@ -360,7 +423,7 @@ def main():
             check("a camera that was removed meanwhile goes away, too", wait(lambda: not of("attic"), 40), of("attic"))
             check("the other one stays", *state("sensor.front_gate_last_event", "A man with a box."))
             log = subprocess.run(["docker", "logs", "try-home"], capture_output=True, text=True, check=False)
-            bad = [l for l in (log.stdout + log.stderr).splitlines() if "mqtt" in l and ("ERROR" in l or "WARNING" in l)]
+            bad = [l for l in (log.stdout + log.stderr).splitlines() if any(w in l for w in ("mqtt", "automation", "blueprint", "template")) and ("ERROR" in l or "WARNING" in l)]
             check("Home Assistant complains about nothing", not bad, bad[:5])
         finally:
             bell.kill()

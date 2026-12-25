@@ -17,6 +17,8 @@ const RESUMES_MS: i64 = 600_000;
 pub enum What {
     Began,
     Ended,
+    /// It has come into zones: those from this place on in the list of the event.
+    Entered(usize),
     /// The same object is back, so it was not the end.
     Resumed,
     /// The language model has seen it, which may change its kind.
@@ -109,6 +111,9 @@ impl Follower {
             let described =
                 event.description.is_some() && known.event.description != event.description;
             let recognised = known.event.recognised != event.recognised;
+            let zones = known.event.zones.len();
+            // Another list, not a longer one, is no news about where it went.
+            let entered = event.zones.len() > zones && event.zones.starts_with(&known.event.zones);
             known.event = event.clone();
             if resumed {
                 known.earlier = None;
@@ -120,6 +125,7 @@ impl Follower {
             }
             for (is, what) in [
                 (resumed, What::Resumed),
+                (entered, What::Entered(zones)),
                 (recognised, What::Recognised),
                 (ended, What::Ended),
                 (described, What::Described),
@@ -239,9 +245,18 @@ pub(crate) mod tests {
         put(&mut db, event(2, T0));
         assert_eq!(look(&db, T0 + 1000), (vec![(2, What::Began)], 1));
         assert_eq!(look(&db, T0 + 2000), (vec![], 1));
+        let walks = |zones: &[&str]| Event {
+            zones: zones.iter().map(|&z| z.into()).collect(),
+            ..event(2, T0)
+        };
+        put(&mut db, walks(&["Street"]));
+        assert_eq!(look(&db, T0 + 2100), (vec![(2, What::Entered(0))], 1));
+        assert_eq!(look(&db, T0 + 2200), (vec![], 1));
+        put(&mut db, walks(&["Street", "Yard", "Door"]));
+        assert_eq!(look(&db, T0 + 2300), (vec![(2, What::Entered(1))], 1));
         let ended = Event {
             end_ms: Some(T0 + 3000),
-            ..event(2, T0)
+            ..walks(&["Street", "Yard", "Door"])
         };
         put(&mut db, ended);
         assert_eq!(look(&db, T0 + 4000), (vec![(2, What::Ended)], 0));

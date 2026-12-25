@@ -13,6 +13,8 @@ on:
       - crates/api/src/picture.rs
       - crates/onvif/**
       - testbed/camera/onvif.py
+      - home-assistant/**
+      - crates/events/examples/pretend.rs
       - testbed/home-assistant.py
       - .github/workflows/home-assistant.yml
 permissions:

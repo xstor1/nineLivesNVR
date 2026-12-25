@@ -1,0 +1,177 @@
+blueprint:
+  name: Ninelives - message with a picture
+  description: >-
+    Tells your phones who is at which camera, with a picture. As soon as the language model has
+    described what happened, or a face or a number plate is recognised, the same message is
+    completed without a second sound.
+
+
+    Needs MQTT, set up in Ninelives and in Home Assistant, and the Home Assistant app on the phone.
+  domain: automation
+  source_url: https://github.com/xstor1/nineLivesNVR/blob/main/home-assistant/message.yaml
+  homeassistant:
+    min_version: 2024.10.0
+  input:
+    phones:
+      name: Phones
+      description: Those with the Home Assistant app.
+      default: []
+      selector:
+        device:
+          multiple: true
+          filter:
+            - integration: mobile_app
+    objects:
+      name: What is worth a message
+      default: [person]
+      selector:
+        select:
+          multiple: true
+          options: [person, car, truck, bus, bicycle, motorcycle, dog, cat, bird, horse, cow, sheep, bear]
+    cameras:
+      name: Cameras
+      description: Their names or titles. Empty means all.
+      default: []
+      selector:
+        text:
+          multiple: true
+    zones:
+      name: Zones
+      description: Only if it was in one of these. Empty means everywhere.
+      default: []
+      selector:
+        text:
+          multiple: true
+    conditions:
+      name: Only if
+      description: For example if "Home or away" is away, or only at night.
+      default: []
+      selector:
+        condition:
+    address:
+      name: Address of Ninelives
+      description: >-
+        As you open it on your phone, for example http://192.168.0.10:8080. Then a tap on the
+        message plays the video. Empty means that a tap opens Home Assistant.
+      default: ""
+      selector:
+        text:
+          type: url
+    take_back:
+      name: Take back false alarms
+      description: >-
+        If the language model sees something else than the detection, the message disappears from
+        the phone. The model can be wrong as well, so this is off.
+      default: false
+      selector:
+        boolean:
+    actions:
+      name: What else to do
+      description: >-
+        For example turn on a light, once for each event. The variables title, text, camera and
+        event can be used.
+      default: []
+      selector:
+        action:
+    topic:
+      name: Topic of the events
+      description: Only if you have changed "Topics begin with" in Ninelives.
+      default: ninelives/events
+      selector:
+        text:
+
+mode: parallel
+max: 20
+
+triggers:
+  - trigger: mqtt
+    topic: !input topic
+
+variables:
+  wanted_objects: !input objects
+  wanted_cameras: !input cameras
+  wanted_zones: !input zones
+  phones: !input phones
+  take_back: !input take_back
+  address: !input address
+  type: "{{ trigger.payload_json.type }}"
+  event: "{{ trigger.payload_json.event }}"
+  camera: "{{ trigger.payload_json.camera_title or trigger.payload_json.event.camera }}"
+  # Zones it has just come into, and those before them.
+  entered: "{{ event.zones if type == 'new' else trigger.payload_json.entered | default([]) }}"
+  before: "{{ event.zones[:event.zones | count - entered | count] }}"
+  # Whether this is the moment to tell. Without zones that is when it begins.
+  first: >-
+    {{ type == 'new' if not wanted_zones else
+       entered | select('in', wanted_zones) | list | count > 0
+       and before | select('in', wanted_zones) | list | count == 0 }}
+  is_false: >-
+    {{ type == 'described' and (event.object not in wanted_objects
+       or not (event.description or {}).confirmed | default(false)) }}
+
+conditions:
+  # What is found out much later, because the model was busy, is no news any more.
+  - condition: template
+    value_template: >-
+      {{ first or (type in ['described', 'recognised']
+         and as_timestamp(now()) * 1000 - event.start_ms < 600000) }}
+  - condition: template
+    value_template: "{{ take_back if is_false else event.object in wanted_objects }}"
+  - condition: template
+    value_template: >-
+      {{ not wanted_cameras or event.camera in wanted_cameras or camera in wanted_cameras }}
+  - condition: template
+    value_template: >-
+      {{ not wanted_zones or wanted_zones | select('in', event.zones) | list | count > 0 }}
+  - condition: and
+    conditions: !input conditions
+
+actions:
+  - variables:
+      title: >-
+        {% set known = event.recognised | default({}, true) %}
+        {{ known.name | default(none) or event.object | capitalize }}
+        {{- ' ' ~ known.plate if known.plate | default(none) }} at {{ camera }}
+      text: >-
+        {% set said = event.description | default({}, true) %}
+        {% if said.confirmed | default(false) %}{{ said.text }}
+        {%- else %}{{ (event.start_ms / 1000) | timestamp_custom('%H:%M:%S') }}
+        {%- if event.zones %}, {{ event.zones | join(', ') }}{% endif %}{% endif %}
+      # The picture of the last event of this camera, if that is this one.
+      picture: >-
+        {% set ns = namespace(picture='', last=0) %}
+        {% for s in states.image if device_attr(s.entity_id, 'name') == camera
+           and s.entity_id in integration_entities('mqtt') %}
+          {% for other in device_entities(device_id(s.entity_id)) if state_attr(other, 'start_ms') is number %}
+            {% set ns.last = state_attr(other, 'start_ms') %}
+          {% endfor %}
+          {% if ns.last == event.start_ms and as_timestamp(s.state, 0) * 1000 >= event.start_ms %}
+            {% set ns.picture = '/api/image_proxy/' ~ s.entity_id %}
+          {% endif %}
+        {% endfor %}
+        {{ ns.picture }}
+      link: >-
+        {% if address %}{{ address.rstrip('/') }}/#camera/{{ event.camera }}/
+        {{- [event.start_ms - 3000, 0] | max }}?event={{ event.id }}&all=1{% endif %}
+      # The same tag replaces the message. Android and iOS call the rest by different names.
+      details: >-
+        {% set d = {'tag': 'ninelives-' ~ event.id, 'group': 'ninelives-' ~ event.camera,
+          'alert_once': true, 'ttl': 0, 'priority': 'high',
+          'push': {'interruption-level': 'active' if first else 'passive'}} %}
+        {% if picture %}{% set d = dict(d, image=picture) %}{% endif %}
+        {% if link %}{% set d = dict(d, url=link, clickAction=link) %}{% endif %}
+        {{ d }}
+  - repeat:
+      for_each: "{{ phones }}"
+      sequence:
+        # One phone that does not answer must not keep the others from being told.
+        - action: "notify.mobile_app_{{ device_attr(repeat.item, 'name') | slugify }}"
+          continue_on_error: true
+          data:
+            title: "{{ title }}"
+            message: "{{ 'clear_notification' if is_false else text }}"
+            data: "{{ details }}"
+  - if:
+      - condition: template
+        value_template: "{{ first }}"
+    then: !input actions

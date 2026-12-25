@@ -354,17 +354,22 @@ fn gone(
 
 fn told(config: &Config, News { what, event }: &News) -> Value {
     let camera = config.cameras.iter().find(|c| c.name == event.camera);
-    json!({
+    let mut told = json!({
         "type": match what {
             What::Began => "new",
             What::Ended => "end",
             What::Resumed => "resumed",
+            What::Entered(_) => "entered",
             What::Described => "described",
             What::Recognised => "recognised",
         },
         "camera_title": camera.map(|c| &c.title),
         "event": event,
-    })
+    });
+    if let What::Entered(from) = *what {
+        told["entered"] = json!(event.zones.get(from..));
+    }
+    told
 }
 
 /// What is told about a marked moment: to all, and as an event of the camera if it was the
@@ -811,5 +816,21 @@ mod tests {
             let found = all.contains(part);
             assert!(found, "{part} missing");
         }
+    }
+
+    #[test]
+    fn it_is_told_which_zones_are_new() {
+        let mut event = crate::follow::tests::event(1, 1_798_061_400_000);
+        event.zones = vec!["Street".into(), "Yard".into()];
+        let mut news = News {
+            what: What::Entered(1),
+            event,
+        };
+        let entered = super::told(&config(1883), &news);
+        assert_eq!(entered["type"], "entered");
+        assert_eq!(entered["entered"], json!(["Yard"]));
+        assert_eq!(entered["event"]["zones"], json!(["Street", "Yard"]));
+        news.what = What::Ended;
+        assert!(super::told(&config(1883), &news).get("entered").is_none());
     }
 }
