@@ -1,7 +1,7 @@
 <script lang="ts">
   /** Drawing where a camera looks for something. */
   import { tick, untrack } from "svelte";
-  import { type Area, forConfig, fromConfig, place, problem, snapped } from "./areas.ts";
+  import { type Area, changes, forConfig, fromConfig, place, problem, snapped } from "./areas.ts";
   import { getAreas, type Overview } from "./api.ts";
   import Header from "./Header.svelte";
   import { mayLeave, menu, nothing } from "./menu.svelte.ts";
@@ -128,7 +128,7 @@
     refused = "";
     const [asked, sent] = [name, lines];
     try {
-      await changeCamera(asked, { detect: forConfig(areas, onlyZones) });
+      await changeCamera(asked, { detect: changes(JSON.parse(before), forConfig(areas, onlyZones)) });
       if (asked === name) before = sent;
       chosen = undefined;
       await onsaved();

@@ -55,6 +55,12 @@ export function forConfig(areas: Area[], onlyZones: boolean): Areas {
   };
 }
 
+/** Only what differs, because somebody may have changed the rest in the meantime. */
+export function changes(before: Areas, now: Areas): Partial<Areas> {
+  const same = (key: string) => JSON.stringify(before[key as keyof Areas]) === JSON.stringify(now[key as keyof Areas]);
+  return Object.fromEntries(Object.entries(now).filter(([key]) => !same(key)));
+}
+
 /** For a model a van is a car in one picture and a truck in the next one. */
 const LARGE: ObjectName[] = ["car", "truck", "bus"];
 /** What to call it, in the middle of a sentence. */

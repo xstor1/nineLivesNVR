@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { around, type Area, forConfig, fromConfig, isAside, place, problem, snapped } from "./areas.ts";
+import { around, type Area, changes, forConfig, fromConfig, isAside, place, problem, snapped } from "./areas.ts";
 
 const corners: [number, number][] = [[0, 0.5], [1, 0.5], [0.33333, 1.2]];
 const zone = (name: string): Area => ({ kind: "zone", name, points: corners, stay: "", objects: [] });
@@ -53,4 +53,11 @@ test("a suggestion that was put aside comes back if it goes on", () => {
   assert.equal(isAside(m, { "bedroom/car": 9 * day }), true);
   assert.equal(isAside(m, { "bedroom/car": 2 * day }), false);
   assert.equal(isAside(m, { "bedroom/cat": 9 * day }), false);
+});
+
+test("saving leaves alone what was not changed here", () => {
+  const old = forConfig([zone("a"), mask], false);
+  assert.deepEqual(changes(old, forConfig([zone("b"), mask], false)), { zones: [{ name: "b", area: corners }] });
+  assert.deepEqual(changes(old, forConfig([zone("a"), mask, { ...mask, objects: ["car"] }], false)), { ignore: [{ objects: ["car"], area: corners }] });
+  assert.deepEqual(changes(old, old), {});
 });
