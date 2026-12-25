@@ -95,6 +95,13 @@ listen = "127.0.0.1:8080"
 # server = "192.168.1.5:1883"
 # username = "nvr"
 # password = "change me"
+# encrypted = true           # if the broker offers it, usually at port 8883
+# If the certificate of the broker was made at home. Then no other broker is trusted.
+# certificate = """
+# -----BEGIN CERTIFICATE-----
+# ...
+# -----END CERTIFICATE-----
+# """
 
 [[camera]]
 name = "gate"               # letters, digits, - and _; also the directory name

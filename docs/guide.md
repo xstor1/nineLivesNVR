@@ -440,8 +440,12 @@ A camera that you remove goes away there as well. For other programs, below the 
 
 An event is `{ "type": "…", "camera_title": "…", "event": { "id": 7, "camera": "gate", "object": "person", … } }`. The types
 are `new`, `end`, `resumed` (somebody came back within ten minutes and the same event goes on), `described` and
-`recognised`. Nothing can be switched over MQTT, and the connection is not encrypted. It is tried with Home Assistant
+`recognised`. Nothing can be switched over MQTT. It is tried with Home Assistant
 2026.12.3 whenever this part of the program changes, with invented events and without real cameras.
+
+**Encrypted:** without it, everybody in the network could read along, the password as well. Your broker has to offer it, usually at port 8883; for
+Mosquitto that is a `listener 8883` with `certfile` and `keyfile`. If the certificate was made at home, paste the text of `certfile` below the switch.
+Then only this broker is trusted. If it is made anew, paste the new one.
 
 ## Measurements
 

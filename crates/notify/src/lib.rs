@@ -9,6 +9,7 @@ mod mode;
 mod mqtt;
 mod rules;
 mod send;
+mod tls;
 
 pub use daily::{AllTold, Day, Due, due, summed_up};
 pub use follow::{Follower, News, What};

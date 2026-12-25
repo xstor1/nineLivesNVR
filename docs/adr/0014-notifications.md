@@ -57,8 +57,13 @@ picture, because the text beside a picture travels in a header, which has only o
 number of each object. Home Assistant finds the cameras by itself. A broker keeps all that for good, so `nvr api` writes down
 in `mqtt.json` what it has sent and takes back what is not there any more. It does not ask the broker for it, because another
 installation could use the same topic. Switching detection over MQTT, which Frigate can do, is left out
-until somebody needs it: it would be a way around the login. The connection is not encrypted, so the broker belongs into
-the local network.
+until somebody needs it: it would be a way around the login.
+
+**The connection to the broker can be encrypted** (added on 25 December 2026; before, it never was, and the broker belonged into the
+local network). It is off unless somebody turns it on, because most brokers at home do not offer it. Many of those that do have a
+certificate made at home, so it can be given in the settings: that of the broker or of whoever signed it. Then nothing else is trusted,
+and the certificate itself is enough, whatever name it has. There is no switch to trust anybody, as other programs have: it looks
+safe, but gives the password to whoever pretends to be the broker. A broker that asks for a certificate of ours is not supported.
 
 **Home and away is a switch on the page, not a setting.** Rules can be for one of them. `nvr api` keeps the switch in
 `mode.json`: as a setting it would restart the analysis each time somebody leaves. A pause of messages lasts a day at most, so
@@ -80,6 +85,6 @@ rules count it as the same event, so nobody is told twice.
 
 ## Consequences
 
-- New libraries: rumqttc (Apache-2.0), rustls with aws-lc-rs for HTTPS, and Mozilla's list of certificates
+- New libraries: rumqttc (Apache-2.0), which needs tokio-rustls and some small ones to encrypt, rustls with aws-lc-rs for HTTPS, and Mozilla's list of certificates
   (CDLA-Permissive-2.0).
 - What waits while `nvr api` restarts is lost. Events that began before it runs are not told.

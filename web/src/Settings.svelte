@@ -582,7 +582,7 @@
         {#if form.mqtt}
           <div class="two">
             <label class="field"
-              >Broker<input class="input" autocapitalize="off" spellcheck="false" placeholder="192.168.1.5:1883" bind:value={form.broker} /></label
+              >Broker<input class="input" autocapitalize="off" spellcheck="false" placeholder={form.mqttEncrypted ? "broker.home:8883" : "192.168.1.5:1883"} bind:value={form.broker} /></label
             >
             <label class="field"
               >Topics begin with<input class="input" autocapitalize="off" spellcheck="false" bind:value={form.topic} /></label
@@ -600,6 +600,27 @@
               /></label
             >
           </div>
+          <div class="title">
+            <div class="field">
+              Encrypted
+              <span class="small mute">Nobody in the network can read along. The broker has to offer it, usually at port 8883.</span>
+            </div>
+            <Switch on={form.mqttEncrypted} label="Encrypted" onchange={(on) => form && (form.mqttEncrypted = on)} />
+          </div>
+          {#if form.mqttEncrypted}
+            <label class="field wide"
+              >Certificate of the broker<textarea
+                class="input"
+                rows="4"
+                autocapitalize="off"
+                autocomplete="off"
+                spellcheck="false"
+                placeholder="-----BEGIN CERTIFICATE-----"
+                bind:value={form.mqttCertificate}
+              ></textarea>
+              <span class="small mute">Needed if somebody made it at home. Then only this broker is trusted. Never enter the private key.</span></label
+            >
+          {/if}
           <div class="title">
             <div class="field">
               Home Assistant finds the cameras by itself
@@ -914,5 +935,14 @@
     .sees {
       order: 1;
     }
+  }
+  textarea.input {
+    height: 104px;
+    padding: 12px 14px;
+    font: 13px/20px ui-monospace, monospace;
+    resize: vertical;
+  }
+  .wide {
+    width: 100%;
   }
 </style>

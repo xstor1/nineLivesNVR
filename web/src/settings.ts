@@ -36,7 +36,7 @@ export interface Values {
   /** Of the address only where it leads. */
   alive?: { enabled?: boolean; host?: string };
   /** Of the password only that there is one. */
-  mqtt?: { enabled?: boolean; server?: string; username?: string; password?: true; topic?: string; discovery?: boolean };
+  mqtt?: { enabled?: boolean; server?: string; username?: string; password?: true; encrypted?: boolean; certificate?: string; topic?: string; discovery?: boolean };
   /** The same holds for this password. */
   copies?: { enabled?: boolean; url?: string; username?: string; password?: true; keep_days?: number; max_mbit?: number };
 }
@@ -119,6 +119,9 @@ export interface GeneralForm {
   mqttUser: string;
   /** Empty means that the known one stays. */
   mqttPassword: string;
+  mqttEncrypted: boolean;
+  /** Of the broker, if no usual authority has signed it. */
+  mqttCertificate: string;
   topic: string;
   discovery: boolean;
   copies: boolean;
@@ -167,6 +170,8 @@ export function formOfGeneral({ values, defaults }: General): GeneralForm {
     broker: mqtt.server ?? "",
     mqttUser: mqtt.username ?? "",
     mqttPassword: "",
+    mqttEncrypted: mqtt.encrypted ?? false,
+    mqttCertificate: mqtt.certificate ?? "",
     topic: mqtt.topic ?? defaults.mqtt.topic,
     discovery: mqtt.discovery ?? true,
     copies: (copies.enabled ?? true) && Boolean(copies.url),
@@ -257,6 +262,8 @@ export function patchOfGeneral(form: GeneralForm, general: General): Patch {
   set("mqtt", "server", "broker", text);
   set("mqtt", "username", "mqttUser", text);
   set("mqtt", "password", "mqttPassword", text);
+  set("mqtt", "encrypted", "mqttEncrypted", (on) => on || null);
+  set("mqtt", "certificate", "mqttCertificate", text);
   set("mqtt", "topic", "topic", (t) => (t.trim() === defaults.mqtt.topic ? null : text(t)));
   set("mqtt", "discovery", "discovery", (on) => on);
   set("copies", "enabled", "copies", (on) => on);

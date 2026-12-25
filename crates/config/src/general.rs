@@ -58,6 +58,8 @@ const MANAGED: [(&str, &[&str]); 8] = [
             "server",
             "username",
             "password",
+            "encrypted",
+            "certificate",
             "topic",
             "discovery",
         ],
@@ -244,6 +246,11 @@ impl General {
                 copies.map(|u| u.origin().ascii_serialization()),
             ]
         };
+        let encrypted = |t: &Table| {
+            let on = t.get("mqtt").and_then(|m| m.get("encrypted"));
+            on.and_then(Value::as_bool).unwrap_or_default()
+        };
+        let was_encrypted = encrypted(&self.table);
         let old = places(&self.table);
         let named =
             ["mqtt", "copies"].map(|s| patch.get(s).is_some_and(|p| p.get("password").is_some()));
@@ -256,6 +263,13 @@ impl General {
             if old.is_some() && new != old && !named && has.is_some() {
                 return Err(wrong(format!(
                     "enter the password of {title} again, because the server is another one"
+                )));
+            }
+            // Or anybody with a login could make it readable for the network.
+            let opened = section == "mqtt" && was_encrypted && !encrypted(&self.table);
+            if opened && !named && has.is_some() {
+                return Err(wrong(format!(
+                    "enter the password of {title} again, because it will be sent in clear"
                 )));
             }
         }
@@ -439,6 +453,8 @@ impl General {
                 "server": null,
                 "username": null,
                 "password": null,
+                "encrypted": false,
+                "certificate": null,
                 "topic": default_topic(),
                 "discovery": true,
             },
@@ -687,6 +703,13 @@ mod tests {
         let moved = json!({ "mqtt": { "server": "evil.example" } });
         let error = general.change(patch(moved)).unwrap_err();
         assert!(error.to_string().contains("password of MQTT again"));
+        // Encrypting it needs no password, going back does.
+        let encrypt = |on: bool| patch(json!({ "mqtt": { "encrypted": on } }));
+        let mut general = General::open(&path).unwrap();
+        general.change(encrypt(true)).unwrap();
+        assert!(general.save().unwrap().mqtt.unwrap().encrypted);
+        let error = general.change(encrypt(false)).unwrap_err();
+        assert!(error.to_string().contains("sent in clear"), "{error}");
 
         let mut general = General::open(&path).unwrap();
         let copies = json!({ "copies": { "url": "https://nas/dav", "username": "me", "password": "hunter7" } });
