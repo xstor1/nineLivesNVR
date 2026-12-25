@@ -243,18 +243,23 @@ struct Left {
     best: Point,
     thumbnail_quality: f32,
     zones: Vec<String>,
+    /// Those of them in which it was at the end.
+    inside: Vec<String>,
     kind: u8,
     area: Area,
     last_ms: i64,
 }
 
 impl Left {
-    fn new(track: &mut Track, open: Open) -> Self {
+    fn new(track: &mut Track, open: Open, settings: &CameraDetect) -> Self {
+        let all = settings.zones.iter().zip(&track.presence);
+        let inside = all.filter(|(_, p)| p.inside && p.counted);
         Self {
             open,
             votes: track.votes,
             best: track.best,
             thumbnail_quality: track.thumbnail_quality,
+            inside: inside.map(|(zone, _)| zone.name.clone()).collect(),
             zones: std::mem::take(&mut track.zones),
             kind: kind(track.object()),
             area: track.area,
@@ -400,7 +405,8 @@ impl Track {
                 continue;
             }
             p.counted = true;
-            if self.zones.last() != Some(&zone.name) && self.zones.len() < WAY {
+            // Where it has never been is told in any case.
+            if self.zones.last() != Some(&zone.name) && (!again || self.zones.len() < WAY) {
                 self.zones.push(zone.name.clone());
             }
         }
@@ -677,7 +683,7 @@ impl Tracker {
         self.left
             .retain(|l| at.mono_ms - l.last_ms <= AGAIN_MS + NOTICED_MS + GONE_MS);
         self.places.retain(|p| at.mono_ms - p.seen_ms <= KNOWN_MS);
-        let (left, places) = (&mut self.left, &mut self.places);
+        let (left, places, settings) = (&mut self.left, &mut self.places, &self.settings);
         self.tracks.retain_mut(|track| {
             let unseen = at.mono_ms - track.last.mono_ms;
             let limit = if track.still(track.last.mono_ms) {
@@ -689,7 +695,7 @@ impl Tracker {
             if gone || at.mono_ms - track.moved_ms > END_STILL_MS {
                 if let Some(open) = end(track, result) {
                     remember(places, track, at);
-                    let mut ended = Left::new(track, open);
+                    let mut ended = Left::new(track, open, settings);
                     if gone {
                         left.push(ended);
                     } else {
@@ -711,7 +717,7 @@ impl Tracker {
         for mut track in std::mem::take(&mut self.tracks) {
             if let Some(open) = end(&mut track, &mut result) {
                 remember(&mut self.places, &track, track.last);
-                self.left.push(Left::new(&mut track, open));
+                self.left.push(Left::new(&mut track, open, &self.settings));
             }
         }
         result
@@ -789,8 +795,10 @@ fn resume(track: &mut Track, left: Left, at: Taken, result: &mut Update) {
     }
     // In the order in which they were entered, because that tells the direction.
     let since = std::mem::replace(&mut track.zones, left.zones);
-    for zone in since {
-        if track.zones.last() != Some(&zone) && track.zones.len() < WAY {
+    // Whoever is still where he was has not entered it again.
+    for zone in since.into_iter().skip_while(|z| left.inside.contains(z)) {
+        let again = track.zones.contains(&zone);
+        if track.zones.last() != Some(&zone) && (!again || track.zones.len() < WAY) {
             track.zones.push(zone);
         }
     }
@@ -1429,6 +1437,54 @@ mod tests {
         (0..20).for_each(|i| at(if i % 2 == 0 { 0.49 } else { 0.51 }));
         assert_eq!(b.events.len(), 1);
         assert_eq!(b.events[&1].zones, ["street", "all", "yard", "street"]);
+    }
+
+    #[test]
+    fn a_zone_that_is_new_is_told_after_a_long_way_too() {
+        let side = |name: &str, from: f32, to: f32| Zone {
+            name: name.into(),
+            area: Polygon(vec![[from, 0.0], [to, 0.0], [to, 1.0], [from, 1.0]]),
+            stay_s: 0.0,
+        };
+        let mut b = Bench::new(CameraDetect {
+            zones: vec![
+                side("path", 0.0, 0.4),
+                side("grass", 0.4, 0.6),
+                side("pool", 0.6, 1.0),
+            ],
+            ..settings()
+        });
+        let mut at = |feet: f32| b.step(&[see(Object::Person, 0.8, feet - 0.05, 0.4)]);
+        for _ in 0..WAY {
+            (0..8).for_each(|i| at(0.36 + i as f32 * 0.01));
+            (0..8).for_each(|i| at(0.43 - i as f32 * 0.01));
+        }
+        (0..12).for_each(|i| at(0.36 + i as f32 * 0.03));
+        assert_eq!(b.events.len(), 1);
+        let zones = &b.events[&1].zones;
+        assert_eq!(zones.last().unwrap(), "pool");
+        assert!(zones.len() <= WAY + 1, "{}", zones.len());
+    }
+
+    #[test]
+    fn who_is_hidden_for_a_moment_has_not_walked_through_the_zones() {
+        let zone = |name: &str| Zone {
+            name: name.into(),
+            area: Polygon(vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]),
+            stay_s: 0.0,
+        };
+        let mut b = Bench::new(CameraDetect {
+            zones: vec![zone("yard"), zone("door")],
+            ..settings()
+        });
+        for from in [0.12, 0.2] {
+            for i in 0..15 {
+                b.step(&[see(Object::Person, 0.8, from + i as f32 * 0.005, 0.4)]);
+            }
+            b.quiet(8);
+        }
+        assert_eq!(b.events.len(), 1);
+        assert_eq!(b.events[&1].zones, ["yard", "door"]);
     }
 
     #[test]

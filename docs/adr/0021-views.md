@@ -24,7 +24,8 @@ minute it takes one picture that is decoded anyway.
 noticed.
 
 **A strange picture is not learnt, but after a day it counts as usual.** Then it was meant so, or nobody minds. Whoever has turned
-the camera on purpose can say so at once on its page.
+the camera on purpose can say so at once on its page. In both cases a day is learnt again, because nobody knows how the new view
+looks at night. Otherwise there would be a false alarm every night.
 
 **The views are in files**, `<data>/views/CAMERA.json`, about 100 KB at most. They have to survive a new start, or a covered
 camera would be learnt as usual. A file that is lost or damaged costs a day of learning and nothing else, so it needs no database.

@@ -195,9 +195,11 @@ impl Memory {
         self.views.push(shape);
     }
 
-    /// Whoever turned the camera says that it is right.
+    /// Whoever turned the camera says that it is right. How it looks from there at night
+    /// is not known yet, so a day is learnt again.
     fn accept(&mut self, shape: Shape) {
         self.strange = 0;
+        self.looks = 0;
         self.learn(shape);
     }
 
@@ -365,8 +367,9 @@ mod tests {
 
     /// Looks so often and tells since which look it was unusual at the end.
     fn look(memory: &mut Memory, luma: &[u8], from: u32, times: u32) -> Option<i64> {
+        let shape = shape(luma);
         for i in 0..times {
-            memory.look(shape(luma), i64::from(from + i));
+            memory.look(shape.clone(), i64::from(from + i));
         }
         memory.unusual()
     }
@@ -397,12 +400,30 @@ mod tests {
         look(&mut memory, &old, 0, LEARN);
         assert_eq!(look(&mut memory, &new, 7, ACCEPT - 1), Some(7));
         assert_eq!(look(&mut memory, &new, 0, 1), None);
-        assert_eq!(look(&mut memory, &new, 0, 2 * SURE), None);
+        assert_eq!(look(&mut memory, &new, 0, LEARN), None);
         let newer = scene(150, 1.0);
         assert_eq!(look(&mut memory, &newer, 9, SURE), Some(9));
         memory.accept(shape(&newer));
         assert_eq!(look(&mut memory, &newer, 0, 2 * SURE), None);
         assert_eq!(look(&mut memory, &old, 0, 2 * SURE), None, "still known");
+    }
+
+    #[test]
+    fn a_camera_that_was_turned_is_not_strange_every_night() {
+        let (day, night) = (scene(300, 1.0), scene(450, 1.0));
+        let half = LEARN / 2;
+        let mut memory = Memory::default();
+        look(&mut memory, &scene(0, 1.0), 0, half);
+        look(&mut memory, &scene(150, 1.0), 0, half);
+        assert_eq!(look(&mut memory, &day, 3, SURE), Some(3));
+        memory.accept(shape(&day));
+        for _ in 0..3 {
+            assert_eq!(look(&mut memory, &day, 0, half), None);
+            assert_eq!(look(&mut memory, &night, 0, half), None);
+        }
+        // Then it is noticed again if it is covered.
+        let covered = vec![12; SIZE.0 * SIZE.1];
+        assert_eq!(look(&mut memory, &covered, 5, SURE), Some(5));
     }
 
     #[test]
