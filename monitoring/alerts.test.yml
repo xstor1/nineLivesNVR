@@ -26,6 +26,7 @@ tests:
       - { series: 'nvr_analyzer_up{instance="home"}', values: "1x20" }
       - { series: 'nvr_camera_recording{instance="home", camera="gate"}', values: "1x20" }
       - { series: 'nvr_camera_recording{instance="home", camera="yard"}', values: "1x5 0x15" }
+      - { series: 'nvr_detect_running{instance="home", camera="gate"}', values: "1x20" }
       - { series: 'nvr_detect_running{instance="home", camera="yard"}', values: "1x5 0x15" }
       - { series: 'nvr_camera_unusual{instance="home", camera="gate"}', values: "0x5 1x15" }
       - { series: 'nvr_camera_write_errors_total{instance="home", camera="gate"}', values: "0x5 2x15" }
