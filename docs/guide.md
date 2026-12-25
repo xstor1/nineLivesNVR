@@ -30,10 +30,13 @@ settings for those who prefer a file. What the page saves replaces the same part
 
 ## Cameras
 
-**Camera setup → Add camera.** Enter its address and login and press *Find streams*: the camera is asked over ONVIF. The
+**Camera setup → Add camera.** The page shows cameras that answer in the network. Choose one or enter its address, then its
+login, and press *Find streams*: the camera is asked over ONVIF. The
 largest stream is recorded, a small one is used for the live view and detection. *Try it* shows a picture before anything
 is saved. Other cameras are recorded without a gap meanwhile.
 
+- Cameras are found only in the networks to which the server itself belongs. If yours are behind a router in a network of their
+  own, which is a good idea, enter the address. A firewall on the server can hide them, too.
 - A small stream of about 640 × 480 or 704 × 576 with 5 to 15 pictures per second is right. **Without it there is no
   detection** on that camera.
 - One key frame every one to four seconds makes playback jump faster. Many cameras call it the I-frame interval.

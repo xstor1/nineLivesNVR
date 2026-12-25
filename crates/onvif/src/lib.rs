@@ -4,6 +4,7 @@
 //! Errors are words for people and never contain addresses or passwords.
 
 mod events;
+mod nearby;
 mod soap;
 
 use std::time::Duration;
@@ -13,6 +14,7 @@ use roxmltree::Node;
 use url::Url;
 
 pub use events::{Listener, Told};
+pub use nearby::{Nearby, nearby};
 use soap::{Client, all, child, escape, text};
 
 /// Where cameras usually answer, the most common first.

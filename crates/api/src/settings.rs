@@ -272,6 +272,32 @@ pub struct Search {
     onvif: bool,
 }
 
+/// Cameras answer within a second, but may wait on purpose so that not all do it at once.
+const LISTENS_FOR: Duration = Duration::from_secs(3);
+
+/// Which cameras are in the network, and which of them are recorded already.
+pub async fn nearby(State(app): State<Shared>) -> Result<Json<Value>, Refusal> {
+    let many = |_| refuse("other cameras are being tried, wait a moment");
+    let _turn = app.trials.try_acquire().map_err(many)?;
+    let found = tokio::task::spawn_blocking(|| onvif::nearby(LISTENS_FOR)).await;
+    let found = found.map_err(|_| internal())?.map_err(|e| refuse(&e))?;
+    Ok(Json(json!({ "cameras": known(&found, &app.config()) })))
+}
+
+/// `title` is that of the camera that is recorded from there.
+pub(crate) fn known(found: &[onvif::Nearby], config: &config::Config) -> Vec<Value> {
+    let title = |host: &str| {
+        let mut cameras = config.cameras.iter();
+        let here = |c: &&config::Camera| {
+            let relayed = c.main.relayed.as_ref();
+            relayed.map_or(&c.main.url, |r| &r.url).host_str() == Some(host)
+        };
+        cameras.find(here).map(|c| c.title.clone())
+    };
+    let show = |n: &onvif::Nearby| json!({ "host": n.host, "port": n.port, "name": n.name, "model": n.model, "title": title(&n.host.to_string()) });
+    found.iter().map(show).collect()
+}
+
 /// Asks a camera for its streams and whether it can be turned.
 pub async fn find(
     State(app): State<Shared>,

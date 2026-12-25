@@ -10,6 +10,10 @@ read with roxmltree, which refuses the tricks known from XML.
 
 - *Find streams* asks the usual ports, fills in the largest stream for recording and the one closest to 640 pixels for
   detection. Nobody has to look for addresses in manuals.
+- *Add camera* asks the network which cameras are there (WS-Discovery, added on 25 December 2026): a question to all devices,
+  without a login, in every network of the server. The address is the one from which the answer came. **Networks behind a router
+  are not searched.** That would mean asking every address there, and a router that takes this for an attack could lock out the
+  server, the recording included.
 - A camera answers with addresses of its services. Only their paths are used, with the host that the person entered. The
   password never travels as plain text: a camera that wants it so is refused.
 - **A camera that turns has to be told again every second.** ONVIF knows a time limit, but not every camera keeps to it, so
@@ -31,5 +35,6 @@ problem.
 ## Tested
 
 Finding streams, turning, positions and the stop after a lost page: against a simulated camera (`testbed/camera/onvif.py`)
-and the example of the login in the ONVIF guide. RTMP and HLS: recorded and analysed from a simulated camera. **Not tested
+and the example of the login in the ONVIF guide. Being found in the network: a simulated camera in a network of Docker. The
+cameras of the owner are behind a router and did not answer, as expected, so **no real camera was found this way yet**. RTMP and HLS: recorded and analysed from a simulated camera. **Not tested
 with a real camera that turns, nor DVRIP, Bubble and RTSPS.**

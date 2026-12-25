@@ -83,6 +83,33 @@ export interface Found {
   own_events: OwnEvent[];
 }
 
+/** A camera that has answered in the network. */
+export interface Nearby {
+  host: string;
+  /** Of ONVIF. */
+  port: number;
+  name: string | null;
+  model: string | null;
+  /** Of the camera that is recorded from there. */
+  title: string | null;
+}
+
+/** What *Find streams* has to ask. */
+export const hostOfNearby = (n: Nearby): string => (n.port === 80 ? n.host : `${n.host}:${n.port}`);
+
+/** What it calls itself, without saying the same twice. */
+export function aboutNearby(n: Nearby): { title: string; more: string } {
+  const [name, model] = [n.name ?? "", n.model ?? ""];
+  const title = name.toLowerCase().includes(model.toLowerCase()) ? name : model.toLowerCase().includes(name.toLowerCase()) ? model : `${name} ${model}`;
+  return { title: title || n.host, more: title ? hostOfNearby(n) : "" };
+}
+
+/** New ones first, then by address. */
+export function inOrder(found: Nearby[]): Nearby[] {
+  const key = (n: Nearby) => n.host.split(".").reduce((sum, part) => sum * 256 + Number(part), 0);
+  return found.toSorted((a, b) => Number(Boolean(a.title)) - Number(Boolean(b.title)) || key(a) - key(b));
+}
+
 /** The largest stream to record, and one that is large enough to see who is there. */
 export function choose(streams: Found["streams"]): { main: string; sub: string } {
   const size = (s: Found["streams"][number]) => s.width * s.height;
@@ -150,6 +177,7 @@ export function findStreams(host: string, form: Pick<Form, "username" | "passwor
   const [username, password] = onvif ? [form.onvifUser, form.onvifPassword] : [form.username, form.password];
   return send<Found>("POST", "find", { host, username: username.trim(), password: password || undefined, name, onvif }, 40);
 }
+export const lookAround = async () => inOrder((await send<{ cameras: Nearby[] }>("POST", "nearby", {}, 20)).cameras);
 export const readFrigate = (text: string, variables: Record<string, string>) =>
   send<Candidates>("POST", "frigate", { text, variables });
 export const takeFrigate = (text: string, variables: Record<string, string>, take: string[]) =>

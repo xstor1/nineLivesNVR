@@ -456,6 +456,12 @@ A face that is blurred or on a television can be deleted and is not looked for a
 by side on the same 16 simulated 4K streams took 34 instead of 62 MB after 7 minutes, with the same processor time (14.7
 and 14.4 % of a thread). Not measured over days.
 
+### Finding cameras in the network
+
+*Add camera* shows the cameras that answer to WS-Discovery. On the reference server it found a simulated camera in a network of
+Docker three times out of three, in 3 seconds. The 16 real cameras there are in a network of their own behind a router, where such
+a question does not get. **Not tested:** any real camera, and a server with a firewall.
+
 ### Home Assistant
 
 Until 24 December 2026 the messages over MQTT were only tried with a broker. Then a real Home Assistant (2026.12.3) ran

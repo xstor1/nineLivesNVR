@@ -6,12 +6,16 @@ the streams: ONVIF_USER and ONVIF_PASSWORD.
 
 It also has a bell: `curl -X PUT http://CAMERA/ring` presses it. Any other word of
 TOPICS in place of "ring" makes it tell that instead.
+
+Whoever asks for cameras in the network (WS-Discovery) gets an answer.
 """
 
 import base64
 import hashlib
 import os
 import re
+import socket
+import struct
 import sys
 import threading
 import time
@@ -145,4 +149,32 @@ class Camera(BaseHTTPRequestHandler):
         pass
 
 
-ThreadingHTTPServer(("", int(sys.argv[1]) if len(sys.argv) > 1 else 80), Camera).serve_forever()
+def be_found(port):
+    """Answers the question that goes to all devices of the network."""
+    listener = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listener.bind(("", 3702))
+    group = struct.pack("4s4s", socket.inet_aton("239.255.255.250"), socket.inet_aton("0.0.0.0"))
+    listener.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, group)
+    while True:
+        question, asker = listener.recvfrom(65536)
+        question = question.decode(errors="replace")
+        if "NetworkVideoTransmitter" not in question:
+            continue
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as way:
+            way.connect(asker)
+            own = way.getsockname()[0]
+        found = (
+            '<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:d="http://schemas.xmlsoap.org/ws/2005/04/discovery">'
+            f"<s:Header><RelatesTo>{escape(value(question, 'MessageID'))}</RelatesTo></s:Header><s:Body><d:ProbeMatches><d:ProbeMatch>"
+            '<d:Types xmlns:n="http://www.onvif.org/ver10/network/wsdl">n:NetworkVideoTransmitter</d:Types>'
+            "<d:Scopes>onvif://www.onvif.org/name/Simulated%20camera onvif://www.onvif.org/hardware/T-1</d:Scopes>"
+            f"<d:XAddrs>http://{own}:{port}/onvif/device_service</d:XAddrs>"
+            "</d:ProbeMatch></d:ProbeMatches></s:Body></s:Envelope>"
+        )
+        listener.sendto(found.encode(), asker)
+
+
+PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 80
+threading.Thread(target=be_found, args=(PORT,), daemon=True).start()
+ThreadingHTTPServer(("", PORT), Camera).serve_forever()

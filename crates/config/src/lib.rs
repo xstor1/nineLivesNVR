@@ -901,7 +901,8 @@ fn camera(
     })
 }
 
-fn decode(text: &str) -> String {
+/// What `%20` and the like in an address stand for.
+pub fn decode(text: &str) -> String {
     // `form_urlencoded` turns '+' into a space, which is wrong in this place.
     let query = format!("x={}", text.replace('+', "%2B").replace('&', "%26"));
     url::form_urlencoded::parse(query.as_bytes())

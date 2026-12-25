@@ -8,6 +8,7 @@
   import Icon from "./Icon.svelte";
   import { mayLeave, menu, nothing } from "./menu.svelte.ts";
   import {
+    aboutNearby,
     addCamera,
     advice,
     type CameraSetup,
@@ -20,6 +21,9 @@
     type Found,
     getSetup,
     groupsOf,
+    hostOfNearby,
+    lookAround,
+    type Nearby,
     patchOf,
     removeCamera,
     type Seen,
@@ -118,6 +122,30 @@
       findProblem = sentence(e);
     }
     finding = false;
+  }
+
+  let nearby = $state.raw<Nearby[]>();
+  let looking = $state(false);
+  let lookProblem = $state("");
+  async function look() {
+    if (looking) return;
+    looking = true;
+    lookProblem = "";
+    try {
+      nearby = await lookAround();
+    } catch (e) {
+      lookProblem = sentence(e);
+    }
+    looking = false;
+  }
+  untrack(() => !name && void look());
+  let userInput = $state<HTMLInputElement>();
+  function take(n: Nearby) {
+    if (host === hostOfNearby(n)) return;
+    host = hostOfNearby(n);
+    // What was found belongs to another camera.
+    [found, findProblem] = [undefined, ""];
+    userInput?.focus();
   }
 
   const takePort = (port: number) => form && (form.ownPort = String(port) === usualPort(form) ? "" : String(port));
@@ -263,6 +291,31 @@
   >
     <section class="card">
       <h2>Connection</h2>
+      {#if !name}
+        <div class="field" role="group" aria-label="Cameras in your network">
+          Cameras in your network
+          {#if nearby?.length}
+            <ul class="nearby">
+              {#each nearby as n (n.host)}
+                {const about = $derived(aboutNearby(n))}
+                <li>
+                  <button type="button" aria-pressed={host === hostOfNearby(n)} onclick={() => take(n)}>
+                    <b>{about.title}</b>
+                    <span class="small mute">{[about.more, n.title && `already recorded as ${n.title}`].filter(Boolean).join(" · ")}</span>
+                  </button>
+                </li>
+              {/each}
+            </ul>
+          {/if}
+          <span class={["small", lookProblem ? "red" : "mute"]} role="status">
+            {#if looking}Looking for cameras…
+            {:else if lookProblem}{lookProblem}
+            {:else if nearby?.length}Choose one and enter its login. Is one missing? Enter its address.
+            {:else}No camera has answered. Many do so only with ONVIF switched on, and only in the network of this server. Enter the address yourself.{/if}
+            {#if !looking}<button class="again" type="button" onclick={look}>Look again</button>{/if}
+          </span>
+        </div>
+      {/if}
       <label class="field"
         >Address of the camera
         <input
@@ -280,7 +333,7 @@
         />
       </label>
       <div class="two">
-        <label class="field">User<input class="input" autocomplete="off" autocapitalize="off" spellcheck="false" bind:value={form.username} /></label>
+        <label class="field">User<input class="input" autocomplete="off" autocapitalize="off" spellcheck="false" bind:this={userInput} bind:value={form.username} /></label>
         <label class="field"
           >Password<input
             class="input"
@@ -616,6 +669,52 @@
   }
   .find button {
     flex: none;
+  }
+  .nearby {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(230px, 100%), 1fr));
+    gap: 8px;
+    width: 100%;
+    max-height: 312px;
+    margin: 0;
+    padding: 0;
+    overflow-y: auto;
+    list-style: none;
+  }
+  .nearby button {
+    display: grid;
+    align-content: center;
+    gap: 2px;
+    width: 100%;
+    height: 100%;
+    min-height: 56px;
+    padding: 8px 14px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--card);
+    color: var(--ink);
+    text-align: left;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+  }
+  .nearby button:hover {
+    border-color: var(--edge);
+  }
+  .nearby button[aria-pressed="true"] {
+    border-color: var(--ink);
+    box-shadow: inset 0 0 0 1px var(--ink);
+  }
+  .nearby b {
+    font-weight: 500;
+  }
+  .again {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--ink);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    cursor: pointer;
   }
   .fine {
     display: grid;

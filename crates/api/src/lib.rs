@@ -830,6 +830,7 @@ fn router(config: Config, place: Place, web: &FilePath) -> Result<(Router, Share
         .route("/api/settings/groups", put(settings::group))
         .route("/api/settings/try", post(settings::attempt))
         .route("/api/settings/find", post(settings::find))
+        .route("/api/settings/nearby", post(settings::nearby))
         .route(
             "/api/settings/frigate",
             post(settings::frigate).layer(DefaultBodyLimit::max(settings::LONGEST_FILE)),
@@ -3406,6 +3407,25 @@ mod tests {
         (port, users)
     }
 
+    #[test]
+    fn a_camera_in_the_network_is_recognised_as_a_known_one() {
+        let f = Fixture::new(
+            "[[camera]]\nname='door'\ntitle='Door'\nmain='rtsp://eva:hunter2@10.0.0.7/x'\n\
+             [[camera]]\nname='shed'\nmain='rtmp://10.0.0.8/x'\n",
+        );
+        let found = [7, 8, 9].map(|last| onvif::Nearby {
+            host: std::net::Ipv4Addr::new(10, 0, 0, last),
+            port: 80,
+            name: None,
+            model: Some("M".into()),
+        });
+        let known = settings::known(&found, &f.app.config());
+        let titles: Vec<_> = known.iter().map(|k| k["title"].as_str()).collect();
+        assert_eq!(titles, [Some("Door"), Some("shed"), None]);
+        assert_eq!(known[2]["host"], "10.0.0.9");
+        assert!(!json!(known).to_string().contains("hunter2"));
+    }
+
     #[tokio::test]
     async fn a_camera_is_asked_with_the_login_that_is_meant() {
         let (port, users) = doorbell();
@@ -3612,6 +3632,7 @@ mod tests {
             ("DELETE", "/api/settings/users/eva"),
             ("POST", "/api/settings/try"),
             ("POST", "/api/settings/find"),
+            ("POST", "/api/settings/nearby"),
             ("POST", "/api/cameras/cam/turn"),
             ("POST", "/api/cameras/cam/view"),
             ("POST", "/api/exports"),
