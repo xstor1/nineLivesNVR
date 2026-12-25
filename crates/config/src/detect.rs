@@ -181,6 +181,7 @@ pub(crate) struct RawCameraDetect {
     zones: Vec<Zone>,
     only_zones: bool,
     recognise: Option<bool>,
+    watch_view: Option<bool>,
 }
 
 /// Complete settings of one camera.
@@ -200,6 +201,8 @@ pub struct CameraDetect {
     pub only_zones: bool,
     /// Number plates and faces, if they are looked for at all.
     pub recognise: bool,
+    /// Whether somebody wants to know when the camera is covered or turned.
+    pub watch_view: bool,
 }
 
 impl CameraDetect {
@@ -274,6 +277,7 @@ impl Detect {
             zones: raw.zones,
             only_zones: raw.only_zones,
             recognise: raw.recognise.unwrap_or(true),
+            watch_view: raw.watch_view.unwrap_or(true),
         };
         let scores = settings.objects.values().copied().flatten();
         check_numbers(

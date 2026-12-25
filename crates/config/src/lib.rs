@@ -204,6 +204,10 @@ impl Storage {
     pub fn pictures_socket(&self) -> PathBuf {
         self.data.join("pictures.sock")
     }
+    /// What each camera usually shows, so that somebody notices if one is covered.
+    pub fn views(&self) -> PathBuf {
+        self.data.join("views")
+    }
     /// How busy the computer was, written by the web server.
     pub fn system_history(&self) -> PathBuf {
         self.data.join("system.json")
@@ -436,6 +440,11 @@ impl Camera {
     /// Name of the full picture in go2rtc. Names of cameras have no dot.
     pub fn full(name: &str) -> String {
         format!("{name}.main")
+    }
+    /// Whether somebody wants to know that it is covered or turned. One that can turn
+    /// shows something else all the time.
+    pub fn watches_view(&self) -> bool {
+        self.turning.is_none() && self.detect.as_ref().is_some_and(|d| d.watch_view)
     }
 }
 

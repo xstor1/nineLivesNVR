@@ -435,6 +435,15 @@
             <Switch on={form.recognise} label="Faces and number plates" onchange={(on) => form && (form.recognise = on)} />
           </div>
         {/if}
+        {#if !form.turns}
+          <div class="title">
+            <div class="field">
+              Tell when it is covered or turned
+              <span class="small mute">It learns for a day what this camera usually shows.</span>
+            </div>
+            <Switch on={form.watched} label="Tell when it is covered or turned" onchange={(on) => form && (form.watched = on)} />
+          </div>
+        {/if}
         <details>
           <summary>Finer settings</summary>
           <div class="fine">

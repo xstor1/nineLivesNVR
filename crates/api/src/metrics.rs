@@ -345,6 +345,15 @@ fn analysis(p: &mut Page, now: i64, a: &AnalyzerStatus, cameras: &BTreeMap<Strin
             Some(u8::from(up && running))
         },
     );
+    p.cameras(
+        cameras,
+        (
+            "camera_unusual",
+            GAUGE,
+            "Whether the camera shows something else than usual, as if covered or turned.",
+        ),
+        |c| Some(u8::from(c.unusual_ms.is_some())),
+    );
     let name = "detect_frames_total";
     p.head(name, COUNTER, "Frames that got to a stage of the analysis.");
     for (camera, c) in cameras {

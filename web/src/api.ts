@@ -36,7 +36,7 @@ export interface Camera {
   width: number;
   height: number;
   /** Missing if the camera is not meant to be analysed. */
-  detect: { state: "connecting" | "running" | "waiting"; error: string | null; zones: string[]; /** What is looked for. */ objects: ObjectName[]; /** When there was motion for the last time, 0 for never. */ motion_ms: number; /** What it sees right now. */ present: ObjectName[] } | null;
+  detect: { state: "connecting" | "running" | "waiting"; error: string | null; zones: string[]; /** What is looked for. */ objects: ObjectName[]; /** When there was motion for the last time, 0 for never. */ motion_ms: number; /** What it sees right now. */ present: ObjectName[]; /** Since when it has shown something else than usual, as if covered or turned. */ unusual_ms: number | null } | null;
 }
 
 /** Something the analysis has found. */
@@ -157,6 +157,10 @@ export async function turn(camera: string, order: Turn): Promise<void> {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(order),
   });
+}
+/** What the camera shows now is right, although it is new. */
+export async function acceptView(camera: string): Promise<void> {
+  await request(`/api/cameras/${camera}/view`, { method: "POST" });
 }
 export const getPresets = async (camera: string): Promise<{ token: string; name: string }[]> =>
   (await (await request(turnUrl(camera))).json()).presets;

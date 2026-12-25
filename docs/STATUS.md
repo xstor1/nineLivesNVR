@@ -229,6 +229,20 @@ its file was finished, at most 8. The server was away for three minutes; 45 seco
 played. After the corrections all of this was repeated, with a restart during the outage and with a server that refused large
 files for a minute; nothing was missing in the end. **Not tried:** Nextcloud, a NAS, a line to the internet, real cameras, and more than some dozen files.
 
+### A camera that is covered or turned
+
+The detection learns for a day what each camera usually shows and tells when it has shown something else for minutes, see
+[ADR 0021](adr/0021-views.md). Measured with small pictures of 16 real cameras, one every 10 minutes for 53 hours: after a day of
+learning none of about 2750 usual pictures was taken for strange, and all that were covered or turned by at least 5 % of the width in
+the computer were noticed.
+
+Tried as a whole with three simulated cameras in 4K and the card. The day of learning was skipped by changing the files with the
+views. One camera then sent a dark grey picture: it was noticed after 4 minutes and 50 seconds, and a webhook got the message with a
+picture at most three minutes later. A new start of the analysis in between forgot nothing. After the camera was uncovered a
+message told that it is over, and *It is right like this* made a new view count as usual. The page was looked at in Chromium, light
+and dark and on the width of a phone. **Not tried:** a real camera that somebody covers, a whole day of learning in one piece, snow,
+fog and months. A picture out of focus is not noticed.
+
 ### A disk that is about to fail
 
 The disk at home had three commands that it did not answer in time, and nobody was told. `nvr api` now reads the lists that

@@ -194,6 +194,12 @@ not worked for two minutes. So a silent phone means that nothing happened, and n
 message comes when the system reports errors of a disk that this program uses, while everything still works. The page
 *System* shows them for a week. No error is no proof that a disk is well: only its own test (SMART) tells more.
 
+**If somebody covers or turns a camera**, it is recorded as before, but not what you want to see. The detection learns for a day what
+each camera usually shows, by day and by night. After that the same rules tell you, with a picture, when it has shown
+something else for about seven minutes. If you have turned it yourself, press *It is right like this* on its page; otherwise the new
+view counts as usual after a day. A picture out of focus is not noticed. Thick fog or the first snow may be taken for it.
+It can be switched off for each camera in *Camera setup*, and is always off for cameras that can turn.
+
 **If the server itself is gone.** Without power or internet nothing at home can send a message. Switch on *If this server is
 gone* at the same place and enter an address of a service that waits for a sign of life, such as
 [healthchecks.io](https://healthchecks.io), or [Uptime Kuma](https://github.com/louislam/uptime-kuma) (type *Push*) on a
@@ -332,7 +338,7 @@ seconds is good; this is set in the camera. The live video there is some seconds
 ## Home Assistant and MQTT
 
 Enter your broker in *Settings → Notifications → MQTT*. Home Assistant with the MQTT integration then finds every camera:
-whether it records, whether somebody is there, and the last event as a picture and in words. It also learns whether somebody
+whether it records, whether it may be covered, whether somebody is there, and the last event as a picture and in words. It also learns whether somebody
 is at home. A camera that you remove goes away there as well. For other programs, below the topic you have chosen:
 
 | topic | |
@@ -341,6 +347,7 @@ is at home. A camera that you remove goes away there as well. For other programs
 | `mode` | `home` or `away` |
 | `events` | JSON, see below |
 | `CAMERA/recording` | `ON` or `OFF` |
+| `CAMERA/unusual` | `ON` if it may be covered or turned, otherwise `OFF` |
 | `CAMERA/person`, `CAMERA/car`, … | how many are there now |
 | `CAMERA/picture` | JPEG of the last event |
 | `CAMERA/last` | JSON: `text` (the description, or the kind of object until there is one), `object`, `start_ms`, `zones`, `person`, `plate` |

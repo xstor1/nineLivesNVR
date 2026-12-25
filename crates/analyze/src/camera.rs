@@ -285,7 +285,7 @@ impl Eye {
                         }
                         let stretch = watch.as_ref().and_then(|w: &Watch| w.stretch);
                         let stretch = stretch.unwrap_or(1.0);
-                        if let Some(asked) = self.state.asked() {
+                        for asked in self.state.asked() {
                             // Whoever asked may have given up.
                             let _ = asked.try_send(Raw::of(&picture.image, stretch)?);
                         }

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from "svelte";
-  import { getBookmarks, getEvent, getEvents, getMarks, getMotion, getNewer, getRanges, getRecorded, type Camera, type Found, type Mark, type Overview, type Page, type Recorded } from "./api.ts";
+  import { acceptView, getBookmarks, getEvent, getEvents, getMarks, getMotion, getNewer, getRanges, getRecorded, type Camera, type Found, type Mark, type Overview, type Page, type Recorded } from "./api.ts";
   import AreaPicker from "./AreaPicker.svelte";
   import BookmarkBox from "./BookmarkBox.svelte";
   import { type Bookmark, titleOf } from "./bookmarks.ts";
@@ -39,7 +39,7 @@
   import SaveBar from "./SaveBar.svelte";
   import { around, aroundEvent, fitting, type Grip, moveEnd, moveStart } from "./save.ts";
   import { keepSpot, spotName } from "./spot.ts";
-  import { isOffline, lastSeen, offlineSince, present, summary, trouble } from "./status.ts";
+  import { isOffline, lastSeen, offlineSince, present, summary, trouble, unusual } from "./status.ts";
   import TimeBar from "./TimeBar.svelte";
   import {
     clock,
@@ -199,6 +199,17 @@
 
   const warned = $derived(health.bad && overview.recorder.running && health.camera !== camera);
   const live = $derived(target === undefined);
+  /** Since when it seems to be covered or turned. */
+  const odd = $derived(unusual([camera])[0]?.detect?.unusual_ms ?? undefined);
+  let accepted = $state<{ camera: string; since?: number; problem?: string }>();
+  const told = $derived(odd !== undefined && (accepted?.camera !== name || accepted.since !== odd));
+  async function isRight() {
+    const [camera, since] = [name, odd];
+    accepted = await acceptView(camera).then(
+      () => ({ camera, since }),
+      (e: unknown) => ({ camera, problem: sentence(e) }),
+    );
+  }
   /** No live video has come yet. */
   const connecting = $derived(live && !offline && !smallShown && !fullShown);
   // Without a picture the last moment that was seen is more useful than now.
@@ -721,8 +732,18 @@
 </Header>
 
 {#if warned}{@render notice(false)}{/if}
+{#if told}
+  <div class="card notice odd" role="status">
+    <span>
+      <strong>This camera may be covered or turned.</strong>
+      Its picture has been unlike all others since {moment(odd ?? 0, now)}.
+      {#if accepted?.camera === name && accepted.problem}<span class="red">{accepted.problem}</span>{/if}
+    </span>
+    {#if !watches}<button class="button" type="button" title="From now on this counts as usual" onclick={isRight}>It is right like this</button>{/if}
+  </div>
+{/if}
 
-<div class={["columns", { warned, saves: chosen !== undefined }]}>
+<div class={["columns", { warned: warned || told, saves: chosen !== undefined }]}>
   <section class="card viewer" aria-label={camera.title} bind:this={box}>
     <div class={["screen", live && offline && "empty"]}>
       {#if live && offline}
@@ -1047,6 +1068,15 @@
   .notice.inside {
     border-radius: 0;
     border-bottom: 1px solid var(--line);
+  }
+  .odd {
+    justify-content: space-between;
+  }
+  .odd strong {
+    font-weight: 500;
+  }
+  .odd button {
+    flex: none;
   }
   .notice :global(svg),
   .notice b {

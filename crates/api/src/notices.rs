@@ -79,6 +79,7 @@ pub async fn run(app: Shared) {
     let memory = Arc::new(Mutex::new((Follower::default(), Rules::default())));
     let mut link: Option<Link> = None;
     let mut cameras = Vec::new();
+    let mut seen = BTreeMap::new();
     let mut every = tokio::time::interval(LOOK);
     every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut turn = 0_u32;
@@ -138,10 +139,9 @@ pub async fn run(app: Shared) {
                     failing.as_ref().map(|f| f.1.as_str()),
                 )
             };
-            for message in told {
-                app.notices.sender.queue(message, now_ms);
-            }
+            tell_with_pictures(&app, told, PICTURES_WITHIN).await;
             cameras = status;
+            seen = detection.map(|d| d.1).unwrap_or_default();
         }
 
         let mode = app.mode.now();
@@ -178,7 +178,7 @@ pub async fn run(app: Shared) {
                 &config,
                 &mode,
                 &found.present,
-                &cameras,
+                (&cameras, &seen),
                 &found.news,
                 &found.pictures,
             );

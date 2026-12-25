@@ -429,6 +429,8 @@ struct Detect {
     motion_ms: i64,
     /// What it sees right now.
     present: Vec<Object>,
+    /// Since when it has shown something else than usual, as if covered or turned.
+    unusual_ms: Option<i64>,
 }
 
 /// What the index knows about a camera.
@@ -519,6 +521,7 @@ async fn cameras(
                     zones: d.zones.iter().map(|z| z.name.clone()).collect(),
                     objects: d.objects.keys().copied().collect(),
                     motion_ms: status.motion_ms,
+                    unusual_ms: status.unusual_ms.filter(|_| c.watches_view()),
                     present: present
                         .iter()
                         .filter(|(camera, _)| *camera == c.name)
@@ -834,6 +837,7 @@ fn router(config: Config, place: Place, web: &FilePath) -> Result<(Router, Share
             "/api/cameras/{camera}/turn",
             get(turning::presets).post(turning::order),
         )
+        .route("/api/cameras/{camera}/view", post(picture::accept))
         .route("/api/cameras/{camera}/recordings", get(recordings))
         .route("/api/cameras/{camera}/playlist.m3u8", get(hls))
         .route("/api/cameras/{camera}/clip.mp4", get(clip::clip))
@@ -3003,6 +3007,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_new_view_is_accepted_by_the_analysis() {
+        let turns = "[[camera]]\nname='dome'\nmain='rtsp://10.9.8.7/y'\nsub='rtsp://10.9.8.7/z'\n\
+                     username='me'\npassword='pw'\nptz_port=80\n\
+                     [[camera]]\nname='yard'\nmain='rtsp://10.9.8.7/a'\nsub='rtsp://10.9.8.7/b'";
+        let f = Fixture::new(&format!("{}\n{turns}", with_user()));
+        let cookie = f.app.logins.open("eva").unwrap();
+        let cookie = cookie.split(';').next().unwrap();
+        let accept = async |camera: &str| {
+            let uri = format!("/api/cameras/{camera}/view");
+            let headers = [("content-type", "application/json"), ("cookie", cookie)];
+            f.send("POST", &uri, &headers, "").await.status.as_u16()
+        };
+        assert_eq!(accept("yard").await, 503, "the analysis does not run");
+        let answers: Vec<&[u8]> = vec![br#"{"error":null}"#, br#"{"error":"no"}"#];
+        let asked = draws(&f, answers);
+        assert_eq!(accept("yard").await, 204);
+        assert_eq!(accept("yard").await, 503);
+        assert_eq!(accept("cam").await, 404, "nothing is looked for there");
+        assert_eq!(accept("dome").await, 404, "it turns all the time");
+        assert_eq!(accept("none").await, 404);
+        let asked = asked.await.unwrap();
+        assert_eq!(asked[0], json!({ "camera": "yard", "right": true }));
+    }
+
+    #[tokio::test]
     async fn another_program_marks_a_moment_and_nothing_else() {
         let yard = "[[camera]]\nname='yard'\nmain='rtsp://10.9.8.7/y'";
         let f = Fixture::new(&format!("{}\n{yard}", with_user()));
@@ -3429,6 +3458,7 @@ mod tests {
             ("POST", "/api/settings/try"),
             ("POST", "/api/settings/find"),
             ("POST", "/api/cameras/cam/turn"),
+            ("POST", "/api/cameras/cam/view"),
             ("POST", "/api/exports"),
             ("DELETE", "/api/exports/x"),
             ("PATCH", "/api/exports/x"),

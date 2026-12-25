@@ -8,7 +8,7 @@
   import Picture from "./Picture.svelte";
   import Groups from "./Groups.svelte";
   import { numberKeys } from "./numbers.ts";
-  import { history, inGroups, isOffline, present, summary, trouble } from "./status.ts";
+  import { history, inGroups, isOffline, present, summary, trouble, unusual, unusualTitle } from "./status.ts";
   import { groupLink } from "./groups.ts";
   import { clock, gridColumns } from "./time.ts";
 
@@ -45,6 +45,7 @@
   {/snippet}
 </Header>
 {#if blind}<p class="card blind">{blind}</p>{/if}
+{#if unusual(cameras)[0]}<a class="card blind" href="#camera/{unusual(cameras)[0]?.name}">{unusualTitle(cameras)}</a>{/if}
 
 {#if overview.analyzer?.seen_ms}<Latest {overview} {onseen} />{/if}
 <Groups cameras={overview.cameras} page="home" {groups} />
@@ -86,6 +87,7 @@
     grid-template-columns: minmax(0, 1fr);
   }
   .blind {
+    display: block;
     padding: 12px 16px;
   }
   a.card {

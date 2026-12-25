@@ -88,3 +88,11 @@ test("streams are commented", () => {
   assert.match(advice({ main: seen(3840, 2160, "hvc1.1"), sub: null }, false).join(), /H\.265.*Without a second/s);
   assert.deepEqual(advice({ main: { error: "x" }, sub: seen(640, 480) }, false), []);
 });
+
+test("whether a covered camera is told is only sent when it changed", () => {
+  const before = formOf(gate, usual);
+  assert.equal(before.watched, true);
+  assert.deepEqual(patchOf({ ...before, watched: false }, before, false), { detect: { watch_view: false } });
+  const off = formOf({ ...gate, detect: { watch_view: false } }, usual);
+  assert.deepEqual(patchOf({ ...off, watched: true }, off, false), { detect: { watch_view: null } });
+});

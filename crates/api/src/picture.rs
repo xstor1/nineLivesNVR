@@ -80,6 +80,29 @@ pub async fn take(
     ))
 }
 
+/// Somebody says that what the camera shows now is right, although it is new.
+pub async fn accept(
+    State(app): State<Shared>,
+    Path(camera): Path<String>,
+) -> Result<StatusCode, Failure> {
+    check_camera(&camera)?;
+    if !(app.cameras().iter()).any(|c| c.name == camera && c.watches_view()) {
+        return Err(NOT_FOUND);
+    }
+    let socket = app.config().storage.pictures_socket();
+    let question = json!({ "camera": camera, "right": true });
+    let told = tokio::time::timeout(PATIENCE, talk(&socket, &question)).await;
+    let told = told.ok().and_then(Result::ok);
+    let answer = told.and_then(|a| serde_json::from_slice::<Value>(&a).ok());
+    match answer {
+        Some(answer) if answer["error"].is_null() => Ok(StatusCode::NO_CONTENT),
+        _ => Err(Failure(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "the detection has to run for this",
+        )),
+    }
+}
+
 pub async fn show(
     State(app): State<Shared>,
     Path(camera): Path<String>,

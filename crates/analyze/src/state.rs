@@ -87,6 +87,8 @@ impl Moved {
     }
 }
 
+const MOST_ASKED: usize = 4;
+
 pub struct CameraState {
     pub name: String,
     status: Mutex<DetectStatus>,
@@ -97,7 +99,9 @@ pub struct CameraState {
     times: Mutex<[Times; 2]>,
     movement: Mutex<Moved>,
     /// Somebody waits for the next picture.
-    asked: Mutex<Option<SyncSender<Raw>>>,
+    asked: Mutex<Vec<SyncSender<Raw>>>,
+    /// Somebody says that the camera shows what it should.
+    right: AtomicBool,
 }
 
 impl CameraState {
@@ -110,17 +114,33 @@ impl CameraState {
             times: Mutex::default(),
             movement: Mutex::default(),
             asked: Mutex::default(),
+            right: AtomicBool::new(false),
         }
     }
     /// Where the next picture will come.
     pub fn ask(&self) -> Receiver<Raw> {
         let (there, here) = sync_channel(1);
-        *lock(&self.asked) = Some(there);
+        let mut asked = lock(&self.asked);
+        // Those that gave up are still among them until the next picture.
+        if asked.len() >= MOST_ASKED {
+            asked.remove(0);
+        }
+        asked.push(there);
         here
     }
     /// Who waits for a picture. Each question is told once.
-    pub fn asked(&self) -> Option<SyncSender<Raw>> {
-        lock(&self.asked).take()
+    pub fn asked(&self) -> Vec<SyncSender<Raw>> {
+        std::mem::take(&mut lock(&self.asked))
+    }
+    pub fn accept_view(&self) {
+        self.right.store(true, Ordering::Relaxed);
+    }
+    /// Whether somebody has said so. It holds until a picture was learnt.
+    pub fn view_is_right(&self) -> bool {
+        self.right.load(Ordering::Relaxed)
+    }
+    pub fn view_learnt(&self) {
+        self.right.store(false, Ordering::Relaxed);
     }
     /// A picture taken at this time was looked at.
     pub fn watched(&self, at: i64, motion: bool) {

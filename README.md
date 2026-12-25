@@ -58,7 +58,7 @@ them. Cameras are added on the page: enter the address and the login, and *Find 
   chooses up to four things worth knowing.
 - **Tells you** on your phone through [ntfy](https://ntfy.sh), by a webhook, or through MQTT, where Home Assistant finds the
   cameras by itself. Other things at home than away, if you like: it notices when
-  the last phone has left the Wi-Fi. A new rule is tried on the last week first, so you know how often it would ring. It also tells you when a camera has stopped working.
+  the last phone has left the Wi-Fi. A new rule is tried on the last week first, so you know how often it would ring. It also tells you when a camera has stopped working, or was covered or turned.
 - **Plays back with a time bar** that shows pictures while you move over it, up to eight times faster, and shows what the
   other cameras saw at that moment. Or play them together: quiet times are left out, and the camera that sees something
   becomes large by itself. Any part can be saved as MP4, from all of them at once, faster as well.

@@ -27,6 +27,7 @@ mod state;
 mod store;
 mod thumbnail;
 mod track;
+mod view;
 
 use std::fs::File;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -55,6 +56,7 @@ use crate::state::{CameraState, State};
 use crate::store::{Message, Store};
 use crate::thumbnail::Raw;
 use crate::track::{Tracker, Update};
+use crate::view::Watcher;
 
 /// Pictures the model looks at together. On an RTX 2060 Super more are not faster
 /// and need more memory.
@@ -323,6 +325,18 @@ pub async fn run(config: Config, watch: Watch, every_picture: bool) -> Result<()
                         steady("recognising", &stop, AGAIN, work, broke)
                     })?;
                 }
+                let still = cameras.iter().filter(|(c, _)| c.watches_view());
+                let still: Vec<_> = still.map(|(c, _)| c.name.clone()).collect();
+                let mut watcher = Watcher::new(&config.storage.views(), &state, &still);
+                let stop = ending.clone();
+                // Nobody waits for its end.
+                thread("views".into(), move || {
+                    let work = || {
+                        watcher.run(&stop);
+                        Ok(())
+                    };
+                    steady("watching the views", &stop, AGAIN, work, |_| ())
+                })?;
                 let settings = cameras.iter().map(|(c, d)| (c.name.clone(), d.clone()));
                 let mut mind = Mind {
                     trackers: trackers(settings, detector.min_score),

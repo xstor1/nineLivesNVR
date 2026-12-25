@@ -54,7 +54,7 @@ All cameras and how they are.
       "height": 2160,
       "oldest_ms": 1764547200000,
       "newest_ms": 1767225595000,
-      "detect": { "state": "running", "error": null, "zones": ["Driveway"], "objects": ["person", "car"], "present": ["person"] }
+      "detect": { "state": "running", "error": null, "zones": ["Driveway"], "objects": ["person", "car"], "present": ["person"], "unusual_ms": null }
     }
   ]
 }
@@ -66,7 +66,7 @@ All cameras and how they are.
 | `state` | `recording`, `connecting` or `waiting` until it tries again; `error` tells why |
 | `damaged` | parts of the video do not arrive |
 | `oldest_ms`, `newest_ms` | from when to when there are recordings, with gaps perhaps |
-| `detect` | `null` if nothing is looked for there; `present` is what it sees right now |
+| `detect` | `null` if nothing is looked for there; `present` is what it sees right now, `unusual_ms` since when it may be covered or turned |
 | `analyzer` | `null` if detection is switched off |
 
 ### `GET /api/cameras/NAME/picture.jpg`

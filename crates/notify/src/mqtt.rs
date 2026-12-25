@@ -6,6 +6,7 @@
 //! | `mode` | `home` or `away`, as switched on the page |
 //! | `events` | JSON for each event that began, ended, goes on, was described or recognised |
 //! | `CAMERA/recording` | `ON` or `OFF` |
+//! | `CAMERA/unusual` | `ON` if it may be covered or turned, otherwise `OFF` |
 //! | `CAMERA/OBJECT` | how many are there now |
 //! | `CAMERA/picture` | JPEG of the last event |
 //! | `CAMERA/last` | JSON: what the last event was, in words |
@@ -19,6 +20,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use config::{Config, Mqtt, Object};
+use events::DetectStatus;
 use index::{CameraStatus, State};
 use rumqttc::{AsyncClient, ConnectionError, Event, LastWill, MqttOptions, Packet, QoS};
 use serde::{Deserialize, Serialize};
@@ -38,6 +40,8 @@ const FILE: &str = "mqtt.json";
 
 /// How many objects are there now, by camera.
 type Present = BTreeMap<(String, Object), usize>;
+/// What the analysis says about each camera.
+type Seen = BTreeMap<String, DetectStatus>;
 type Topics = BTreeMap<String, Vec<u8>>;
 type Last = HashMap<String, (i64, i64)>;
 
@@ -188,7 +192,7 @@ impl Link {
         config: &Config,
         mode: &Mode,
         present: &Present,
-        cameras: &[(String, CameraStatus)],
+        (cameras, seen): (&[(String, CameraStatus)], &Seen),
         news: &[News],
         pictures: &HashMap<i64, Vec<u8>>,
     ) {
@@ -201,7 +205,7 @@ impl Link {
             self.kept.values_mut().for_each(Vec::clear);
         }
         let topic = self.settings.topic.clone();
-        let mut states = states(&topic, config, present, cameras);
+        let mut states = states(&topic, config, present, cameras, seen);
         states.insert(format!("{topic}/mode"), mode.name().into());
         if self.settings.discovery {
             states.extend(discovery(&topic, config));
@@ -340,17 +344,31 @@ fn looked_for(config: &Config) -> impl Iterator<Item = (&config::Camera, Object)
     })
 }
 
+/// Cameras that somebody would notice to be covered.
+fn with_views(config: &Config) -> impl Iterator<Item = &config::Camera> {
+    let cameras = config.cameras.iter().filter(|_| config.detect.enabled);
+    cameras.filter(|c| c.watches_view())
+}
+
 fn states(
     topic: &str,
     config: &Config,
     present: &Present,
     cameras: &[(String, CameraStatus)],
+    seen: &Seen,
 ) -> Topics {
     let mut states = Topics::from([(format!("{topic}/status"), b"online".to_vec())]);
     for (name, status) in cameras {
         let recording = status.state == State::Recording;
         let text = if recording { "ON" } else { "OFF" };
         states.insert(format!("{topic}/{name}/recording"), text.into());
+    }
+    for camera in with_views(config) {
+        let unusual = seen
+            .get(&camera.name)
+            .is_some_and(|s| s.unusual_ms.is_some());
+        let text = if unusual { "ON" } else { "OFF" };
+        states.insert(format!("{topic}/{}/unusual", camera.name), text.into());
     }
     for (camera, object) in looked_for(config) {
         let count = present.get(&(camera.name.clone(), object)).unwrap_or(&0);
@@ -407,6 +425,15 @@ fn discovery(topic: &str, config: &Config) -> Topics {
             add("sensor", camera, "last", last);
         }
     }
+    for camera in with_views(config) {
+        let unusual = json!({
+            "name": "Covered or turned",
+            "device_class": "problem",
+            "entity_category": "diagnostic",
+            "state_topic": format!("{topic}/{}/unusual", camera.name),
+        });
+        add("binary_sensor", camera, "unusual", unusual);
+    }
     for (camera, object) in looked_for(config) {
         let presence = json!({
             "name": title(object),
@@ -462,6 +489,7 @@ mod tests {
                 "homeassistant/binary_sensor/ninelives/gate_cat/config",
                 "homeassistant/binary_sensor/ninelives/gate_person/config",
                 "homeassistant/binary_sensor/ninelives/gate_recording/config",
+                "homeassistant/binary_sensor/ninelives/gate_unusual/config",
                 "homeassistant/image/ninelives/gate_picture/config",
                 "homeassistant/sensor/ninelives/gate_last/config",
                 "homeassistant/sensor/ninelives/mode/config",
@@ -503,12 +531,12 @@ mod tests {
         without.cameras = left.cloned().collect();
         let topic = "ninelives";
         let mut kept: HashMap<String, Vec<u8>> = HashMap::new();
-        kept.extend(states(topic, &with, &Present::new(), &[]));
+        kept.extend(states(topic, &with, &Present::new(), &[], &Seen::new()));
         kept.extend(discovery(topic, &with));
         kept.insert("ninelives/gate/picture".into(), b"JPEG".to_vec());
         kept.insert("ninelives/attic/picture".into(), b"JPEG".to_vec());
         let now = |config: &Config| {
-            let mut now = states(topic, config, &Present::new(), &[]);
+            let mut now = states(topic, config, &Present::new(), &[], &Seen::new());
             now.extend(discovery(topic, config));
             now
         };
@@ -566,6 +594,11 @@ mod tests {
             ..Default::default()
         };
         let cameras = [("gate".to_owned(), status)];
+        let turned = DetectStatus {
+            unusual_ms: Some(T0),
+            ..Default::default()
+        };
+        let seen = Seen::from([("gate".to_owned(), turned)]);
         let pictures = HashMap::from([(1, b"JPEG!".to_vec())]);
         let mode = Mode {
             away: true,
@@ -578,7 +611,7 @@ mod tests {
                 &config,
                 &mode,
                 &follower.present(),
-                &cameras,
+                (&cameras, &seen),
                 &news,
                 &pictures,
             );
@@ -594,7 +627,7 @@ mod tests {
                 &config,
                 &mode,
                 &follower.present(),
-                &cameras,
+                (&cameras, &seen),
                 &news,
                 &pictures,
             );
@@ -618,6 +651,7 @@ mod tests {
             "ninelives/statusonline",
             "ninelives/modeaway",
             "ninelives/gate/recordingON",
+            "ninelives/gate/unusualON",
             "ninelives/gate/pictureJPEG!",
             "ninelives/gate/last{",
             "\"type\":\"new\"",

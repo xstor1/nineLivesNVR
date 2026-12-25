@@ -113,6 +113,7 @@ password = "change me"      # or password_env = "GATE_PASSWORD"
 # objects = ["person", "dog"]
 # min_scores = { person = 0.7 }
 # recognise = false         # no number plates and faces on this camera
+# watch_view = false        # do not tell when it is covered or turned
 # only_zones = true         # ignore objects that were in no zone
 # masks = [                 # never look here, such as at a road or a flag
 #   [[0.0, 0.0], [1.0, 0.0], [1.0, 0.2], [0.0, 0.25]],

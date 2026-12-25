@@ -826,6 +826,7 @@ mod tests {
             zones: vec![],
             only_zones: false,
             recognise: true,
+            watch_view: true,
         }
     }
 

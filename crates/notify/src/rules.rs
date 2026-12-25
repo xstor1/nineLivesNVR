@@ -21,6 +21,8 @@ const NEAR_MS: i64 = 10_000;
 const LATE_MS: i64 = 600_000;
 /// The recorder writes its status every few seconds.
 const SILENT_MS: i64 = 60_000;
+/// The last seconds are not in a finished file yet.
+const RECORDED_MS: i64 = 20_000;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Message {
@@ -293,7 +295,10 @@ impl Rules {
                     text: text.to_owned(),
                     link: linked(rule, &link),
                     event: None,
-                    scene: None,
+                    // What is in front of the camera says more than words.
+                    scene: (b.camera.clone())
+                        .filter(|c| !over && view_of(c) == b.key)
+                        .map(|c| (c, now_ms - RECORDED_MS)),
                     picture: None,
                     urgent: !over,
                     details: json!({ "trouble": { "camera": b.camera, "over": over } }),
@@ -322,7 +327,9 @@ impl Rules {
             let mut names = cameras.iter().map(|(name, _)| name);
             // Time in which nobody looked does not count as time without detection.
             let unwatched = |name: &String| {
-                trouble.reported && detects(config, name) && unwatched_of(name) == *key
+                trouble.reported
+                    && detects(config, name)
+                    && (unwatched_of(name) == *key || view_of(name) == *key)
             };
             key == PROBLEM
                 || broken.iter().any(|(b, _)| b.key == *key)
@@ -354,6 +361,10 @@ fn trouble_of(camera: &str) -> String {
 
 fn unwatched_of(camera: &str) -> String {
     format!("detection {camera}")
+}
+
+fn view_of(camera: &str) -> String {
+    format!("view {camera}")
 }
 
 fn broken(
@@ -447,6 +458,21 @@ fn unwatched(
         };
         let watched = status.is_some_and(|s| s.state == DetectState::Running);
         all.push((broken, !watched));
+        // Without pictures nobody knows what it shows.
+        if !watched {
+            continue;
+        }
+        let covered = Broken {
+            key: view_of(name),
+            camera: Some(name.clone()),
+            title: format!("{title} may be covered or turned"),
+            again: format!("{title} shows what it usually does again"),
+            text: "Its picture is unlike all that it has shown before. If it should be like this, \
+                   say so on the page of the camera."
+                .into(),
+        };
+        let unusual = status.is_some_and(|s| s.unusual_ms.is_some());
+        all.push((covered, unusual));
     }
     all
 }
@@ -728,6 +754,49 @@ mod tests {
         assert_eq!(look(500, 400, State::Waiting), [""; 0]);
         let works = "Front gate is recorded again";
         assert_eq!(look(510, 510, State::Recording), [works]);
+    }
+
+    #[test]
+    fn a_covered_camera_is_told_with_a_picture() {
+        let mut f = Fixture::new("troubles = true", false);
+        let mut look = |after_s: i64, state, unusual: bool| {
+            let now = T0 + after_s * 1000;
+            let recorder = RecorderStatus {
+                heartbeat_ms: now,
+                ..Default::default()
+            };
+            let status = CameraStatus {
+                state: State::Recording,
+                ..Default::default()
+            };
+            let analyzer = AnalyzerStatus {
+                heartbeat_ms: now,
+                ..Default::default()
+            };
+            let gate = DetectStatus {
+                state,
+                unusual_ms: unusual.then_some(T0),
+                ..Default::default()
+            };
+            let seen = (analyzer, BTreeMap::from([("gate".to_owned(), gate)]));
+            let cameras = [("gate".to_owned(), status)];
+            let told = (f.rules).troubles(now, &f.config, &recorder, &cameras, Some(&seen), None);
+            told.into_iter()
+                .map(|m| (m.title, m.scene.map(|(_, ms)| ms)))
+                .collect::<Vec<_>>()
+        };
+        use DetectState::{Running, Waiting};
+        assert_eq!(look(0, Running, false), []);
+        assert_eq!(look(10, Running, true), []);
+        let covered = "Front gate may be covered or turned".to_owned();
+        let scene = Some(T0 + 130_000 - RECORDED_MS);
+        assert_eq!(look(130, Running, true), [(covered, scene)]);
+        assert_eq!(look(300, Running, true), []);
+        // Without pictures nobody knows, so nothing is over.
+        assert_eq!(look(310, Waiting, true), []);
+        assert_eq!(look(320, Running, true), []);
+        let again = "Front gate shows what it usually does again".to_owned();
+        assert_eq!(look(330, Running, false), [(again, None)]);
     }
 
     #[test]

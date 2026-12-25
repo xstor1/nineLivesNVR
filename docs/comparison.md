@@ -77,5 +77,6 @@ repository, so anybody can repeat it.
   left out and the camera that sees something becomes large by itself. Frigate has
   [a grid of all cameras](https://docs.frigate.video/usage/review) with one time and marks those with motion.
 - Webhooks for single rules, and messages when a camera has not been recorded for two minutes.
+- A message when a camera has been covered or turned.
 - Detection of a recording disk that is not mounted, before the system disk fills up.
 - Recording that carries on with the last good settings if there is a mistake in the file.

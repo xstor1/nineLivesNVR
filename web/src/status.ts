@@ -25,6 +25,16 @@ export function offlineSince(c: Camera, now: number): string {
   return seen === null ? "No picture yet" : `Offline since ${moment(seen, now)}`;
 }
 
+/** Cameras that seem to be covered or turned. Of others something worse is told. */
+export const unusual = (list: Camera[]): Camera[] =>
+  list.filter((c) => typeof c.detect?.unusual_ms === "number" && trouble(c, 0) === "");
+
+export function unusualTitle(list: Camera[]): string {
+  const [first, second] = unusual(list);
+  if (!first) return "";
+  return second ? `${unusual(list).length} cameras may be covered or turned` : `${first.title} may be covered or turned`;
+}
+
 /** What the camera sees right now, such as "Person, car". */
 export const present = (c: Camera): string =>
   (c.detect?.present ?? []).map((o, i) => (i ? OBJECTS[o][0].toLowerCase() : OBJECTS[o][0])).join(", ");
