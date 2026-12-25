@@ -222,7 +222,9 @@ recorded. **Not tested** with healthchecks.io, Uptime Kuma or a real power cut.
 [ADR 0023](adr/0023-settings-beside-recordings.md). Tried on the reference server with one simulated camera: the copy was there
 within a minute. Then settings and databases were deleted and the installation was run again. The camera was recorded at once, the
 bookmark was there, and so were the recordings made after the copy. With the answer no, the old copy was put aside. CI repeats
-this with a login for every change. **Not tested:** a disk that really breaks, another computer, and databases of many weeks.
+this with a login for every change. A review then found that newer data in `data` would have been overwritten, that detection stayed off
+if the driver of the card was installed later, that the chosen models were lost and that two installations with the same recordings would
+have filled the disk with copies. This is corrected; `testbed/restore.sh` tries parts of `install.sh` for it with made-up directories. **Not tested:** a disk that really breaks, another computer, and databases of many weeks.
 
 ### A recorder that is taken away
 
@@ -263,7 +265,9 @@ on. The page was looked at in Chromium, light and dark and on the width of a pho
 
 The 16 real cameras of the reference server were asked once. All answered by ONVIF and said that they have events, and all refused
 the login that is used for their streams. So a login for ONVIF can now be entered apart, and a camera that refuses it is left alone for
-an hour, because some lock out the whole server. **Not tried:** hearing an event from any real camera or doorbell. The names
+an hour, because some lock out the whole server. A review found that some kinds of refusal were not known as such and would have been
+repeated every minute, and that a camera which allows only Basic authentication would have got the password in plain text. Tests cover seven
+kinds of refusal now, and that each costs one or two logins. **Not tried:** hearing an event from any real camera or doorbell. The names
 of the events come from other open programs and from forums, so some makes may need a correction.
 
 ### A disk that is about to fail

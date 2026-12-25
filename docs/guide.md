@@ -71,13 +71,14 @@ Recordings on a disk of their own are still there then. So that cameras, zones, 
 a copy of them is kept beside the recordings: settings within a minute after a change, databases once a day.
 
 Put in a new disk, install Linux, connect the disk with the recordings and run the [installation](../README.md#install) again. Choose the same
-directory for recordings. It finds the copy and asks whether to use it. Everybody logs in with the password from before. What was
+directory for recordings; it suggests one where it finds a copy. Then it asks whether to use it. Everybody logs in with the password from before. What was
 found or named since the last copy is missing. Recordings are added again by themselves, also those made after the copy.
 
 - **Passwords of cameras are in the copy**, readable for whoever has the disk. The recordings are not encrypted either. To have
   no copy, switch it off under *Settings → Recordings → Settings beside the recordings* and delete the directory `.backup` there.
 - It does not help if both are on the same disk, and not if somebody takes the computer along. *Settings → Recordings* tells the
   first, and for the second there are [copies in another place](#copies-in-another-place).
+- If there is no driver for the graphics card yet, everything else works. Install the driver and run the same command again.
 - If you answer no, the old copy stays in a directory `.backup-` with a number. The new installation never overwrites it.
 
 ### Copies in another place
@@ -222,7 +223,7 @@ in and goes out again is both, also within one event, if each side lasts a secon
 **If somebody covers or turns a camera**, it is recorded as before, but not what you want to see. The detection learns for a day what
 each camera usually shows, by day and by night. After that the same rules tell you, with a picture, when it has shown
 something else for about seven minutes. If you have turned it yourself, press *It is right like this* on its page; otherwise the new
-view counts as usual after a day. A picture out of focus is not noticed. Thick fog or the first snow may be taken for it.
+view counts as usual after a day. Either way the next day is only learnt again, and nothing is told during it. A picture out of focus is not noticed. Thick fog or the first snow may be taken for it.
 It can be switched off for each camera in *Camera setup*, and is always off for cameras that can turn.
 
 **If the server itself is gone.** Without power or internet nothing at home can send a message. Switch on *If this server is
