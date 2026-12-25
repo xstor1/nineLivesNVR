@@ -33,6 +33,11 @@ bookmark longer. A bell is pressed three times, and a sensor reports for as long
 **A rule for messages can tell about bookmarks of programs**, if somebody switches that on. The picture is the one of an event
 at the same time and place, because whoever rings has usually been seen on the way. Without one it shows the whole place.
 
+**Live video is an endless MP4 file over HTTP**, `GET /api/cameras/NAME/live.mp4`, and not RTSP as in Frigate. go2rtc could
+offer RTSP, but knows only one password for everything. This way the keys and their cameras count here as well, the port is the
+same, HTTPS works, and removing a key ends the video within seconds. go2rtc asks the camera once,
+however many watch. A program that reads too slowly is cut off. Programs that take nothing but RTSP cannot use it.
+
 **The analysis makes pictures when somebody asks**, `GET /api/cameras/NAME/picture.jpg`, on a socket of its own beside the one for
 [questions](0010-search.md). What a camera sees now is the next picture of the small stream, which is decoded anyway. Of an
 earlier moment the recording is decoded, by the same code that cuts out plates, one picture at a time. Nothing is made in

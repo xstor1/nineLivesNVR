@@ -68,6 +68,7 @@ them. Cameras are added on the page: enter the address and the login, and *Find 
 - **Shows many cameras at once** without wearing out the browser: a picture moves where something happens.
 - **Keeps a copy elsewhere**, if you like, for when somebody takes the computer along: recordings with events go to another
   place by WebDAV some seconds after they were made. After an outage it catches up.
+- **Gives live video and pictures to other programs**, such as Home Assistant, without telling them the password of the camera.
 - **Takes hints from other programs:** a doorbell, an alarm or Home Assistant marks a moment in the recording and tells your phone
   who is there, with a key that can do nothing else. You can do it yourself with one key.
 - **Is set up in the browser**: cameras, groups, detection, storage, messages and people who may only watch, all cameras or some.

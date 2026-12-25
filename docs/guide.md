@@ -312,9 +312,21 @@ sees now. It is taken from the small stream that is watched for objects, so it c
 milliseconds since 1970 gives what was recorded then, sharp, from the large stream; the last five seconds are shown as now.
 `&size=` is the longer side in pixels, up to 1920. The detection has to run for it.
 
-To see a camera in Home Assistant, add the integration *Generic Camera* for each: *Still Image URL* is
-`http://SERVER:8080/api/cameras/gate/picture.jpg`, the username can be anything, and the password is the key. It shows single
-pictures, not the live video.
+**Live video.** With such a key, `http://SERVER:8080/api/cameras/gate/live.mp4` is an MP4 file that never ends, with the video as
+the camera sends it. It is the small stream; `live.mp4?full=true` gives the large one. As login, any username and the key as the
+password. `ffplay` and other programs that take an address can show it. The program does not have to know the password of the
+camera, and when the key is removed, the video ends.
+
+**To see a camera in Home Assistant**, add the integration *Generic Camera* for each:
+
+| | |
+|---|---|
+| Still Image URL | `http://SERVER:8080/api/cameras/gate/picture.jpg` |
+| Stream Source URL | `http://SERVER:8080/api/cameras/gate/live.mp4` |
+| Username, Password | anything, and the key |
+
+If Home Assistant says that the stream does not answer in time, the camera sends a keyframe too rarely. A keyframe every two
+seconds is good; this is set in the camera. The live video there is some seconds late, because Home Assistant cuts it into pieces.
 
 ## Home Assistant and MQTT
 
