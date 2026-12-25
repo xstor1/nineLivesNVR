@@ -764,7 +764,8 @@ mod tests {
             };
             let detection = (analyzer, BTreeMap::from([("gate".to_owned(), gate)]));
             let cameras = [("gate".to_owned(), camera)];
-            let found = (f.rules).troubles(now, &config, &recorder, &cameras, Some(&detection), None);
+            let found =
+                (f.rules).troubles(now, &config, &recorder, &cameras, Some(&detection), None);
             told.extend(found.into_iter().map(|m| m.title));
         };
         for s in (0..3600).step_by(5) {
@@ -809,7 +810,8 @@ mod tests {
             };
             let detection = (analyzer, BTreeMap::from([("gate".to_owned(), gate)]));
             let cameras = [("gate".to_owned(), camera)];
-            let told = (f.rules).troubles(now, &f.config, &recorder, &cameras, Some(&detection), None);
+            let told =
+                (f.rules).troubles(now, &f.config, &recorder, &cameras, Some(&detection), None);
             told.into_iter().map(|m| m.title).collect::<Vec<_>>()
         };
         use DetectState::Waiting;

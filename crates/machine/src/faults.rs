@@ -139,7 +139,7 @@ fn entry(line: &str) -> Option<(Stamp, String)> {
 /// One error can have several names, such as `DeviceError, MediaError`. Others are
 /// no sign of a bad disk, such as a command that it does not know.
 fn fault(text: &str) -> Option<Fault> {
-    let has = |name| text.split(',').any(|part| part.trim() == name);
+    let has = |name: &str| text.split(',').any(|part| part.trim() == name);
     let names = [
         ("MediaError", Fault::Media),
         ("BusError", Fault::Link),
