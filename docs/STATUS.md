@@ -466,8 +466,8 @@ a question does not get. **Not tested:** any real camera, and a server with a fi
 
 A rule can send a summary of the day at a chosen time. Tried on the reference server with four simulated cameras: it came 5 seconds
 after the minute had begun, by ntfy's way of sending and as JSON, and not again after `nvr api` was started anew. A camera without a picture was the
-title, and one that was lost during the trial was told with its gap, then as not recorded. Finding the gaps of a day read
-164,000 entries for the 16 real cameras there, which took 0.8 seconds. The choice of the language model was tried with an imitated one.
+title, and one that was lost during the trial was told with its gap, then as not recorded. Reading a day from the index,
+164,000 entries for the 16 real cameras there, took a small script 0.8 seconds. The choice of the language model was tried with an imitated one.
 **Not tested:** a real phone, and a summary of a whole day.
 
 ### Home Assistant
