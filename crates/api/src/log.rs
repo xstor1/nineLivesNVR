@@ -245,8 +245,8 @@ pub fn run(app: &Shared) {
         };
         let config = app.config();
         let path = config.storage.log_db();
-        let mut write = || {
-            let db = match &mut log {
+        let mut write = |log: &mut Option<events::Log>| {
+            let db = match log {
                 Some(db) => db,
                 none => none.insert(events::Log::open(&path)?),
             };
@@ -260,11 +260,15 @@ pub fn run(app: &Shared) {
             }
             events::Result::Ok(())
         };
-        if let Err(e) = write() {
+        // Once more, or what was done while the file was busy or damaged is lost.
+        for last in [false, true] {
+            let Err(e) = write(&mut log) else { break };
             warn!("cannot write who did what: {e}");
             log = None;
             if index::Index::is_corrupt(&e) {
                 renew(&path);
+            } else if !last {
+                std::thread::sleep(Duration::from_millis(200));
             }
         }
     }
