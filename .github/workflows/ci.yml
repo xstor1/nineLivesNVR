@@ -136,8 +136,7 @@ jobs:
           test "$(recorder '{{.Image}} {{.State.Running}}')" = "$before true"
           # The connection breaks while the new version is tried.
           ./install.sh --yes > output 2>&1 & installer=$!
-          for _ in $(seq 300); do if grep -q "^.*Starting" output; then break; fi; sleep 1; done
-          sleep 4
+          for _ in $(seq 900); do if [ "$(recorder '{{.Image}}')" != "$before" ]; then break; fi; sleep 0.3; done
           kill -HUP $installer
           if wait $installer; then cat output; echo "it said nothing"; exit 1; fi
           cat output

@@ -548,14 +548,14 @@ forget_version() {
 # Starts everything and waits until it does what it did before. Otherwise "problem" says
 # what is missing.
 start() {
-  local since now end
+  local since now end latest
   problem="The containers could not be started."
   "${compose[@]}" up -d --remove-orphans >>"$log" 2>&1 || return 1
   started=$SECONDS
   restarts=$(of_recorder '{{.RestartCount}}')
   restarts=${restarts:-0}
   since=$(date +%s)
-  end=$((SECONDS + 90))
+  end=$((SECONDS + 90)) latest=$((SECONDS + 900))
   while [ "$SECONDS" -lt "$end" ]; do
     if ! answers "$port"; then
       problem="The web does not answer on port $port."
@@ -565,7 +565,7 @@ start() {
       now=$(of_recorder '{{.RestartCount}}')
       [ "$((${now:-0} - restarts))" -lt 4 ] || return 1
       # It records already, but tells only after its database is copied.
-      if mine test -e data/recorder.before-update.part; then end=$((SECONDS + 90)); fi
+      if [ "$SECONDS" -lt "$latest" ] && mine test -e data/recorder.before-update.part; then end=$((SECONDS + 90)); fi
     elif [ "$was" -gt 0 ] && [ "$now" -eq 0 ]; then
       problem="No camera is being recorded, and before it were $was."
     else
@@ -583,6 +583,9 @@ go_back() {
   set +e
   trap - ERR
   trap '' INT HUP TERM PIPE
+  # Docker listens to Ctrl-C even so, therefore the terminal must not send it.
+  trap '{ stty isig </dev/tty; } 2>/dev/null' EXIT
+  { stty -isig </dev/tty; } 2>/dev/null
   step "Going back"
   say "$why The version from before the update is started again."
   "${compose[@]}" logs --no-color --tail 40 record api >>"$log" 2>&1 || true
@@ -591,6 +594,7 @@ go_back() {
   # It cannot use databases that the new version has changed. That one has left copies.
   # shellcheck disable=SC2016
   "${compose[@]}" run --rm --no-deps -T --entrypoint sh record -c '
+    rm -f /data/*.before-update.part
     find /data -maxdepth 1 -name "*.before-update.db" -newermt "@$0" | while IFS= read -r copy; do
       to=${copy%.before-update.db}.db
       rm -f "$to-wal" "$to-shm"
@@ -646,7 +650,7 @@ build_and_start() {
   web_port
   was=0 back='' silent='' new=$(images)
   # Only to something that worked.
-  if [ "${#previous[@]}" -gt 0 ] && answers "$port" && was=$(recorded); then back=1; else was=0; fi
+  if [[ " ${previous[*]} " == *" nvr:local "* ]] && answers "$port" && was=$(recorded); then back=1; else was=0; fi
 
   # The page shows it beside the version.
   build=$(env_value .env NVR_BUILD)

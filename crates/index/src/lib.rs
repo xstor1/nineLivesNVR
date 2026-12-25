@@ -482,6 +482,15 @@ impl Index {
         Ok(self.select(rest, [ms])?.pop())
     }
 
+    /// When the latest one ended. Works before an upgrade as well, so it asks only for
+    /// what was there from the beginning.
+    pub fn latest_end_before(&self, ms: i64) -> Result<Option<i64>> {
+        let sql = "SELECT start_ms + duration_ms FROM segment \
+                   WHERE start_ms < ? ORDER BY start_ms DESC LIMIT 1";
+        let mut statement = self.conn.prepare_cached(sql)?;
+        statement.query_row([ms], |r| r.get(0)).optional()
+    }
+
     /// All cameras that have segments. One step in the index for each.
     pub fn cameras(&self) -> Result<Vec<String>> {
         let sql = "SELECT camera FROM segment WHERE camera > ? ORDER BY camera LIMIT 1";
@@ -845,6 +854,9 @@ mod tests {
         let path = dir.path().join("i.db");
         drop(open(&path, &MIGRATIONS[..1]).unwrap());
         assert!(Index::is_of_an_older_version(&path));
+        let old = Index::open_read_only(&path).unwrap();
+        assert_eq!(old.latest_end_before(i64::MAX).unwrap(), None);
+        drop(old);
         std::thread::scope(|s| {
             let all: Vec<_> = (0..4).map(|_| s.spawn(|| Index::open(&path))).collect();
             for one in all {

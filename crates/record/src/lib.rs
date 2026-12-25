@@ -145,9 +145,7 @@ pub async fn run(config: Config, mut watch: Watch, problems: Option<Problems>) -
         // Said by the thread that tries it again.
         Some(Err(_)) | None => (None, None),
     };
-    let newest_ms = index
-        .as_ref()
-        .and_then(|index| disk::newest_before(index, now_ms()).unwrap_or_default());
+    let newest_ms = newest(index.as_ref(), &index_path);
     let shared = Arc::new(
         Shared::new(root, Rules::new(&config))
             .with_context(|| format!("cannot use {}", root.display()))?,
@@ -247,6 +245,17 @@ pub async fn run(config: Config, mut watch: Watch, problems: Option<Problems>) -
         Ok(Ok(true)) => result,
         _ => bail!("some video could not be written before the end"),
     }
+}
+
+/// When the latest recording ended, by which a wrong clock is noticed before
+/// anything is deleted. Known also while the index still waits for its upgrade.
+fn newest(index: Option<&Index>, path: &Path) -> Option<i64> {
+    let as_it_was = match index {
+        Some(_) => None,
+        None => Index::open_read_only(path).ok(),
+    };
+    let index = index.or(as_it_was.as_ref())?;
+    disk::newest_before(index, now_ms()).unwrap_or_default()
 }
 
 /// Commits changes of segments and the status. Never blocks the writers.
@@ -529,6 +538,27 @@ mod tests {
             ended = run(config, watch, None) => panic!("it ended: {ended:?}"),
             status = check => assert!(status.heartbeat_ms > 0),
         }
+    }
+
+    #[test]
+    fn the_latest_recording_is_known_before_the_index_is_upgraded() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("recorder.db");
+        assert_eq!(newest(None, &path), None);
+        let mut index = Index::open(&path).unwrap();
+        let end = now_ms() - 60_000;
+        index
+            .save(&[Segment {
+                camera: "a".into(),
+                start_ms: end - 10_000,
+                duration_ms: 10_000,
+                done: true,
+                ..Segment::default()
+            }])
+            .unwrap();
+        assert_eq!(newest(Some(&index), &path), Some(end));
+        drop(index);
+        assert_eq!(newest(None, &path), Some(end));
     }
 
     #[test]
