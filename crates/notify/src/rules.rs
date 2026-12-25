@@ -183,7 +183,10 @@ impl Rules {
                 let place = (rule.name.clone(), event.camera.clone());
                 #[allow(clippy::cast_possible_truncation, reason = "checked in config")]
                 let pause = (rule.pause_s * 1000.0) as i64;
-                let soon = self.told.get(&place).is_some_and(|t| now_ms - t < pause);
+                let soon = self
+                    .told
+                    .get(&place)
+                    .is_some_and(|t| lately(*t, now_ms, pause));
                 let wanted = rule.awake(event.start_ms) && mode.lets(rule, event.start_ms, now_ms);
                 if soon || !wanted {
                     continue;
@@ -208,7 +211,7 @@ impl Rules {
         let mut messages = Vec::new();
         // The longest pause is a day.
         self.rung
-            .retain(|_, told_ms| now_ms - *told_ms < 86_400_000);
+            .retain(|_, told_ms| lately(*told_ms, now_ms, 86_400_000));
         for mark in marks.iter().filter(|m| now_ms - m.end_ms < LATE_MS) {
             let rules = config.notify.iter();
             for rule in rules.filter(|r| r.enabled && r.wants_bookmark(&mark.text)) {
@@ -217,7 +220,10 @@ impl Rules {
                 let what = (rule.name.clone(), mark.camera.clone(), mark.text.clone());
                 #[allow(clippy::cast_possible_truncation, reason = "checked in config")]
                 let pause = (rule.pause_s * 1000.0) as i64;
-                let soon = self.rung.get(&what).is_some_and(|t| now_ms - t < pause);
+                let soon = self
+                    .rung
+                    .get(&what)
+                    .is_some_and(|t| lately(*t, now_ms, pause));
                 if !here || !wanted || soon {
                     continue;
                 }
@@ -467,7 +473,8 @@ fn unwatched(
             key: view_of(name),
             camera: Some(name.clone()),
             title: format!("{title} may be covered or turned"),
-            again: format!("{title} shows what it usually does again"),
+            // It was uncovered, or somebody or a whole day says that it is right.
+            again: format!("What {title} shows counts as usual again"),
             text: "Its picture is unlike all that it has shown before. If it should be like this, \
                    say so on the page of the camera."
                 .into(),
@@ -476,6 +483,11 @@ fn unwatched(
         all.push((covered, unusual));
     }
     all
+}
+
+/// A clock that was ahead for a moment must not keep a bell silent until then.
+fn lately(told_ms: i64, now_ms: i64, pause_ms: i64) -> bool {
+    (0..pause_ms).contains(&(now_ms - told_ms))
 }
 
 pub(crate) fn linked(rule: &Notify, place: &str) -> Option<String> {
@@ -819,7 +831,7 @@ mod tests {
         // Without pictures nobody knows, so nothing is over.
         assert_eq!(look(310, Waiting, true), []);
         assert_eq!(look(320, Running, true), []);
-        let again = "Front gate shows what it usually does again".to_owned();
+        let again = "What Front gate shows counts as usual again".to_owned();
         assert_eq!(look(330, Running, false), [(again, None)]);
     }
 
@@ -1327,6 +1339,13 @@ mod tests {
         assert_eq!(f.ring(T0 + 40_000, ring("Doorbell", T0 + 40_000)), []);
         assert_eq!(f.ring(T0 + 41_000, ring("Alarm", T0 + 41_000)).len(), 1);
         assert_eq!(f.ring(T0 + 60_000, ring("Doorbell", T0 + 60_000)).len(), 1);
+        // The clock was a year ahead for a moment.
+        let wrong = T0 + 365 * 86_400_000;
+        assert_eq!(f.ring(wrong, ring("Doorbell", wrong)).len(), 1);
+        assert_eq!(
+            f.ring(T0 + 120_000, ring("Doorbell", T0 + 120_000)).len(),
+            1
+        );
         let yard = Bookmark {
             camera: "yard".into(),
             ..ring("Doorbell", T0)

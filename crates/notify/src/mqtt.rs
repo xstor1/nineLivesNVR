@@ -23,7 +23,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use config::{Config, Mqtt, OWN_EVENT_SOURCE, Object, OwnEvent};
-use events::{Bookmark, DetectStatus};
+use events::{Bookmark, DetectState, DetectStatus};
 use index::{CameraStatus, State};
 use rumqttc::{AsyncClient, ConnectionError, Event, LastWill, MqttOptions, Packet, QoS};
 use serde::{Deserialize, Serialize};
@@ -332,7 +332,10 @@ fn gone(
     let stays = |name: &str| {
         config.cameras.iter().any(|c| {
             let of = name.strip_prefix(&format!("{topic}/{}/", c.name));
-            matches!(of, Some("picture" | "last" | "recording"))
+            match of {
+                Some("unusual") => c.watches_view(),
+                of => matches!(of, Some("picture" | "last" | "recording")),
+            }
         })
     };
     let names = kept.keys();
@@ -408,10 +411,16 @@ fn states(
         states.insert(format!("{topic}/{name}/recording"), text.into());
     }
     for camera in with_views(config) {
-        let unusual = seen
-            .get(&camera.name)
-            .is_some_and(|s| s.unusual_ms.is_some());
-        let text = if unusual { "ON" } else { "OFF" };
+        // Without pictures nobody knows, and what was told before stays.
+        let status = seen.get(&camera.name);
+        let Some(status) = status.filter(|s| s.state == DetectState::Running) else {
+            continue;
+        };
+        let text = if status.unusual_ms.is_some() {
+            "ON"
+        } else {
+            "OFF"
+        };
         states.insert(format!("{topic}/{}/unusual", camera.name), text.into());
     }
     for (camera, object) in looked_for(config) {
@@ -603,6 +612,32 @@ mod tests {
     }
 
     #[test]
+    fn a_restart_of_the_analysis_does_not_uncover_a_camera() {
+        let config = config(1883);
+        let topic = "ninelives/gate/unusual";
+        let look = |state, unusual_ms| {
+            let status = DetectStatus {
+                state,
+                unusual_ms,
+                ..Default::default()
+            };
+            let seen = Seen::from([("gate".to_owned(), status)]);
+            states("ninelives", &config, &Present::new(), &[], &seen)
+        };
+        let covered = look(DetectState::Running, Some(T0));
+        assert_eq!(covered[topic], b"ON");
+        let kept: HashMap<_, _> = covered.into_iter().collect();
+        for restarted in [
+            look(DetectState::Waiting, None),
+            states("ninelives", &config, &Present::new(), &[], &Seen::new()),
+        ] {
+            assert!(!restarted.contains_key(topic));
+            assert!(!gone("ninelives", &kept, &restarted, &config).contains(&topic.to_owned()));
+        }
+        assert_eq!(look(DetectState::Running, None)[topic], b"OFF");
+    }
+
+    #[test]
     fn the_last_event_is_the_one_that_began_last() {
         let mut last = HashMap::new();
         let mut told = |id, start_ms, text: Option<&str>| {
@@ -696,6 +731,7 @@ mod tests {
         };
         let cameras = [("gate".to_owned(), status)];
         let turned = DetectStatus {
+            state: DetectState::Running,
             unusual_ms: Some(T0),
             ..Default::default()
         };

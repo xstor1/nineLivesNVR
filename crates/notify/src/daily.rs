@@ -32,6 +32,7 @@ pub type AllTold = BTreeMap<String, Told>;
 
 /// The rules whose summary has to be sent now, each with the time that it is about.
 /// `told` is brought up to date and has to be kept, or a restart would send it again.
+/// If it is `quiet`, they are sent later.
 pub fn due(rules: &[Notify], told: &mut AllTold, quiet: bool, now_ms: i64) -> Vec<Due> {
     let mut all = Vec::new();
     let mut known = AllTold::new();
@@ -149,6 +150,7 @@ pub fn summed_up(due: &Due, day: &Day) -> Message {
         }
     });
     let all = match day.cameras.len() {
+        0 => "There is no camera".to_owned(),
         1 => "The camera is being recorded".to_owned(),
         2 => "Both cameras are being recorded".to_owned(),
         n => format!("All {n} cameras are being recorded"),

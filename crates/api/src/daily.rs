@@ -1,6 +1,6 @@
 //! Sends what happened during the day, once a day.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::Json;
 use axum::extract::{Path, State};
@@ -20,6 +20,9 @@ const LOOK: Duration = Duration::from_secs(10);
 /// A slow disk or a camera that connects again is no failure worth a headline.
 const SILENT_MS: i64 = 60_000;
 const LOST_MS: i64 = 120_000;
+/// After the computer has started, everything needs some time. Until then the recorder
+/// would be silent and no camera there.
+const SETTLED: Duration = Duration::from_secs(180);
 
 pub async fn run(app: Shared) {
     let path = app.config().storage.daily_file();
@@ -28,11 +31,13 @@ pub async fn run(app: Shared) {
     let mut told: AllTold = told.unwrap_or_default();
     let mut every = tokio::time::interval(LOOK);
     every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let begun = Instant::now();
     loop {
         every.tick().await;
         let (config, now) = (app.config(), now_ms());
         let before = told.clone();
-        let due = due(&config.notify, &mut told, app.mode.now().is_quiet(now), now);
+        let later = begun.elapsed() < SETTLED || app.mode.now().is_quiet(now);
+        let due = due(&config.notify, &mut told, later, now);
         // Before anything is sent: a computer that starts again and again must not
         // send the same each time.
         if told != before {
@@ -81,6 +86,10 @@ pub(crate) async fn look(app: &Shared, config: &Config, due: &Due) -> Day {
             .collect(),
         ..Day::default()
     };
+    if cameras.is_empty() && !due.rule.cameras.is_empty() {
+        day.broken.push("None of its cameras is in use".into());
+        return day;
+    }
     recording(app, config, due, &mut day).await;
     if config.detect.enabled && cameras.iter().any(|c| c.detect.is_some()) {
         seen(app, config, due, &mut day).await;
@@ -135,7 +144,9 @@ fn why_broken(
     let mut broken: Vec<_> = (recorder.error.iter())
         .map(|e| format!("The recorder has a problem: {}", e.trim_end_matches('.')))
         .collect();
-    let lost = cameras.iter();
+    // One that has just begun needs some time for the cameras.
+    let settled = now - recorder.started_ms >= LOST_MS;
+    let lost = cameras.iter().filter(|_| settled);
     let lost = lost.filter(|(_, status, _)| {
         let last = status.last_frame_ms;
         status.state != index::State::Recording && last.is_none_or(|ms| now - ms >= LOST_MS)
@@ -171,9 +182,12 @@ fn missing(
 async fn seen(app: &Shared, config: &Config, due: &Due, day: &mut Day) {
     let state = detection(app, config).await;
     let works = state.is_some_and(|(analyzer, cameras)| {
-        let runs = now_ms() - analyzer.heartbeat_ms <= SILENT_MS && analyzer.error.is_none();
+        let now = now_ms();
+        let runs = now - analyzer.heartbeat_ms <= SILENT_MS && analyzer.error.is_none();
+        // Every change of the settings starts it again, and the models are large.
+        let begins = now - analyzer.started_ms < LOST_MS;
         let watched = |s: &events::DetectStatus| s.state == DetectState::Running;
-        runs && cameras.values().any(watched)
+        runs && (begins || cameras.values().any(watched))
     });
     if !works {
         day.broken.push("Detection does not work".into());
@@ -184,7 +198,7 @@ async fn seen(app: &Shared, config: &Config, due: &Due, day: &mut Day) {
     let filter = Filter {
         from_ms: Some(due.from_ms),
         to_ms: Some(due.to_ms),
-        cameras: day.cameras.iter().map(|c| c.0.clone()).collect(),
+        cameras: due.rule.cameras.clone(),
         objects: due.rule.objects.clone(),
         zones: due.rule.zones.clone(),
         came_from: due.rule.came_from.clone(),
