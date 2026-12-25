@@ -86,7 +86,8 @@ before.
 |---|---|
 | `nvr.toml` | what you wrote. [nvr.example.toml](../nvr.example.toml) explains every setting |
 | `data/cameras.toml`, `data/settings.toml` | what was changed on the web; they replace the same parts of `nvr.toml` |
-| `data/*.db` | index of recordings, events, names. The index is rebuilt from the recordings if it is lost |
+| `data/keys.json` | which other programs may ask; the keys themselves are not in it |
+| `data/*.db` | index of recordings, events, names, bookmarks. The index is rebuilt from the recordings if it is lost |
 | recordings | ordinary MP4 files by camera and day |
 | exports | parts you have saved, never deleted by the program |
 

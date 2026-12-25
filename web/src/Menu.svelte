@@ -36,7 +36,7 @@
     ).filter(([name, , share]) => name !== "gpu" || share !== null),
   );
   /** A phone has room for a few beside the way to the others. */
-  const tabs = $derived(items.look.filter(([name]) => name !== "people"));
+  const tabs = $derived(items.look.filter(([name]) => name !== "people" && name !== "bookmarks"));
   const keys = /Mac/.test(navigator.platform) ? "⌘K" : "Ctrl K";
   const icon = (name: string) => (name === "home" ? "cameras" : name) as IconName;
 

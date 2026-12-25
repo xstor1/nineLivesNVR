@@ -236,6 +236,49 @@ ends it everywhere else.
 In `nvr.toml` it is `cameras = ["garden"]` below `role = "viewer"`. Messages and MQTT know nothing of this: whoever gets them
 sees what the rule sends.
 
+## Bookmarks, also from other programs
+
+*Bookmark* below a camera, or the key B, marks the moment on the screen with a few words. It is a small flag on the time bar
+and a line in *Bookmarks*. A recording with a bookmark stays as long as one with an event. To keep it for good, export it.
+
+A doorbell, an alarm or a script can do the same. Make a key in *Settings → Accounts → Keys for other programs*. It is shown
+once, with a command to try it:
+
+```bash
+curl http://SERVER:8080/api/bookmarks \
+  -H "Authorization: Bearer nvr_…" \
+  -H "Content-Type: application/json" \
+  -d '{"camera": "gate", "text": "Doorbell"}'
+```
+
+| | |
+|---|---|
+| `camera` | its name, as in the address of its page: `#camera/gate` |
+| `text` | up to 200 characters, may be missing |
+| `start_ms` | when it was, in milliseconds since 1970; now if it is missing |
+| `seconds` | how long it lasted, up to a day |
+
+The same text again within 30 seconds makes the bookmark longer instead of adding another one.
+
+A key only adds bookmarks. If you choose *Read as well*, it also reads what a person sees who may only watch, for example
+`GET /api/bookmarks?camera=gate`, `GET /api/events` or `/metrics`. It never changes settings or deletes anything. Send it over
+your own network or over HTTPS only.
+
+In **Home Assistant**, put `nvr_key: "Bearer nvr_…"` into `secrets.yaml` and this into `configuration.yaml`:
+
+```yaml
+rest_command:
+  nvr_bookmark:
+    url: http://SERVER:8080/api/bookmarks
+    method: post
+    headers:
+      authorization: !secret nvr_key
+    content_type: application/json
+    payload: '{"camera": {{ camera | to_json }}, "text": {{ text | to_json }}}'
+```
+
+An automation then calls `rest_command.nvr_bookmark` with `camera: gate` and `text: Doorbell`.
+
 ## Home Assistant and MQTT
 
 Enter your broker in *Settings → Notifications → MQTT*. Home Assistant with the MQTT integration then finds every camera:

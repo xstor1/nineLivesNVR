@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
-use events::{Events, Known};
+use events::{Bookmarks, Events, Known};
 use index::{Index, Segment};
 use receive::now_ms;
 use tracing::{error, info, warn};
@@ -592,11 +592,19 @@ impl Retention {
         left
     }
 
-    /// What happened while these were recorded, by camera.
+    /// What happened while these were recorded, by camera. What somebody has marked is
+    /// as good as an event.
     fn known(&self, segments: &[Segment]) -> events::Result<HashMap<String, Known>> {
-        let path = self.rules.storage.events_db();
-        // The analysis may never have run.
-        if matches!(path.try_exists(), Ok(false)) {
+        // The analysis may never have run, and nobody may have marked anything.
+        let there = |path: &Path| !matches!(path.try_exists(), Ok(false));
+        let (events, marked) = (
+            self.rules.storage.events_db(),
+            self.rules.storage.bookmarks_db(),
+        );
+        let events = there(&events).then(|| Events::open_read_only(&events));
+        let marked = there(&marked).then(|| Bookmarks::open_read_only(&marked));
+        let (events, marked) = (events.transpose()?, marked.transpose()?);
+        if events.is_none() && marked.is_none() {
             return Ok(HashMap::new());
         }
         let mut times: HashMap<&str, (i64, i64)> = HashMap::new();
@@ -605,10 +613,17 @@ impl Retention {
             let all = times.entry(&s.camera).or_insert((from, to));
             *all = (all.0.min(from), all.1.max(to));
         }
-        let events = Events::open_read_only(&path)?;
         times
             .into_iter()
-            .map(|(camera, (from, to))| Ok((camera.to_owned(), events.known(camera, from, to)?)))
+            .map(|(camera, (from, to))| {
+                let known = events.as_ref().map(|e| e.known(camera, from, to));
+                let mut known = known.transpose()?.unwrap_or_default();
+                if let Some(marked) = &marked {
+                    known.events.extend(marked.times(camera, from, to)?);
+                    known.events.sort_unstable();
+                }
+                Ok((camera.to_owned(), known))
+            })
             .collect()
     }
 
@@ -1449,6 +1464,53 @@ mod tests {
         r.by_age(&mut f.index, T0 + 60_000).unwrap();
         assert!(r.unknown);
         assert_eq!(f.starts("a"), [-5 * DAY_S, 0]);
+    }
+
+    #[test]
+    fn what_somebody_marked_is_kept_like_an_event() {
+        let mut f = Fixture::new();
+        for camera in ["a", "b"] {
+            for d in [0, 5, 6, 40] {
+                f.file(camera, T0 - d * DAY_S * 1000, b"");
+            }
+        }
+        reconcile(&f.shared, &mut f.index, &[]).unwrap();
+        // Nothing looks at camera b, so there may be no events at all.
+        let mark = |f: &Fixture, camera: &str, day: i64| {
+            let at = T0 - day * DAY_S * 1000 + 5000;
+            let bookmark = events::Bookmark {
+                camera: camera.into(),
+                start_ms: at,
+                end_ms: at,
+                ..Default::default()
+            };
+            let path = f.dir.path().join("bookmarks.db");
+            Bookmarks::open(&path).unwrap().add(&bookmark, 0).unwrap();
+        };
+        mark(&f, "b", 5);
+        mark(&f, "b", 40);
+        let rules = "keep_days=1\nkeep_events_days=30\nbefore_event_s=0\nafter_event_s=0";
+        let text = format!(
+            "[storage]\nrecordings='/r'\ndata='{}'\n{rules}\n[[camera]]\nname='b'\nmain='rtsp://h/'",
+            f.dir.path().display()
+        );
+        let config = Config::parse(&text, |_| None).unwrap();
+        *lock(&f.shared.rules) = Arc::new(Rules::new(&config));
+        let mut r = Retention::new(f.shared.clone(), None);
+        r.by_age(&mut f.index, T0 + 60_000).unwrap();
+        assert_eq!(f.starts("b"), [-5 * DAY_S, 0]);
+        // The same beside events.
+        f.analysed(&[]);
+        mark(&f, "a", 6);
+        let mut r = f.retention(rules);
+        r.by_age(&mut f.index, T0 + 60_000).unwrap();
+        assert_eq!(f.starts("a"), [-6 * DAY_S, 0]);
+        // Nobody knows what was marked if that cannot be read.
+        fs::write(f.dir.path().join("bookmarks.db"), vec![0x55; 8192]).unwrap();
+        let mut r = f.retention(rules);
+        r.by_age(&mut f.index, T0 + 60_000).unwrap();
+        assert!(r.unknown);
+        assert_eq!(f.starts("a"), [-6 * DAY_S, 0]);
     }
 
     #[test]

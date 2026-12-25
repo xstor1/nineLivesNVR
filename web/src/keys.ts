@@ -23,6 +23,7 @@ export const KEYS: [title: string, keys: [key: string, what: string][]][] = [
       ["F", "Full screen"],
       ["M", "Sound on or off"],
       ["E", "All events of this camera"],
+      ["B", "Bookmark this moment"],
       ["S", "Save video or picture"],
       ["I O", "Start and end of what is saved"],
     ],

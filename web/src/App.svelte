@@ -2,6 +2,7 @@
   import { tick } from "svelte";
   import Activity from "./Activity.svelte";
   import Areas from "./Areas.svelte";
+  import Bookmarks from "./Bookmarks.svelte";
   import { getOverview, getSession, HttpError, logOut, type Overview, type Session } from "./api.ts";
   import CameraView from "./CameraView.svelte";
   import Cat from "./Cat.svelte";
@@ -46,7 +47,7 @@
   let origin = $state("#home");
 
   history.scrollRestoration = "manual";
-  const kind = (hash: string) => /^#(camera|events|wall|activity|people|storage|system|zones|exports|settings|setup|together)/.exec(hash)?.[1] ?? "home";
+  const kind = (hash: string) => /^#(camera|events|wall|activity|people|storage|system|zones|bookmarks|exports|settings|setup|together)/.exec(hash)?.[1] ?? "home";
   let left = { hash: "", y: 0 };
   /** Pages begin at the top, but who comes back from a camera continues where they were. */
   async function moved() {
@@ -68,7 +69,7 @@
     route[0] === "camera" ? overview?.cameras.find((c) => c.name === route[1]) : undefined,
   );
   /** What the menu marks. A camera belongs to the list of events it was opened from. */
-  const page = $derived(route[0] === "together" ? "home" : !camera ? kind(hash) : /^#(events|activity)/.test(origin) ? kind(origin) : "home");
+  const page = $derived(route[0] === "together" ? "home" : !camera ? kind(hash) : /^#(events|activity|bookmarks)/.test(origin) ? kind(origin) : "home");
   const start = $derived(Number(route[2]) || undefined);
   const inside = $derived(session !== undefined && (!session.login_required || session.user !== null));
   const health = $derived(overview && summary(overview));
@@ -199,6 +200,8 @@
         <Storage {overview} />
       {:else if route[0] === "system"}
         <System />
+      {:else if route[0] === "bookmarks"}
+        <Bookmarks {overview} watches={session.watches} />
       {:else if route[0] === "exports"}
         <Exports {overview} id={route[1]} watches={session.watches} />
       {:else if session.watches && ["setup", "settings", "zones"].includes(route[0] ?? "")}

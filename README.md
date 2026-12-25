@@ -66,6 +66,8 @@ them. Cameras are added on the page: enter the address and the login, and *Find 
 - **Shows where a recording is damaged**, because packets from the camera got lost, and when that happens to several cameras
   at the same time. That points to a cable or switch they share.
 - **Shows many cameras at once** without wearing out the browser: a picture moves where something happens.
+- **Takes hints from other programs:** a doorbell, an alarm or Home Assistant marks a moment in the recording, with a key that
+  can do nothing else. You can do it yourself with one key.
 - **Is set up in the browser**: cameras, groups, detection, storage, messages and people who may only watch, all cameras or some.
 - **Turns cameras** that can turn, over ONVIF, with their saved positions.
 
