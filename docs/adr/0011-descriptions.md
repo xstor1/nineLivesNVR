@@ -41,9 +41,12 @@ descriptions of that time to the same model, without pictures, and asks for at m
   who were dressed alike on two cameras, and with 32 lines the answer was cut off and useless. Camera and time now come
   from the event, and each line opens it.
 - Only when a page asks, so it costs nothing otherwise, and no further memory. An answer is kept until the events change.
-- What the model doubts is left out. More than 32 lines are not read: people go first, then what lasted longest.
+- What the model doubts is left out.
+- It reads 32 lines at once. More are read in parts of 32, from each it names only the numbers of the best, and then it
+  chooses again from those. Twelve parts at most: then people go first, and what lasted longest. At first only one part was
+  read, and only the newest 500 events. In a home with 16 cameras that was half a day, and eight days had the same answer.
 - The list of events asks the same for whatever is chosen there, up to eight days, but only when a button is pressed. It
-  says when there was more than 32 lines.
+  says when there was more than twelve parts.
 - It can overlook something. So the pictures stay below, and the number of all events above.
 
 **Vulkan.** The ready image of llama.cpp for CUDA asks for CUDA 12.8; with driver 550 its kernels cannot be

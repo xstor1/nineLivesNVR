@@ -276,7 +276,7 @@
     return () => observer.disconnect();
   }
 
-  /** Only on request, because the model takes a second or two of the graphics card. `undefined` while it thinks. */
+  /** Only on request, because the model takes the graphics card for some seconds. `undefined` while it thinks. */
   let worth = $state.raw<{ query: string; summary?: Summary | "failed" }>();
   const summed = $derived(worth?.query === query ? worth : undefined);
   const summable = $derived(!!overview.analyzer?.describe && canSumUp(choice, now) && events.length > 2);
@@ -423,7 +423,7 @@
     <section class="card worthy" aria-live="polite">
       <h2>Worth knowing</h2>
       {#if !summed.summary}
-        <p class="mute">Reading the descriptions…</p>
+        <p class="mute">Reading the descriptions… Several days can take half a minute.</p>
       {:else if summed.summary === "failed"}
         <p class="mute">The language model does not answer right now. <button class="link" type="button" onclick={sumUp}>Try again</button></p>
       {:else if !summed.summary.highlights.length}

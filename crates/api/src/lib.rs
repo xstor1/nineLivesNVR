@@ -1720,7 +1720,7 @@ mod tests {
     #[tokio::test]
     async fn only_what_was_chosen_is_summed_up() {
         let answer = json!({ "highlights": [{ "line": 1, "text": "A man." }] });
-        let (port, asked) = language_model(vec![(200, answer.clone()), (200, answer)]);
+        let (port, asked) = language_model(vec![(200, answer)]);
         let f = Fixture::new(&format!("[describe]\nserver='http://127.0.0.1:{port}'"));
         add_events(&f);
         let mut db = Events::open(&f.dir.path().join("events.db")).unwrap();
@@ -1754,10 +1754,6 @@ mod tests {
         assert_eq!(read.collect::<Vec<_>>(), [126, 130, 132, 136]);
         let value: serde_json::Value = serde_json::from_str(&a.body).unwrap();
         assert_eq!(value["left_out"], false);
-        // More than the model can read.
-        let a = get(&format!("camera=cam,gone&periods={}-{}", day(25), day(33))).await;
-        assert_eq!(a.status, StatusCode::OK, "{}", a.body);
-        assert!(a.body.contains(r#""left_out":true"#), "{}", a.body);
         for bad in [
             format!("periods={}-{}", day(25), day(34)),
             "camera=cam".into(),
@@ -1765,6 +1761,65 @@ mod tests {
         ] {
             assert_eq!(get(&bad).await.status, StatusCode::BAD_REQUEST, "{bad}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_long_time_is_read_as_a_whole() {
+        let which = |lines: &[usize]| json!({ "lines": lines });
+        let last = json!({ "highlights": [{ "line": 1, "text": "The first." }] });
+        let (port, asked) = language_model(vec![
+            (200, which(&[1, 5, 99])),
+            (200, which(&[2])),
+            (200, which(&[3])),
+            (500, last.clone()),
+            (200, last),
+        ]);
+        let f = Fixture::new(&format!("[describe]\nserver='http://127.0.0.1:{port}'"));
+        add_events(&f);
+        let mut db = Events::open(&f.dir.path().join("events.db")).unwrap();
+        let first = db.get(1).unwrap().unwrap();
+        // 100 visits of six events each, more than are read at once.
+        for n in 0..600 {
+            let id = 1000 + n;
+            let start_ms = T0 + 10_000_000 + (n / 6) * 3_600_000 + (n % 6) * 60_000;
+            let event = events::Event {
+                id,
+                start_ms,
+                last_ms: start_ms,
+                end_ms: Some(start_ms),
+                score: if n % 6 == 0 { 0.9 } else { 0.5 },
+                ..first.clone()
+            };
+            db.apply(&[events::Change::Event(event)]).unwrap();
+            let (text, confirmed) = (format!("Person {id}."), true);
+            let description = events::Description { text, confirmed };
+            db.described(id, Some(&description), None).unwrap();
+        }
+        let uri = format!(
+            "/api/summary?from={}&to={}",
+            T0 + 5_000_000,
+            T0 + 7 * DAY_MS
+        );
+        assert_eq!(f.get(&uri).await.status, StatusCode::SERVICE_UNAVAILABLE);
+        let parts: Vec<_> = asked.try_iter().collect();
+        assert_eq!(parts.len(), 4);
+        for id in (1000..1000 + 96 * 6).step_by(6) {
+            let read = parts[..3]
+                .iter()
+                .filter(|q| q.contains(&format!("Person {id}.")));
+            assert_eq!(read.count(), 1, "{id}");
+        }
+        // What was read is not read again.
+        let a = f.get(&uri).await;
+        assert_eq!(a.status, StatusCode::OK, "{}", a.body);
+        let parts: Vec<_> = asked.try_iter().collect();
+        assert_eq!(parts.len(), 1);
+        // The last part is so short that all of it stays.
+        assert_eq!(parts[0].matches("Person ").count(), 8, "{}", parts[0]);
+        let value: serde_json::Value = serde_json::from_str(&a.body).unwrap();
+        assert_eq!(value["highlights"][0]["text"], "The first");
+        assert_eq!(value["highlights"][0]["event"]["id"], 1000);
+        assert_eq!(value["left_out"], false);
     }
 
     #[tokio::test]

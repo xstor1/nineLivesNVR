@@ -236,9 +236,9 @@ export interface Summary {
   /** There was more than the model can read at once. Missing if there was too little to choose from. */
   left_out?: boolean;
 }
-/** The model may be busy with an event for 30 s, and with the question of somebody else as long. */
+/** The model may be busy with the question of somebody else for 30 s, and read a long time for 50 s. */
 export async function getSummary(query: string): Promise<Summary> {
-  return (await request(`/api/summary?${query}`, { signal: AbortSignal.timeout(65_000) })).json();
+  return (await request(`/api/summary?${query}`, { signal: AbortSignal.timeout(85_000) })).json();
 }
 
 /** Newest first. With `after` (an event as `START-ID`) those that follow it, oldest first. */
