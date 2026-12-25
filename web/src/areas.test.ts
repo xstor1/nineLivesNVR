@@ -57,7 +57,9 @@ test("a suggestion that was put aside comes back if it goes on", () => {
 
 test("saving leaves alone what was not changed here", () => {
   const old = forConfig([zone("a"), mask], false);
-  assert.deepEqual(changes(old, forConfig([zone("b"), mask], false)), { zones: [{ name: "b", area: corners }] });
-  assert.deepEqual(changes(old, forConfig([zone("a"), mask, { ...mask, objects: ["car"] }], false)), { ignore: [{ objects: ["car"], area: corners }] });
+  const renamed = forConfig([zone("b"), mask], false);
+  assert.deepEqual(changes(old, renamed), { zones: renamed.zones });
+  const more = forConfig([zone("a"), mask, { ...mask, objects: ["car"] }], false);
+  assert.deepEqual(changes(old, more), { ignore: more.ignore });
   assert.deepEqual(changes(old, old), {});
 });
