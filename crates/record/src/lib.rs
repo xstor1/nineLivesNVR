@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
 use config::{Config, Problems, Watch};
-use index::{Index, RecorderStatus, Segment};
+use index::{Index, RecorderStatus, Segment, State};
 use receive::now_ms;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::oneshot;
@@ -96,6 +96,26 @@ fn claim(dir: &Path, name: &str) -> Result<Option<File>> {
     }
 }
 
+/// How many cameras are being recorded and how many there are, as the recorder has
+/// said it. An error if it has said nothing since that time.
+pub fn recording(config: &Config, since_ms: i64) -> Result<(usize, usize)> {
+    let path = config.storage.recorder_db();
+    let index =
+        Index::open_read_only(&path).with_context(|| format!("cannot open {}", path.display()))?;
+    let alive = index
+        .recorder_status()?
+        .is_some_and(|s| s.heartbeat_ms >= since_ms);
+    ensure!(alive, "the recorder does not run");
+    let mut now = 0;
+    for camera in config.cameras.iter() {
+        let status = index.camera_status(&camera.name)?;
+        // Pictures that arrive but cannot be written are no recording.
+        let good = |s: index::CameraStatus| s.state == State::Recording && s.error.is_none();
+        now += usize::from(status.is_some_and(good));
+    }
+    Ok((now, config.cameras.len()))
+}
+
 /// Records until SIGTERM or SIGINT. Returns an error if something essential
 /// broke; the process is then expected to be started again. `problems` are those
 /// of the files, if they are not what is used.
@@ -117,14 +137,15 @@ pub async fn run(config: Config, mut watch: Watch, problems: Option<Problems>) -
     );
 
     let index_path = config.storage.recorder_db();
-    let (index, suspects) = match disk::open_index(&index_path, root) {
-        Ok((index, suspects)) => (Some(index), Some(suspects)),
+    // Upgrading it may take minutes, and cameras do not wait for that.
+    let later = Index::is_of_an_older_version(&index_path);
+    let opened = (!later).then(|| disk::open_index(&index_path, root));
+    let (index, suspects) = match opened {
+        Some(Ok((index, suspects))) => (Some(index), Some(suspects)),
         // Said by the thread that tries it again.
-        Err(_) => (None, None),
+        Some(Err(_)) | None => (None, None),
     };
-    let newest_ms = index
-        .as_ref()
-        .and_then(|index| disk::newest_before(index, now_ms()).unwrap_or_default());
+    let newest_ms = newest(index.as_ref(), &index_path);
     let shared = Arc::new(
         Shared::new(root, Rules::new(&config))
             .with_context(|| format!("cannot use {}", root.display()))?,
@@ -224,6 +245,17 @@ pub async fn run(config: Config, mut watch: Watch, problems: Option<Problems>) -
         Ok(Ok(true)) => result,
         _ => bail!("some video could not be written before the end"),
     }
+}
+
+/// When the latest recording ended, by which a wrong clock is noticed before
+/// anything is deleted. Known also while the index still waits for its upgrade.
+fn newest(index: Option<&Index>, path: &Path) -> Option<i64> {
+    let as_it_was = match index {
+        Some(_) => None,
+        None => Index::open_read_only(path).ok(),
+    };
+    let index = index.or(as_it_was.as_ref())?;
+    disk::newest_before(index, now_ms()).unwrap_or_default()
 }
 
 /// Commits changes of segments and the status. Never blocks the writers.
@@ -506,6 +538,59 @@ mod tests {
             ended = run(config, watch, None) => panic!("it ended: {ended:?}"),
             status = check => assert!(status.heartbeat_ms > 0),
         }
+    }
+
+    #[test]
+    fn the_latest_recording_is_known_before_the_index_is_upgraded() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("recorder.db");
+        assert_eq!(newest(None, &path), None);
+        let mut index = Index::open(&path).unwrap();
+        let end = now_ms() - 60_000;
+        index
+            .save(&[Segment {
+                camera: "a".into(),
+                start_ms: end - 10_000,
+                duration_ms: 10_000,
+                done: true,
+                ..Segment::default()
+            }])
+            .unwrap();
+        assert_eq!(newest(Some(&index), &path), Some(end));
+        drop(index);
+        assert_eq!(newest(None, &path), Some(end));
+    }
+
+    #[test]
+    fn tells_how_many_cameras_are_recorded_if_the_recorder_is_alive() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut config, _watch) = settings(dir.path(), "data");
+        assert!(recording(&config, 0).is_err(), "it has never run");
+        let recorder = RecorderStatus {
+            heartbeat_ms: 5000,
+            ..RecorderStatus::default()
+        };
+        let camera = |state| index::CameraStatus {
+            state,
+            ..index::CameraStatus::default()
+        };
+        let [mut second, mut third] = [(); 2].map(|()| config.cameras[0].clone());
+        (second.name, third.name) = ("b".into(), "c".into());
+        config.cameras = [config.cameras[0].clone(), second, third].into();
+        let unwritten = index::CameraStatus {
+            error: Some("cannot write the recording: the disk is full".into()),
+            ..camera(State::Recording)
+        };
+        let cameras = [
+            ("a".into(), camera(State::Recording)),
+            ("b".into(), camera(State::Waiting)),
+            ("c".into(), unwritten),
+        ];
+        let mut index = Index::open(&config.storage.recorder_db()).unwrap();
+        index.save_status(&recorder, &cameras).unwrap();
+        assert_eq!(recording(&config, 5000).unwrap(), (1, 3));
+        // What it said before it was started anew does not count.
+        assert!(recording(&config, 5001).is_err());
     }
 
     #[tokio::test]

@@ -90,6 +90,65 @@ jobs:
           test "$(docker image inspect -f '{{.Id}}' nvr:local)" != "$before"
           if docker image inspect "$before" >/dev/null 2>&1; then echo "the old image is still there"; exit 1; fi
           test -z "$(docker images -q -f dangling=true)"
+      - name: An update that does not record is taken back
+        run: |
+          before=$(docker image inspect -f '{{.Id}}' nvr:local)
+          # It changes the database, as a new version may do, and gives up.
+          cat > testbed/broken.sh <<'X'
+          if [ "$1" = record ]; then
+            cp -n /data/recorder.db /data/recorder.before-update.db
+            rm -f /data/recorder.db-wal /data/recorder.db-shm
+            echo "nothing that the version before can read" > /data/recorder.db
+            exit 1
+          fi
+          exec nvr "$@"
+          X
+          sed -i '0,/^ENTRYPOINT \["nvr"\]/s//COPY testbed\/broken.sh \/broken.sh\nENTRYPOINT ["sh", "\/broken.sh"]/' Dockerfile
+          begun=$SECONDS
+          if ./install.sh --yes > output 2>&1; then cat output; echo "it said nothing"; exit 1; fi
+          cat output
+          # Nothing is recorded meanwhile, so it must not wait for long.
+          echo "$((SECONDS - begun)) s with building"
+          test "$((SECONDS - begun))" -lt 60
+          grep "the version from before it runs again" output
+          test "$(docker image inspect -f '{{.Id}}' nvr:local)" = "$before"
+          curl -fsS -b cookies http://127.0.0.1:8080/api/cameras | grep '"running":true'
+          # The database came back as well.
+          test ! -e data/recorder.db.damaged
+          test -z "$(docker images -q '*:before-update')"
+          test -z "$(docker images -q -f dangling=true)"
+      - name: It goes back to a version that cannot tell how it is, and also if it is interrupted
+        run: |
+          # Without what `docker compose run` starts beside it.
+          recorder() {
+            docker inspect -f "$1" "$(docker ps -aq -f label=com.docker.compose.service=record -f label=com.docker.compose.oneoff=False)" || true
+          }
+          # Versions before 0.3 have no `nvr status`.
+          mkdir old && cat > old/old.sh <<'X'
+          if [ "$1" = status ]; then exit 2; fi
+          exec nvr "$@"
+          X
+          printf 'FROM nvr:local\nCOPY old.sh /old.sh\nENTRYPOINT ["sh", "/old.sh"]\n' > old/Dockerfile
+          docker build -t nvr:local old && rm -r old
+          docker compose up -d
+          docker compose run --no-deps -T record --version
+          before=$(recorder '{{.Image}}')
+          sleep 5
+          if ./install.sh --yes > output 2>&1; then cat output; echo "it said nothing"; exit 1; fi
+          cat output
+          grep "the version from before it runs again" output
+          test "$(recorder '{{.Image}} {{.State.Running}}')" = "$before true"
+          # The connection breaks while the new version is tried.
+          ./install.sh --yes > output 2>&1 & installer=$!
+          for _ in $(seq 900); do case $(recorder '{{.Image}}' 2>/dev/null) in "$before" | '') ;; *) break ;; esac; sleep 0.3; done
+          kill -HUP $installer
+          if wait $installer; then cat output; echo "it said nothing"; exit 1; fi
+          cat output
+          grep "This was interrupted" output
+          grep "the version from before it runs again" output
+          test "$(recorder '{{.Image}} {{.State.Running}}')" = "$before true"
+          git checkout Dockerfile && rm testbed/broken.sh output
+          ./install.sh --yes
       - name: An update keeps an image that somebody has given a name
         run: |
           docker tag nvr:local somebody:before

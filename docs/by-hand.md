@@ -69,8 +69,16 @@ also shows how to use Ollama or a server you have already.
 git pull && docker compose build && docker compose up -d
 ```
 
+`docker compose exec record nvr status` tells how many cameras are being recorded, and fails if the recorder does not run.
+
 `docker compose down` stops everything. Recordings, settings and databases stay in their directories until you delete
-them. To go back to an older version, keep a copy of `data` from that time: databases are only ever brought forward.
+them. Databases are only ever brought forward. A version that changes one leaves a copy of it beside it, for example
+`data/recorder.before-update.db`, and removes it after a week. To go back to the version before, stop everything, put these
+copies in the place of the databases, delete the files ending in `-wal` and `-shm`, and start the older version. What was
+found or named since then is not in the copies. Recordings are added again by themselves.
+
+`install.sh` does this alone if no camera is recorded or the web does not answer after an update, but only if both worked
+before.
 
 ## What is where
 

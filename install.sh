@@ -210,9 +210,8 @@ env_value() {
 set_env() {
   local rest
   rest=$(grep -v "^$1=" .env || true)
-  printf '%s\n%s=%s\n' "$rest" "$1" "$2" >.env.part
-  chmod 600 .env.part
-  mv .env.part .env
+  # If the disk is full, the old one stays.
+  printf '%s\n%s=%s\n' "$rest" "$1" "$2" >.env.part && chmod 600 .env.part && mv .env.part .env
 }
 
 # An update keeps everything, except for what was asked for or has become possible.
@@ -503,6 +502,119 @@ remove_replaced() {
   done
 }
 
+# What Docker knows about the container of the recorder.
+of_recorder() {
+  local container
+  for container in $("${compose[@]}" ps -aq record 2>>"$log"); do
+    # Commands that somebody ran once are listed as well.
+    [ "$("${docker[@]}" inspect -f '{{index .Config.Labels "com.docker.compose.oneoff"}}' "$container" 2>/dev/null)" = False ] || continue
+    "${docker[@]}" inspect -f "$1" "$container" 2>/dev/null || true
+    return 0
+  done
+}
+# How many cameras are being recorded. Fails if the recorder does not run. Versions
+# before 0.3 cannot tell ("silent"), so there it has to run for a while.
+recorded() {
+  local line
+  if [ -n "$silent" ]; then
+    [ "$((SECONDS - started))" -ge 10 ] && [ "$(of_recorder '{{.State.Running}}')" = true ] &&
+      [ "$(of_recorder '{{.RestartCount}}')" = "$restarts" ] || return 1
+    printf '%s' "$was"
+    return
+  fi
+  line=$("${compose[@]}" --env-file .env run --rm --no-deps -T record status "$@" </dev/null 2>>"$log") || return 1
+  printf '%s' "${line%% *}"
+}
+web_port() {
+  listen=$(mine sed -n 's/^listen *= *"\(.*\)".*/\1/p' nvr.toml | head -n 1)
+  port=${listen##*:}
+  port=${port:-8080}
+}
+
+# Gives the version that runs now a name, so that it is still there after building.
+keep_version() {
+  local service container name
+  previous=()
+  for service in record analyze describe; do
+    container=$("${compose[@]}" --env-file .env ps -q "$service" 2>/dev/null | head -n 1) || true
+    [ -n "$container" ] || continue
+    name=$("${docker[@]}" inspect -f '{{.Config.Image}}' "$container")
+    case $name in *:local) ;; *) continue ;; esac
+    "${docker[@]}" tag "$("${docker[@]}" inspect -f '{{.Image}}' "$container")" "${name%:*}:before-update" 2>>"$log" || continue
+    previous+=("$name")
+  done
+}
+forget_version() {
+  local name
+  for name in "${previous[@]}"; do "${docker[@]}" image rm "${name%:*}:before-update" >>"$log" 2>&1 || true; done
+}
+
+# Starts everything and waits until it does what it did before. Otherwise "problem" says
+# what is missing.
+start() {
+  local since now end latest
+  problem="The containers could not be started."
+  "${compose[@]}" up -d --remove-orphans >>"$log" 2>&1 || return 1
+  started=$SECONDS
+  restarts=$(of_recorder '{{.RestartCount}}')
+  restarts=${restarts:-0}
+  since=$(date +%s)
+  end=$((SECONDS + 90)) latest=$((SECONDS + 900))
+  while [ "$SECONDS" -lt "$end" ]; do
+    if ! answers "$port"; then
+      problem="The web does not answer on port $port."
+    elif ! now=$(recorded --since "$since"); then
+      problem="The recorder does not run."
+      # Nothing is recorded meanwhile, so what ends again and again gets no more time.
+      now=$(of_recorder '{{.RestartCount}}')
+      [ "$((${now:-0} - restarts))" -lt 4 ] || return 1
+      # It records already, but tells only after its database is copied.
+      if [ "$SECONDS" -lt "$latest" ] && mine test -e data/recorder.before-update.part; then end=$((SECONDS + 90)); fi
+    elif [ "$was" -gt 0 ] && [ "$now" -eq 0 ]; then
+      problem="No camera is being recorded, and before it were $was."
+    else
+      return 0
+    fi
+    sleep 1
+  done
+  return 1
+}
+
+# A recorder that does not record is worse than an old one.
+go_back() {
+  local why=$problem name
+  # Nothing may end this halfway, because then nothing would be recorded at all.
+  set +e
+  trap - ERR
+  trap '' INT HUP TERM PIPE
+  # Docker listens to Ctrl-C even so, therefore the terminal must not send it.
+  trap '{ stty isig </dev/tty; } 2>/dev/null' EXIT
+  { stty -isig </dev/tty; } 2>/dev/null
+  step "Going back"
+  say "$why The version from before the update is started again."
+  "${compose[@]}" logs --no-color --tail 40 record api >>"$log" 2>&1 || true
+  "${compose[@]}" stop >>"$log" 2>&1 || true
+  for name in "${previous[@]}"; do "${docker[@]}" tag "${name%:*}:before-update" "$name"; done
+  # It cannot use databases that the new version has changed. That one has left copies.
+  # shellcheck disable=SC2016
+  "${compose[@]}" run --rm --no-deps -T --entrypoint sh record -c '
+    rm -f /data/*.before-update.part
+    find /data -maxdepth 1 -name "*.before-update.db" -newermt "@$0" | while IFS= read -r copy; do
+      to=${copy%.before-update.db}.db
+      rm -f "$to-wal" "$to-shm"
+      mv "$copy" "$to"
+    done' "$begun" </dev/null >>"$log" 2>&1 || true
+  set_env NVR_BUILD "$build"
+  "${compose[@]}" run --rm --no-deps -T record status --help </dev/null >>"$log" 2>&1 || silent=1
+  # First what matters most. The rest may fail for reasons of its own.
+  "${compose[@]}" up -d --no-deps record >>"$log" 2>&1
+  start || fail "Neither the new version nor the one before works." "$why" "$problem" "All messages are in $log"
+  forget_version
+  remove_replaced "$new"
+  fail "The update did not work, so the version from before it runs again." "$why" "All messages are in $log" \
+    "Please tell: https://github.com/xstor1/nineLivesNVR/issues"
+}
+
 build_and_start() {
   compose=("${docker[@]}" compose)
   if [ -n "$prepare" ]; then
@@ -519,6 +631,8 @@ build_and_start() {
   [ -n "$old" ] || environment=.env.new
   : >"$log"
   replaced=$(images)
+  previous=()
+  [ -z "$old" ] || keep_version
   if [ -t 1 ]; then
     "${compose[@]}" --env-file "$environment" build || fail "Building failed." "Run this again: what is finished is not done twice."
   else
@@ -537,22 +651,27 @@ build_and_start() {
     environment=.env
   fi
 
+  web_port
+  was=0 back='' silent='' new=$(images)
+  # Only to something that worked.
+  if [[ " ${previous[*]} " == *" nvr:local "* ]] && answers "$port" && was=$(recorded); then back=1; else was=0; fi
+
   # The page shows it beside the version.
+  build=$(env_value .env NVR_BUILD)
   if [ -d .git ]; then set_env NVR_BUILD "$(git log -1 --format=%h)"; fi
 
   step "Starting"
   "${compose[@]}" run --rm --no-deps -T record check >>"$log" 2>&1 || { tail -n 5 "$log" >&2; fail "There is a mistake in nvr.toml."; }
-  "${compose[@]}" up -d --remove-orphans >>"$log" 2>&1 || { tail -n 20 "$log" >&2; fail "The containers could not be started." "All messages are in $log"; }
-
-  listen=$(mine sed -n 's/^listen *= *"\(.*\)".*/\1/p' nvr.toml | head -n 1)
-  port=${listen##*:}
-  port=${port:-8080}
-  works=''
-  for _ in $(seq 60); do
-    if answers "$port"; then works=1; break; fi
-    sleep 1
-  done
-  [ -n "$works" ] || { "${compose[@]}" ps >&2; fail "The web does not answer on port $port." "See: cd $here && docker compose logs api"; }
+  begun=$(date +%s)
+  [ -z "$back" ] || trap 'problem="This was interrupted."; go_back' INT HUP TERM
+  if ! start; then
+    [ -z "$back" ] || go_back
+    tail -n 20 "$log" >&2
+    "${compose[@]}" ps >&2
+    fail "$problem" "See: cd $here && docker compose logs" "All messages are in $log"
+  fi
+  trap - INT HUP TERM
+  forget_version
   remove_replaced "$replaced"
 
   step "$APP is running"

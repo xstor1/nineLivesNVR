@@ -133,11 +133,11 @@ fn suspects(index: &Index, root: &Path) -> Result<Vec<Segment>> {
 /// When the last recording ended before the start. If the clock ran ahead once,
 /// some are from the future, and they say nothing about the time that is now.
 pub fn newest_before(index: &Index, now: i64) -> index::Result<Option<i64>> {
-    let last = index.latest_before(now)?.map(|s| s.end_ms());
+    let last = index.latest_end_before(now)?;
     if last.is_some_and(|end| now - end < DAY_MS) {
         return Ok(last);
     }
-    Ok(index.latest_before(i64::MAX)?.map(|s| s.end_ms()))
+    index.latest_end_before(i64::MAX)
 }
 
 /// The directories of these cameras, one for each hour, the oldest first. Counts

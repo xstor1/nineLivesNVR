@@ -25,7 +25,8 @@ and prints the address of the web page. If Docker or the NVIDIA Container Toolki
 them. Cameras are added on the page: enter the address and the login, and *Find streams* asks the camera for the rest.
 **Coming from Frigate?** Give the page your `config.yml`.
 
-- **To update**, run the same command again. Settings and recordings stay.
+- **To update**, run the same command again. Settings and recordings stay. If the new version
+  does not record, the one before comes back.
 - **Without questions:** `./install.sh --yes --user me --recordings /mnt/disk`, `./install.sh --help` lists the rest.
 - **By hand**, with Docker Compose only: [docs/by-hand.md](docs/by-hand.md).
 
