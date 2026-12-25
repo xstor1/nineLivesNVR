@@ -31,7 +31,7 @@ pub type Login = Option<(String, Secret)>;
 /// Whether this problem is a wrong login. Whoever goes on trying is locked out by many
 /// cameras, and that would stop the recording as well.
 pub fn is_refusal(problem: &str) -> bool {
-    problem == soap::REFUSED
+    problem == soap::REFUSED || problem == soap::BARE
 }
 
 /// A camera that answered.
@@ -85,7 +85,7 @@ pub fn find(host: &str, login: &Login) -> Result<(u16, Device), String> {
     for (port, result) in PORTS.into_iter().zip(results) {
         match result {
             Ok(device) => return Ok((port, device)),
-            Err(e) if e.contains("login") => problem = e,
+            Err(e) if is_refusal(&e) => problem = e,
             Err(_) => {}
         }
     }
@@ -102,7 +102,7 @@ fn path(address: &str) -> Option<String> {
 impl Device {
     pub fn open(host: &str, port: u16, login: &Login) -> Result<Self, String> {
         let mut client = Client::new(host, port, login.clone())?;
-        client.set_clock();
+        let told = client.set_clock(false);
         let ask = format!(
             "<GetCapabilities xmlns=\"{DEVICE}\"><Category>All</Category></GetCapabilities>"
         );
@@ -114,6 +114,10 @@ impl Device {
             let (ptz, events) = (service(answer, "PTZ"), service(answer, "Events"));
             Some((service(answer, "Media")?, ptz, events))
         })?;
+        // The login is right, so there is no harm in another question with it.
+        if !told {
+            client.set_clock(true);
+        }
         Ok(Self {
             client,
             media,

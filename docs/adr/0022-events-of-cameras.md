@@ -18,7 +18,10 @@ listen and mark the moment with a key ([ADR 0019](0019-other-programs.md)).
 - One thread for each camera, and only for those of which it is wanted. If the camera does not answer, it is asked again after 5
   seconds, later once a minute.
 - **After a refused login the camera is left alone for an hour, later for eight.** Many cameras lock out a computer after some
-  wrong logins, and that would stop the recording. A change of the settings is tried at once.
+  wrong logins, and that would stop the recording. A change of the settings is tried at once. For the same reason the time is asked
+  without a login, so one attempt is one wrong login, or two if the camera wants that of HTTP. A login that has worked until now is tried once more
+  after 5 seconds, because the clock of the camera may have been set. Turning a camera keeps to the same hour.
+- **The password itself is never sent.** A camera that allows nothing else than Basic authentication over HTTP is told about as a problem.
 - **ONVIF can have a login of its own** (`onvif_username`, `onvif_password`), which counts for turning, too. As with the other
   password, it has to be entered again if the address leads to another device.
 - As for everything by ONVIF, only the path of an address that the camera names is used, never another host.

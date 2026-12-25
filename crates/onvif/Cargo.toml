@@ -16,7 +16,8 @@ config = { path = "../config" }
 getrandom = "0.4"
 http-auth = { version = "0.1", default-features = false, features = ["digest-scheme"] }
 jiff = "0.2"
-roxmltree = "0.21"
+# Older ones can be ended by an answer that is nested deeply.
+roxmltree = "0.21.2"
 serde = { version = "1", features = ["derive"] }
 sha1 = "0.10"
 ureq = { version = "3.3", default-features = false }

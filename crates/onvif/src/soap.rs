@@ -4,7 +4,8 @@ use std::time::Duration;
 
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
-use http_auth::{PasswordClient, PasswordParams};
+use http_auth::parser::ChallengeParser;
+use http_auth::{DigestClient, PasswordParams};
 use jiff::{SignedDuration, Timestamp};
 use roxmltree::{Document, Node};
 use sha1::{Digest, Sha1};
@@ -18,9 +19,17 @@ pub const DEVICE_PATH: &str = "/onvif/device_service";
 pub const REFUSED: &str = "the camera refused the login; many cameras keep users of their own for \
      ONVIF, which are made in their settings";
 /// Basic authentication over HTTP shows the password to the whole network.
-const BARE: &str = "the camera wants the password without protection, which is not done here; \
+pub const BARE: &str = "the camera wants the password without protection, which is not done here; \
      allow Digest authentication in its settings";
 const PATIENCE: Duration = Duration::from_secs(5);
+/// What a refused login is called: by ONVIF, by WS-Security and in plain words.
+const NO_ENTRY: [&str; 4] = [
+    "notauthorized",
+    "unauthorized",
+    "failedauthentication",
+    "failedcheck",
+];
+const ODD: &str = "the camera gives an answer that is not ONVIF";
 const LARGEST: u64 = 1 << 20;
 const SECURITY: &str = "http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss";
 
@@ -103,7 +112,10 @@ impl Client {
         self.base.host_str().unwrap_or_default()
     }
 
-    pub fn set_clock(&mut self) {
+    /// Returns whether the camera told the time. Everybody may ask for it, so it is asked
+    /// without a login first: a wrong one counts with every question, and many cameras
+    /// lock out after some.
+    pub fn set_clock(&mut self, with_login: bool) -> bool {
         let ask = format!("<GetSystemDateAndTime xmlns=\"{DEVICE}\"/>");
         let time = |answer: Node| {
             let utc = all(answer, "UTCDateTime").next()?;
@@ -125,9 +137,17 @@ impl Client {
             let there = there.to_zoned(jiff::tz::TimeZone::UTC).ok()?;
             Some(there.timestamp())
         };
-        if let Ok(there) = self.ask(DEVICE_PATH, &ask, time) {
+        let there = if with_login {
+            self.ask(DEVICE_PATH, &ask, time)
+        } else {
+            let answer = self.post(DEVICE_PATH, &envelope("", &ask), None);
+            answer.and_then(|a| a.read(time))
+        };
+        if let Ok(there) = there {
             self.ahead = there.duration_since(Timestamp::now());
+            return true;
         }
+        false
     }
 
     /// The password itself is never sent, only a value that proves it.
@@ -161,8 +181,10 @@ impl Client {
         let mut answer = request
             .send(body)
             .map_err(|_| "the camera does not answer")?;
-        let challenge = answer.headers().get("www-authenticate");
-        let challenge = challenge.and_then(|c| c.to_str().ok()).map(str::to_owned);
+        // A camera can offer several ways, each in a line of its own.
+        let ways = answer.headers().get_all("www-authenticate").iter();
+        let ways: Vec<_> = ways.filter_map(|c| c.to_str().ok()).collect();
+        let challenge = (!ways.is_empty()).then(|| ways.join(", "));
         let status = answer.status();
         let text = answer.body_mut().with_config().limit(LARGEST);
         Ok(Answer {
@@ -190,18 +212,13 @@ impl Client {
         question: &str,
         read: impl FnOnce(Node) -> Option<T>,
     ) -> Result<T, String> {
-        let body = format!(
-            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
-             <s:Envelope xmlns:s=\"http://www.w3.org/2003/05/soap-envelope\">\
-             <s:Header>{}{header}</s:Header><s:Body>{question}</s:Body></s:Envelope>",
-            self.header()?
-        );
+        let body = envelope(&format!("{}{header}", self.header()?), question);
         let mut answer = self.post(path, &body, None)?;
         if answer.status == StatusCode::UNAUTHORIZED
             && let (Some(challenge), Some((user, password))) = (&answer.challenge, &self.login)
         {
             // Some want the login of HTTP instead of the one in the question.
-            let mut client = PasswordClient::try_from(challenge.as_str()).map_err(|_| BARE)?;
+            let mut client = digest(challenge).ok_or(BARE)?;
             let proof = client.respond(&PasswordParams {
                 username: user,
                 password: password.reveal(),
@@ -211,31 +228,53 @@ impl Client {
             });
             answer = self.post(path, &body, Some(&proof.map_err(|_| REFUSED)?))?;
         }
-        if matches!(
-            answer.status,
-            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
-        ) {
-            return Err(REFUSED.into());
-        }
-        let odd = "the camera gives an answer that is not ONVIF";
-        let document = Document::parse(&answer.text).map_err(|_| odd)?;
-        let content = all(document.root_element(), "Body").next().ok_or(odd)?;
-        if let Some(fault) = child(content, "Fault") {
-            let codes: String = all(fault, "Value").filter_map(|v| v.text()).collect();
-            return Err(if codes.contains("NotAuthorized") {
-                REFUSED.into()
-            } else {
-                "the camera refused this".into()
-            });
-        }
-        read(content).ok_or_else(|| odd.into())
+        answer.read(read)
     }
+}
+
+/// The only way in that does not show the password. The library knows others as well,
+/// because another part of the program wants them.
+fn digest(challenge: &str) -> Option<DigestClient> {
+    let mut ways = ChallengeParser::new(challenge).map_while(Result::ok);
+    ways.find_map(|way| DigestClient::try_from(&way).ok())
+}
+
+fn envelope(header: &str, question: &str) -> String {
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
+         <s:Envelope xmlns:s=\"http://www.w3.org/2003/05/soap-envelope\">\
+         <s:Header>{header}</s:Header><s:Body>{question}</s:Body></s:Envelope>"
+    )
 }
 
 struct Answer {
     status: StatusCode,
     challenge: Option<String>,
     text: String,
+}
+
+impl Answer {
+    fn read<T>(&self, read: impl FnOnce(Node) -> Option<T>) -> Result<T, String> {
+        if matches!(
+            self.status,
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
+        ) {
+            return Err(REFUSED.into());
+        }
+        let document = Document::parse(&self.text).map_err(|_| ODD)?;
+        let content = all(document.root_element(), "Body").next().ok_or(ODD)?;
+        if let Some(fault) = child(content, "Fault") {
+            let words = fault.descendants().filter_map(|n| n.text());
+            let words: String = words.flat_map(str::split_whitespace).collect();
+            let words = words.to_ascii_lowercase();
+            return Err(if NO_ENTRY.iter().any(|n| words.contains(n)) {
+                REFUSED.into()
+            } else {
+                "the camera refused this".into()
+            });
+        }
+        read(content).ok_or_else(|| ODD.into())
+    }
 }
 
 fn security(user: &str, password: &str, nonce: [u8; 16], created: &str) -> String {

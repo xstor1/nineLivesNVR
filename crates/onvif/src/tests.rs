@@ -216,6 +216,78 @@ fn a_camera_tells_what_it_notices() {
     }
 }
 
+/// A camera that answers everything with this, and counts the logins it was sent.
+fn always(answer: String) -> (u16, Arc<Mutex<usize>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let logins = Arc::new(Mutex::new(0));
+    let count = logins.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut question = String::new();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            // The question ends without the end of a line.
+            while !question.contains("</s:Envelope>") {
+                let mut some = [0; 4096];
+                let n = reader.read(&mut some).unwrap();
+                question += std::str::from_utf8(&some[..n]).unwrap();
+            }
+            assert!(
+                !question.contains("Basic "),
+                "the password is not sent bare"
+            );
+            *count.lock().unwrap() += usize::from(question.contains("<Username>"));
+            stream.write_all(answer.as_bytes()).unwrap();
+        }
+    });
+    (port, logins)
+}
+
+#[test]
+fn every_kind_of_refusal_is_known_and_costs_few_logins() {
+    let http = |header: &str| {
+        format!("HTTP/1.1 401 No\r\n{header}Content-Length: 0\r\nConnection: close\r\n\r\n")
+    };
+    let fault = |content: &str| {
+        let xml = format!(
+            "<s:Envelope xmlns:s=\"s\" xmlns:w=\"w\"><s:Body><s:Fault>{content}</s:Fault></s:Body></s:Envelope>"
+        );
+        let length = xml.len();
+        format!("HTTP/1.1 400 No\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{xml}")
+    };
+    let digest = "WWW-Authenticate: Digest realm=\"cam\", nonce=\"abc\", qop=\"auth\"\r\n";
+    let basic = "WWW-Authenticate: Basic realm=\"cam\"\r\n";
+    // Many cameras lock out after five wrong ones, for the recording as well.
+    for (answer, most) in [
+        (http(""), 1),
+        (http(basic), 1),
+        (http(digest), 2),
+        (http(&format!("{basic}{digest}")), 2),
+        (
+            fault(
+                "<s:Code><s:Subcode><s:Value>w:FailedAuthentication</s:Value></s:Subcode></s:Code>",
+            ),
+            1,
+        ),
+        (fault("<faultcode>w:FailedCheck</faultcode>"), 1),
+        (
+            fault(
+                "<s:Code><s:Value>s:Sender</s:Value></s:Code><s:Reason><s:Text>Sender not Authorized</s:Text></s:Reason>",
+            ),
+            1,
+        ),
+    ] {
+        let (port, logins) = always(answer.clone());
+        let problem = Device::open("127.0.0.1", port, &eva()).err().unwrap();
+        assert!(is_refusal(&problem), "{answer}: {problem}");
+        assert_eq!(*logins.lock().unwrap(), most, "{answer}");
+    }
+    let (port, _) = always(fault("<s:Code><s:Value>s:Receiver</s:Value></s:Code>"));
+    let other = Device::open("127.0.0.1", port, &eva()).err().unwrap();
+    assert!(!is_refusal(&other), "{other}");
+}
+
 #[test]
 fn wrong_logins_are_explained() {
     let (port, _) = camera(false);

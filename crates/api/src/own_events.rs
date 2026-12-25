@@ -27,7 +27,7 @@ const FIRST_WAIT: Duration = Duration::from_secs(5);
 const LONGEST_WAIT: Duration = Duration::from_secs(60);
 /// Many cameras lock out a computer that tries a wrong login some times, and then it
 /// cannot record either. A change of the settings is tried at once.
-const REFUSED_WAIT: Duration = Duration::from_secs(3600);
+pub const REFUSED_WAIT: Duration = Duration::from_secs(3600);
 const LONGEST_REFUSED_WAIT: Duration = Duration::from_secs(8 * 3600);
 /// Some cameras repeat that something goes on, others never say that it ended. After
 /// this time it is something new.
@@ -148,6 +148,11 @@ impl Patience {
     fn after(&mut self, problem: &str, worked: Duration) -> Duration {
         if worked > LONGEST_WAIT {
             *self = Self::NEW;
+            // The login was right until now. More often than that, the clock of the camera
+            // was set, and with it the time that belongs to every login.
+            if onvif::is_refusal(problem) {
+                return FIRST_WAIT;
+            }
         }
         let (wait, longest) = if onvif::is_refusal(problem) {
             (&mut self.refused, LONGEST_REFUSED_WAIT)
@@ -384,6 +389,8 @@ mod tests {
         }
         assert_eq!([after(away, 0), after(&refused, 0)], [60, 8 * 3600]);
         assert_eq!(after(away, 100), 5);
+        // A login that was right is tried once more at once.
+        assert_eq!([after(&refused, 100), after(&refused, 0)], [5, 3600]);
     }
 
     /// A camera that lets nobody in.
