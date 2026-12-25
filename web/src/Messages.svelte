@@ -114,6 +114,46 @@
   </div>
 {/snippet}
 
+{#snippet cameras(f: RuleForm)}
+  {@render chips("Cameras", overview.cameras.map((c) => [c.name, c.title]), f.cameras, (c) => (f.cameras = toggled(f.cameras, c)), "All cameras.")}
+{/snippet}
+
+{#snippet when(f: RuleForm)}
+  <div class="field">
+    When
+    <div class="choice" role="group" aria-label="When">
+      {#each WHEN as [name, title] (name)}
+        <button type="button" aria-pressed={f.when === name} onclick={() => (f.when = name)}>{title}</button>
+      {/each}
+    </div>
+    {#if f.when !== "always"}<span class="small mute">Home and away are switched at the bottom of the menu, or by themselves: see Home and away on this page.</span>{/if}
+  </div>
+  <div class="line">
+    <div>
+      Only at some hours
+      {#if f.hours}
+        <span class="hours">
+          <input class="input" type="time" aria-label="From" bind:value={f.from} /> to
+          <input class="input" type="time" aria-label="To" bind:value={f.to} />
+        </span>
+      {/if}
+    </div>
+    <Switch on={f.hours} label="Only at some hours" onchange={(on) => (f.hours = on)} />
+  </div>
+{/snippet}
+
+{#snippet rest(f: RuleForm)}
+  <div class="line">
+    <div>With a picture</div>
+    <Switch on={f.picture} label="With a picture" onchange={(on) => (f.picture = on)} />
+  </div>
+  <label class="field">
+    Pause
+    <span class="unit"><input class="input" inputmode="decimal" bind:value={f.pause} /> minutes</span>
+    <span class="small mute">After a message, others from the same camera are left out for so long.</span>
+  </label>
+{/snippet}
+
 {#if form}
   {const f = $derived(form)}
   <form
@@ -166,31 +206,11 @@
     </div>
     {#if f.events}
       {@render chips("What", kindsOf(overview, f.objects), f.objects, (o) => (f.objects = toggled(f.objects, o as ObjectName)), "Everything that is found.")}
-      {@render chips("Cameras", overview.cameras.map((c) => [c.name, c.title]), f.cameras, (c) => (f.cameras = toggled(f.cameras, c)), "All cameras.")}
+      {@render cameras(f)}
       {#if zones.length}
         {@render chips("Zones", zones.map((z) => [z, z]), f.zones, (z) => (f.zones = toggled(f.zones, z)), "Anywhere in the picture.")}
       {/if}
-      <div class="field">
-        When
-        <div class="choice" role="group" aria-label="When">
-          {#each WHEN as [name, title] (name)}
-            <button type="button" aria-pressed={f.when === name} onclick={() => (f.when = name)}>{title}</button>
-          {/each}
-        </div>
-        {#if f.when !== "always"}<span class="small mute">Home and away are switched at the bottom of the menu, or by themselves: see Home and away on this page.</span>{/if}
-      </div>
-      <div class="line">
-        <div>
-          Only at some hours
-          {#if f.hours}
-            <span class="hours">
-              <input class="input" type="time" aria-label="From" bind:value={form.from} /> to
-              <input class="input" type="time" aria-label="To" bind:value={form.to} />
-            </span>
-          {/if}
-        </div>
-        <Switch on={f.hours} label="Only at some hours" onchange={(on) => (f.hours = on)} />
-      </div>
+      {@render when(f)}
       {#if general.values.describe?.server}
         <div class="line">
           <div>
@@ -200,15 +220,7 @@
           <Switch on={f.checked} label="Wait for the second check" onchange={(on) => (f.checked = on)} />
         </div>
       {/if}
-      <div class="line">
-        <div>With a picture</div>
-        <Switch on={f.picture} label="With a picture" onchange={(on) => (f.picture = on)} />
-      </div>
-      <label class="field">
-        Pause
-        <span class="unit"><input class="input" inputmode="decimal" bind:value={form.pause} /> minutes</span>
-        <span class="small mute">After a message, others from the same camera are left out for so long.</span>
-      </label>
+      {@render rest(f)}
       {#if past}
         {const said = $derived(rehearsalText(past, f.when, time.now, titleOf))}
         <div class="past" role="status">
@@ -225,6 +237,22 @@
           {/if}
         </div>
       {/if}
+    {/if}
+    <hr />
+    <div class="line">
+      <div>
+        <h3>Other programs</h3>
+        <span class="small mute"
+          >When a doorbell, an alarm or Home Assistant marks a moment{f.events ? ", on the same cameras and at the same hours" : ""}. Each needs a key, see
+          Accounts.</span
+        >
+      </div>
+      <Switch on={f.bookmarks} label="Other programs" onchange={(on) => (f.bookmarks = on)} />
+    </div>
+    {#if f.bookmarks && !f.events}
+      {@render cameras(f)}
+      {@render when(f)}
+      {@render rest(f)}
     {/if}
     <hr />
     <div class="line">

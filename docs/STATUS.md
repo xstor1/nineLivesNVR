@@ -269,7 +269,8 @@ four played, the clock ran 22 s in 22.2 s and 26 s in 26.2 s while the players c
 camera on which something had begun. Four cameras were saved at once. More than eight cameras were not tried.
 
 **Other programs can mark a moment** in the recording, with a key that can do nothing else unless you allow it to read
-([decision](adr/0019-other-programs.md)). People can do it on the page. The page was looked at with an imitated server only, in
+([decision](adr/0019-other-programs.md)). People can do it on the page. A rule for messages can tell a phone about it, with
+the picture of whoever is seen there. The page was looked at with an imitated server only, in
 Chromium, light and dark and on the width of a phone. A real Home Assistant marks a moment whenever this part changes. **Not
 tried with a real doorbell or alarm.**
 

@@ -8,7 +8,7 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::HeaderMap;
 use config::General;
-use events::{Events, People};
+use events::{Bookmark, Events, People};
 use notify::{Follower, Link, Message, Mode, News, Rules, Sender};
 use serde_json::{Value, json};
 
@@ -18,6 +18,8 @@ use crate::{HEARTBEAT_MS, Shared, now_ms};
 const LOOK: Duration = Duration::from_secs(1);
 /// Cameras need not be asked about as often.
 const STATUS_EVERY: u32 = 5;
+/// Marked moments that wait until somebody looks.
+const MOST_MARKS: usize = 50;
 
 #[derive(Default)]
 pub struct Notices {
@@ -25,6 +27,8 @@ pub struct Notices {
     /// `None` without a broker, else why there is no connection.
     mqtt: Mutex<Option<Option<String>>>,
     alive: Mutex<Alive>,
+    /// What other programs have marked since the last look.
+    marks: Mutex<Vec<Bookmark>>,
 }
 
 /// What became of the last sign of life for a service outside.
@@ -35,6 +39,18 @@ struct Alive {
 }
 
 impl Notices {
+    /// Another program has marked a moment.
+    pub fn marked(&self, mark: Bookmark) {
+        let mut marks = self.marks.lock().unwrap_or_else(PoisonError::into_inner);
+        if marks.len() < MOST_MARKS {
+            marks.push(mark);
+        }
+    }
+
+    pub(crate) fn new_marks(&self) -> Vec<Bookmark> {
+        std::mem::take(&mut *self.marks.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
     /// For the page of settings.
     pub fn state(&self) -> Value {
         let mqtt = self.mqtt.lock().unwrap_or_else(PoisonError::into_inner);
@@ -80,6 +96,7 @@ pub async fn run(app: Shared) {
         }
         let state = link.as_ref().map(Link::error);
         *(app.notices.mqtt.lock()).unwrap_or_else(PoisonError::into_inner) = state;
+        let marks = app.notices.new_marks();
         if link.is_none() && !config.notify.iter().any(|r| r.enabled) {
             // Whoever switches it on later does not want to hear about the past.
             *memory.lock().unwrap_or_else(PoisonError::into_inner) = Default::default();
@@ -124,6 +141,18 @@ pub async fn run(app: Shared) {
         }
 
         let mode = app.mode.now();
+        // Before the events: if those cannot be read, a bell still rings.
+        if !marks.is_empty() {
+            let mut told = {
+                let mut memory = memory.lock().unwrap_or_else(PoisonError::into_inner);
+                let (follower, rules) = &mut *memory;
+                rules.marked(now_ms(), &config, &mode, follower, &marks)
+            };
+            add_pictures(&app, &mut told).await;
+            for message in told {
+                app.notices.sender.queue(message, now_ms);
+            }
+        }
         let mut found = Found::default();
         if config.detect.enabled && config.storage.events_db().exists() {
             let (memory, config) = (memory.clone(), config.clone());
@@ -152,6 +181,16 @@ pub async fn run(app: Shared) {
                 &found.news,
                 &found.pictures,
             );
+        }
+    }
+}
+
+/// Of whoever was seen at that moment. Without a picture it is still worth telling.
+async fn add_pictures(app: &Shared, messages: &mut [Message]) {
+    for message in messages.iter_mut().filter(|m| m.rule.picture) {
+        if let Some(event) = message.event {
+            let picture = app.events.query(move |db| db.thumbnail(event)).await;
+            message.picture = picture.ok().flatten();
         }
     }
 }

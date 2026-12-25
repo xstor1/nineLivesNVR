@@ -220,7 +220,7 @@ seen in the meantime is in *Events* but not sent later.
 A rule can also send JSON to any address instead:
 
 ```json
-{ "title": "…", "text": "…", "link": "…", "picture": "JPEG in Base64 or null", "event": { }, "trouble": null }
+{ "title": "…", "text": "…", "link": "…", "picture": "JPEG in Base64 or null", "event": { }, "bookmark": null, "trouble": null }
 ```
 
 ## Who may see what
@@ -259,6 +259,11 @@ curl http://SERVER:8080/api/bookmarks \
 | `seconds` | how long it lasted, up to a day |
 
 The same text again within 30 seconds makes the bookmark longer instead of adding another one.
+
+**Tell your phone.** Switch on *Other programs* in a rule under *Settings → Notifications*, and a doorbell sends *Doorbell at
+Front gate*. If somebody was seen there within ten seconds, the message has the picture and, if it is known, the name. The
+cameras, the hours, the pause and *when away* of the rule count here, too. What a program reports more than ten minutes late is
+only marked, and what people mark on the page is not sent.
 
 A key only adds bookmarks. If you choose *Read as well*, it also reads what a person sees who may only watch, for example
 `GET /api/bookmarks?camera=gate`, `GET /api/events` or `/metrics`. It never changes settings or deletes anything. Send it over

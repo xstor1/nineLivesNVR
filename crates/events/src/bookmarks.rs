@@ -70,10 +70,10 @@ impl Bookmarks {
         index::open_read_only(path).map(|conn| Self { conn })
     }
 
-    /// Returns what is stored now. The same text from the same source on the same
+    /// Returns what is stored now, and whether it is a new one. The same text from the same source on the same
     /// camera, not more than `join_ms` away, makes the one before longer instead: a
     /// bell is pressed three times and a sensor reports again and again.
-    pub fn add(&mut self, new: &Bookmark, join_ms: i64) -> Result<Bookmark> {
+    pub fn add(&mut self, new: &Bookmark, join_ms: i64) -> Result<(Bookmark, bool)> {
         let tx = self.conn.transaction_with_behavior(Immediate)?;
         let sql = format!(
             "SELECT {COLUMNS} FROM bookmark
@@ -94,6 +94,7 @@ impl Bookmarks {
             LONGEST_BOOKMARK_MS,
         ];
         let before = tx.query_row(&sql, near, read).optional()?;
+        let new_one = before.is_none();
         let stored = if let Some(mut stored) = before {
             stored.start_ms = stored.start_ms.min(new.start_ms);
             stored.end_ms = stored.end_ms.max(new.end_ms);
@@ -118,7 +119,7 @@ impl Bookmarks {
             Bookmark { id, ..new.clone() }
         };
         tx.commit()?;
-        Ok(stored)
+        Ok((stored, new_one))
     }
 
     pub fn get(&self, id: i64) -> Result<Option<Bookmark>> {
@@ -192,14 +193,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut db = Bookmarks::open(&dir.path().join("bookmarks.db")).unwrap();
         let bell = Some("bell");
-        let first = db.add(&at(100_000, 100_000, "Bell", bell), 30_000).unwrap();
-        let again = db.add(&at(125_000, 126_000, "Bell", bell), 30_000).unwrap();
+        let (first, new) = db.add(&at(100_000, 100_000, "Bell", bell), 30_000).unwrap();
+        assert!(new);
+        let (again, new) = db.add(&at(125_000, 126_000, "Bell", bell), 30_000).unwrap();
+        assert!(!new);
         assert_eq!(
             (again.id, again.start_ms, again.end_ms),
             (first.id, 100_000, 126_000)
         );
         // It was reported late.
-        let early = db.add(&at(90_000, 91_000, "Bell", bell), 30_000).unwrap();
+        let early = db.add(&at(90_000, 91_000, "Bell", bell), 30_000).unwrap().0;
         assert_eq!(
             (early.id, early.start_ms, early.end_ms),
             (first.id, 90_000, 126_000)
@@ -214,13 +217,13 @@ mod tests {
             },
         ];
         for other in &others {
-            assert_ne!(db.add(other, 30_000).unwrap().id, first.id, "{other:?}");
+            assert_ne!(db.add(other, 30_000).unwrap().0.id, first.id, "{other:?}");
         }
         // A sensor that never rests makes one for each day, not one without an end.
         let mut ids = std::collections::BTreeSet::new();
         for i in 0..5000 {
             let ms = 1_000_000 + i * 20_000;
-            let b = db.add(&at(ms, ms, "Motion", bell), 30_000).unwrap();
+            let b = db.add(&at(ms, ms, "Motion", bell), 30_000).unwrap().0;
             assert!(b.end_ms - b.start_ms <= LONGEST_BOOKMARK_MS);
             ids.insert(b.id);
         }
@@ -234,13 +237,14 @@ mod tests {
         let mut db = Bookmarks::open(&path).unwrap();
         let long = db
             .add(&at(1000, 1000 + LONGEST_BOOKMARK_MS, "long", None), 0)
-            .unwrap();
-        let moment = db.add(&at(5000, 5000, "moment", Some("eva")), 0).unwrap();
+            .unwrap()
+            .0;
+        let moment = db.add(&at(5000, 5000, "moment", Some("eva")), 0).unwrap().0;
         let yard = Bookmark {
             camera: "yard".into(),
             ..at(6000, 6000, "", None)
         };
-        let yard = db.add(&yard, 0).unwrap();
+        let yard = db.add(&yard, 0).unwrap().0;
         let reader = Bookmarks::open_read_only(&path).unwrap();
         let ids = |cameras: &[&str], from, to| -> Vec<i64> {
             let cameras: Vec<_> = cameras.iter().map(|c| (*c).to_owned()).collect();
@@ -267,8 +271,8 @@ mod tests {
     fn a_program_without_end_pushes_out_only_its_own() {
         let dir = tempfile::tempdir().unwrap();
         let mut db = Bookmarks::open(&dir.path().join("bookmarks.db")).unwrap();
-        let mine = db.add(&at(1, 1, "mine", None), 0).unwrap();
-        let first = db.add(&at(2, 2, "x", Some("loud")), 0).unwrap();
+        let mine = db.add(&at(1, 1, "mine", None), 0).unwrap().0;
+        let first = db.add(&at(2, 2, "x", Some("loud")), 0).unwrap().0;
         db.conn
             .execute_batch(&format!(
                 "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {})

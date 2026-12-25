@@ -4,10 +4,12 @@
     cargo build -p nvr && cargo build -p events --example pretend
     testbed/home-assistant.py target/debug
 
-Needs Docker and the ports 1883, 8123 and 18080. It makes containers of its own and
+Needs Docker and the ports 1883, 8123, 18080 and 18081. It makes containers of its own and
 removes them at the end. No camera is contacted: what is seen is written by `pretend`.
 """
 
+import base64
+import http.server
 import json
 import os
 import pathlib
@@ -15,6 +17,7 @@ import secrets
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -40,6 +43,16 @@ rest_command:
     payload: '{"camera": {{ camera | to_json }}, "text": {{ text | to_json }}}'
 """
 NVR = "http://127.0.0.1:18080"
+# Stands for the phone.
+PHONE = """
+[[notify]]
+name = "phone"
+url = "http://127.0.0.1:18081/"
+format = "json"
+events = false
+bookmarks = true
+"""
+told = []
 failures = 0
 
 
@@ -69,6 +82,16 @@ def nvr_api(path, data=None):
     data = data and json.dumps(data).encode()
     with urllib.request.urlopen(urllib.request.Request(NVR + path, data, headers), timeout=20) as answer:
         return json.load(answer)
+
+
+class Phone(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        told.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+        self.send_response(200)
+        self.end_headers()
+
+    def log_message(self, *_):
+        pass
 
 
 def wait(look, seconds=60):
@@ -125,6 +148,8 @@ def main():
             f'[storage]\nrecordings = "{work}/recordings"\ndata = "{work}/data"\n[api]\nlisten = "127.0.0.1:18080"\n'
             '[detect]\nobjects = ["person", "cat"]\n[mqtt]\nserver = "127.0.0.1:1883"\n'
         )
+        settings += PHONE
+        threading.Thread(target=http.server.HTTPServer(("127.0.0.1", 18081), Phone).serve_forever, daemon=True).start()
         cameras = CAMERA.format("gate", "Front gate") + CAMERA.format("attic", "Attic")
         (work / "nvr.toml").write_text(settings + cameras)
         events = str(work / "data/events.db")
@@ -187,10 +212,17 @@ def main():
             time.sleep(8)
             check("an older event does not replace it", *state("sensor.front_gate_last_event", "A man with a box."))
 
+            pretend("gate", 0, "A man with a box.", work / "picture.jpg")
+            time.sleep(3)
             ask("/api/services/rest_command/nvr_bookmark", {"camera": "gate", "text": 'The "bell" rang'}, token)
             marked = wait(lambda: nvr_api("/api/bookmarks")["bookmarks"], 10) or [{}]
             check("Home Assistant marks a moment", marked[0].get("text") == 'The "bell" rang', marked)
             check("and is known by its name", marked[0].get("source") == "Home Assistant", marked)
+            wait(lambda: told, 10)
+            phone = told[0] if told else {}
+            check("the phone is told", phone.get("title") == 'The "bell" rang at Front gate', told)
+            check("with a picture of who is there", phone.get("picture") == base64.b64encode(PICTURE).decode(), told)
+            check("and nothing else is told", len(told) == 1, told)
 
             def of(camera):
                 return [name for name in states() if camera in name]
