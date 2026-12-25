@@ -117,6 +117,33 @@ jobs:
           test ! -e data/recorder.db.damaged
           test -z "$(docker images -q '*:before-update')"
           test -z "$(docker images -q -f dangling=true)"
+      - name: It goes back to a version that cannot tell how it is, and also if it is interrupted
+        run: |
+          recorder() { docker inspect -f "$1" "$(docker compose ps -aq record)"; }
+          # Versions before 0.3 have no `nvr status`.
+          mkdir old && cat > old/old.sh <<'X'
+          if [ "$1" = status ]; then exit 2; fi
+          exec nvr "$@"
+          X
+          printf 'FROM nvr:local\nCOPY old.sh /old.sh\nENTRYPOINT ["sh", "/old.sh"]\n' > old/Dockerfile
+          docker build -t nvr:local old && rm -r old
+          docker compose up -d
+          before=$(recorder '{{.Image}}')
+          sleep 5
+          if ./install.sh --yes > output 2>&1; then cat output; echo "it said nothing"; exit 1; fi
+          cat output
+          grep "the version from before it runs again" output
+          test "$(recorder '{{.Image}} {{.State.Running}}')" = "$before true"
+          # The connection breaks while the new version is tried.
+          ./install.sh --yes > output 2>&1 & installer=$!
+          for _ in $(seq 300); do if grep -q "^.*Starting" output; then break; fi; sleep 1; done
+          sleep 4
+          kill -HUP $installer
+          if wait $installer; then cat output; echo "it said nothing"; exit 1; fi
+          cat output
+          grep "This was interrupted" output
+          grep "the version from before it runs again" output
+          test "$(recorder '{{.Image}} {{.State.Running}}')" = "$before true"
           git checkout Dockerfile && rm testbed/broken.sh output
           ./install.sh --yes
       - name: An update keeps an image that somebody has given a name

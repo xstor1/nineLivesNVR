@@ -109,7 +109,9 @@ pub fn recording(config: &Config, since_ms: i64) -> Result<(usize, usize)> {
     let mut now = 0;
     for camera in config.cameras.iter() {
         let status = index.camera_status(&camera.name)?;
-        now += usize::from(status.is_some_and(|s| s.state == State::Recording));
+        // Pictures that arrive but cannot be written are no recording.
+        let good = |s: index::CameraStatus| s.state == State::Recording && s.error.is_none();
+        now += usize::from(status.is_some_and(good));
     }
     Ok((now, config.cameras.len()))
 }
@@ -135,10 +137,13 @@ pub async fn run(config: Config, mut watch: Watch, problems: Option<Problems>) -
     );
 
     let index_path = config.storage.recorder_db();
-    let (index, suspects) = match disk::open_index(&index_path, root) {
-        Ok((index, suspects)) => (Some(index), Some(suspects)),
+    // Upgrading it may take minutes, and cameras do not wait for that.
+    let later = Index::is_of_an_older_version(&index_path);
+    let opened = (!later).then(|| disk::open_index(&index_path, root));
+    let (index, suspects) = match opened {
+        Some(Ok((index, suspects))) => (Some(index), Some(suspects)),
         // Said by the thread that tries it again.
-        Err(_) => (None, None),
+        Some(Err(_)) | None => (None, None),
     };
     let newest_ms = index
         .as_ref()
@@ -539,16 +544,21 @@ mod tests {
             state,
             ..index::CameraStatus::default()
         };
-        let mut second = config.cameras[0].clone();
-        second.name = "b".into();
-        config.cameras = [config.cameras[0].clone(), second].into();
+        let [mut second, mut third] = [(); 2].map(|()| config.cameras[0].clone());
+        (second.name, third.name) = ("b".into(), "c".into());
+        config.cameras = [config.cameras[0].clone(), second, third].into();
+        let unwritten = index::CameraStatus {
+            error: Some("cannot write the recording: the disk is full".into()),
+            ..camera(State::Recording)
+        };
         let cameras = [
             ("a".into(), camera(State::Recording)),
             ("b".into(), camera(State::Waiting)),
+            ("c".into(), unwritten),
         ];
         let mut index = Index::open(&config.storage.recorder_db()).unwrap();
         index.save_status(&recorder, &cameras).unwrap();
-        assert_eq!(recording(&config, 5000).unwrap(), (1, 2));
+        assert_eq!(recording(&config, 5000).unwrap(), (1, 3));
         // What it said before it was started anew does not count.
         assert!(recording(&config, 5001).is_err());
     }

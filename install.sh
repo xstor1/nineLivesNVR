@@ -210,9 +210,8 @@ env_value() {
 set_env() {
   local rest
   rest=$(grep -v "^$1=" .env || true)
-  printf '%s\n%s=%s\n' "$rest" "$1" "$2" >.env.part
-  chmod 600 .env.part
-  mv .env.part .env
+  # If the disk is full, the old one stays.
+  printf '%s\n%s=%s\n' "$rest" "$1" "$2" >.env.part && chmod 600 .env.part && mv .env.part .env
 }
 
 # An update keeps everything, except for what was asked for or has become possible.
@@ -503,9 +502,22 @@ remove_replaced() {
   done
 }
 
-# How many cameras are being recorded. Fails if the recorder does not run.
+# What Docker knows about the container of the recorder.
+of_recorder() {
+  local container
+  container=$("${compose[@]}" ps -aq record 2>>"$log" | head -n 1) || true
+  "${docker[@]}" inspect -f "$1" "$container" 2>/dev/null || true
+}
+# How many cameras are being recorded. Fails if the recorder does not run. Versions
+# before 0.3 cannot tell ("silent"), so there it has to run for a while.
 recorded() {
   local line
+  if [ -n "$silent" ]; then
+    [ "$((SECONDS - started))" -ge 10 ] && [ "$(of_recorder '{{.State.Running}}')" = true ] &&
+      [ "$(of_recorder '{{.RestartCount}}')" = "$restarts" ] || return 1
+    printf '%s' "$was"
+    return
+  fi
   line=$("${compose[@]}" --env-file .env run --rm --no-deps -T record status "$@" </dev/null 2>>"$log") || return 1
   printf '%s' "${line%% *}"
 }
@@ -524,7 +536,7 @@ keep_version() {
     [ -n "$container" ] || continue
     name=$("${docker[@]}" inspect -f '{{.Config.Image}}' "$container")
     case $name in *:local) ;; *) continue ;; esac
-    "${docker[@]}" tag "$("${docker[@]}" inspect -f '{{.Image}}' "$container")" "${name%:*}:before-update"
+    "${docker[@]}" tag "$("${docker[@]}" inspect -f '{{.Image}}' "$container")" "${name%:*}:before-update" 2>>"$log" || continue
     previous+=("$name")
   done
 }
@@ -536,9 +548,12 @@ forget_version() {
 # Starts everything and waits until it does what it did before. Otherwise "problem" says
 # what is missing.
 start() {
-  local since now end container
+  local since now end
   problem="The containers could not be started."
   "${compose[@]}" up -d --remove-orphans >>"$log" 2>&1 || return 1
+  started=$SECONDS
+  restarts=$(of_recorder '{{.RestartCount}}')
+  restarts=${restarts:-0}
   since=$(date +%s)
   end=$((SECONDS + 90))
   while [ "$SECONDS" -lt "$end" ]; do
@@ -547,8 +562,10 @@ start() {
     elif ! now=$(recorded --since "$since"); then
       problem="The recorder does not run."
       # Nothing is recorded meanwhile, so what ends again and again gets no more time.
-      container=$("${compose[@]}" ps -aq record 2>>"$log" | head -n 1) || true
-      [ "$("${docker[@]}" inspect -f '{{.RestartCount}}' "$container" 2>/dev/null || echo 0)" -lt 4 ] || return 1
+      now=$(of_recorder '{{.RestartCount}}')
+      [ "$((${now:-0} - restarts))" -lt 4 ] || return 1
+      # It records already, but tells only after its database is copied.
+      if mine test -e data/recorder.before-update.part; then end=$((SECONDS + 90)); fi
     elif [ "$was" -gt 0 ] && [ "$now" -eq 0 ]; then
       problem="No camera is being recorded, and before it were $was."
     else
@@ -562,6 +579,10 @@ start() {
 # A recorder that does not record is worse than an old one.
 go_back() {
   local why=$problem name
+  # Nothing may end this halfway, because then nothing would be recorded at all.
+  set +e
+  trap - ERR
+  trap '' INT HUP TERM PIPE
   step "Going back"
   say "$why The version from before the update is started again."
   "${compose[@]}" logs --no-color --tail 40 record api >>"$log" 2>&1 || true
@@ -576,6 +597,9 @@ go_back() {
       mv "$copy" "$to"
     done' "$begun" </dev/null >>"$log" 2>&1 || true
   set_env NVR_BUILD "$build"
+  "${compose[@]}" run --rm --no-deps -T record status --help </dev/null >>"$log" 2>&1 || silent=1
+  # First what matters most. The rest may fail for reasons of its own.
+  "${compose[@]}" up -d --no-deps record >>"$log" 2>&1
   start || fail "Neither the new version nor the one before works." "$why" "$problem" "All messages are in $log"
   forget_version
   remove_replaced "$new"
@@ -620,7 +644,7 @@ build_and_start() {
   fi
 
   web_port
-  was=0 back='' new=$(images)
+  was=0 back='' silent='' new=$(images)
   # Only to something that worked.
   if [ "${#previous[@]}" -gt 0 ] && answers "$port" && was=$(recorded); then back=1; else was=0; fi
 
@@ -631,12 +655,14 @@ build_and_start() {
   step "Starting"
   "${compose[@]}" run --rm --no-deps -T record check >>"$log" 2>&1 || { tail -n 5 "$log" >&2; fail "There is a mistake in nvr.toml."; }
   begun=$(date +%s)
+  [ -z "$back" ] || trap 'problem="This was interrupted."; go_back' INT HUP TERM
   if ! start; then
     [ -z "$back" ] || go_back
     tail -n 20 "$log" >&2
     "${compose[@]}" ps >&2
     fail "$problem" "See: cd $here && docker compose logs" "All messages are in $log"
   fi
+  trap - INT HUP TERM
   forget_version
   remove_replaced "$replaced"
 

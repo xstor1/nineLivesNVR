@@ -4,6 +4,7 @@
 //! files on disk.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
@@ -20,6 +21,10 @@ pub const MAX_SEGMENT_MS: i64 = 300_000;
 
 /// The ending of a copy from before an update, and how long it is kept.
 const COPY: &str = "before-update.db";
+/// Until it is complete, so that nobody takes a part of a database for all of it.
+const PART: &str = "before-update.part";
+/// Only one thread at a time upgrades a database. The others then find it done.
+static UPGRADING: Mutex<()> = Mutex::new(());
 const KEEP_COPY: Duration = Duration::from_secs(7 * 24 * 3600);
 
 /// Each entry upgrades the database by one version. Never change an old one.
@@ -221,7 +226,8 @@ pub fn open(path: &Path, migrations: &[&str]) -> Result<Connection> {
     // A power failure may take the last seconds, but does not damage the file.
     conn.pragma_update(None, "synchronous", "NORMAL")?;
     sort_in_memory(&conn)?;
-    let version: u32 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    let _alone = UPGRADING.lock().unwrap_or_else(PoisonError::into_inner);
+    let version = version(&conn)?;
     if version as usize > migrations.len() {
         return Err(Error::InvalidParameterName(format!(
             "database version {version} was made by a newer program"
@@ -230,32 +236,52 @@ pub fn open(path: &Path, migrations: &[&str]) -> Result<Connection> {
     let copy = path.with_extension(COPY);
     if version > 0 && (version as usize) < migrations.len() {
         // Going on without a copy is better than not going on.
-        if let Err(e) = keep_a_copy(&conn, &copy) {
+        if let Err(e) = keep_a_copy(&conn, path, &copy) {
             warn!("no copy of {} from before the update: {e}", path.display());
         }
     } else if is_older(&copy, KEEP_COPY) {
         // Whatever was deleted since then is still in it.
         let _ = std::fs::remove_file(&copy);
     }
+    // All or none. Otherwise the next start would keep a copy of a half of them.
+    let tx = conn.transaction()?;
     for (number, sql) in (1u32..).zip(migrations).skip(version as usize) {
-        let tx = conn.transaction()?;
         tx.execute_batch(sql)?;
         tx.pragma_update(None, "user_version", number)?;
-        tx.commit()?;
     }
+    tx.commit()?;
     Ok(conn)
+}
+
+fn version(conn: &Connection) -> Result<u32> {
+    conn.pragma_query_value(None, "user_version", |r| r.get(0))
 }
 
 /// An older program cannot use a database that a newer one has changed, so this is
 /// the way back. `install.sh` knows the name.
-fn keep_a_copy(conn: &Connection, copy: &Path) -> Result<()> {
-    let _ = std::fs::remove_file(copy);
-    let name = copy.to_str().ok_or(Error::InvalidPath(copy.into()))?;
-    let done = conn.execute("VACUUM INTO ?1", [name]);
-    if done.is_err() {
-        let _ = std::fs::remove_file(copy);
+fn keep_a_copy(conn: &Connection, path: &Path, copy: &Path) -> std::io::Result<()> {
+    let part = path.with_extension(PART);
+    let _ = std::fs::remove_file(&part);
+    let size = std::fs::metadata(path)?.len();
+    let volume = path.parent().and_then(machine::Volume::of);
+    if volume.is_some_and(|v| !fits(size, v.free)) {
+        return Err(std::io::Error::other("there is too little space"));
     }
-    done.map(drop)
+    let name = part.to_str().ok_or(std::io::ErrorKind::InvalidFilename)?;
+    let done = conn
+        .execute("VACUUM INTO ?1", [name])
+        .map_err(std::io::Error::other)
+        .and_then(|_| std::fs::File::open(&part)?.sync_all())
+        .and_then(|()| std::fs::rename(&part, copy));
+    if done.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    done
+}
+
+/// The database itself needs space as well, and so does everything beside it.
+fn fits(size: u64, free: u64) -> bool {
+    free / 3 > size
 }
 
 fn is_older(file: &Path, age: Duration) -> bool {
@@ -285,6 +311,12 @@ impl Index {
 
     pub fn open_read_only(path: &Path) -> Result<Self> {
         open_read_only(path).map(|conn| Self { conn })
+    }
+
+    /// Whether opening it for writing takes a while, because it is upgraded.
+    pub fn is_of_an_older_version(path: &Path) -> bool {
+        let found = open_read_only(path).and_then(|conn| version(&conn));
+        found.is_ok_and(|v| v > 0 && (v as usize) < MIGRATIONS.len())
     }
 
     /// Whether `error` means that the file is damaged, not just unavailable.
@@ -782,6 +814,7 @@ mod tests {
                 .unwrap()
         };
         assert_eq!(count(&open(&copy, before).unwrap()), 1);
+        assert!(!dir.path().join("i.before-update.part").exists());
         // The next start is no update.
         drop(Index::open(&path).unwrap());
         assert!(copy.exists());
@@ -790,6 +823,42 @@ mod tests {
         file.set_modified(long_ago).unwrap();
         drop(Index::open(&path).unwrap());
         assert!(!copy.exists());
+    }
+
+    #[test]
+    fn a_failed_update_changes_nothing_and_keeps_the_good_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("i.db");
+        let one = "CREATE TABLE a (x)";
+        drop(open(&path, &[one]).unwrap());
+        assert!(open(&path, &[one, "CREATE TABLE b (x)", "nonsense"]).is_err());
+        for file in ["i.db", "i.before-update.db"] {
+            let conn = open_read_only(&dir.path().join(file)).unwrap();
+            assert_eq!(version(&conn).unwrap(), 1, "{file}");
+            assert!(conn.prepare("SELECT * FROM b").is_err(), "{file}");
+        }
+    }
+
+    #[test]
+    fn threads_that_open_it_at_once_upgrade_it_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("i.db");
+        drop(open(&path, &MIGRATIONS[..1]).unwrap());
+        assert!(Index::is_of_an_older_version(&path));
+        std::thread::scope(|s| {
+            let all: Vec<_> = (0..4).map(|_| s.spawn(|| Index::open(&path))).collect();
+            for one in all {
+                assert!(one.join().unwrap().is_ok());
+            }
+        });
+        assert!(!Index::is_of_an_older_version(&path));
+        assert!(!Index::is_of_an_older_version(&dir.path().join("none.db")));
+    }
+
+    #[test]
+    fn a_copy_leaves_space_for_the_rest() {
+        assert!(fits(1000, 4000));
+        assert!(!fits(1000, 2000));
     }
 
     #[test]
