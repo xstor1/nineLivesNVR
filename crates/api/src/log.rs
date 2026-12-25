@@ -245,20 +245,12 @@ pub fn run(app: &Shared) {
         };
         let config = app.config();
         let path = config.storage.log_db();
-        let mut write = |log: &mut Option<events::Log>| {
+        let write = |log: &mut Option<events::Log>| {
             let db = match log {
                 Some(db) => db,
                 none => none.insert(events::Log::open(&path)?),
             };
-            if let Some(entry) = &next {
-                db.add(entry, JOIN_MS)?;
-            }
-            let now = now_ms();
-            if (now - looked_ms).abs() >= 3_600_000 {
-                looked_ms = now;
-                db.forget(now - i64::from(config.api.log_days) * DAY_MS)?;
-            }
-            events::Result::Ok(())
+            next.as_ref().map_or(Ok(()), |entry| db.add(entry, JOIN_MS))
         };
         // Once more, or what was done while the file was busy or damaged is lost.
         for last in [false, true] {
@@ -269,6 +261,15 @@ pub fn run(app: &Shared) {
                 renew(&path);
             } else if !last {
                 std::thread::sleep(Duration::from_millis(200));
+            }
+        }
+        let now = now_ms();
+        if let Some(db) = &mut log
+            && (now - looked_ms).abs() >= 3_600_000
+        {
+            match db.forget(now - i64::from(config.api.log_days) * DAY_MS) {
+                Ok(_) => looked_ms = now,
+                Err(e) => warn!("cannot forget who did what long ago: {e}"),
             }
         }
     }

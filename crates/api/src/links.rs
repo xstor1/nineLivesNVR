@@ -1,5 +1,6 @@
 //! Links with which somebody without a login can watch one export, for some days.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -16,8 +17,8 @@ use crate::login::{digest, random};
 use crate::settings::{Refusal, internal, refuse};
 use crate::{DAY_MS, Failure, NOT_FOUND, Shared, exports, now_ms};
 
-/// So many videos are read by links at once. A browser needs one or two for each.
-pub const MOST_WATCHING: usize = 32;
+/// So many videos are read with one link at once. A browser needs one or two.
+pub const MOST_WATCHING: usize = 8;
 const MOST: usize = 200;
 const LONGEST_DAYS: u32 = 90;
 
@@ -35,6 +36,40 @@ pub struct Links {
     /// Held while the disk is busy, which nobody who only asks waits for. Whether the
     /// disk still has something that is over here.
     writing: Mutex<bool>,
+    /// How many read with each link right now.
+    reading: Mutex<HashMap<String, usize>>,
+}
+
+/// Somebody who reads with a link, until this is dropped.
+struct Reading {
+    app: Shared,
+    link: String,
+}
+
+impl Reading {
+    fn begin(app: &Shared, token: &str) -> Option<Self> {
+        let link = digest(token);
+        let mut all = app.links.reading();
+        let count = all.entry(link.clone()).or_default();
+        if *count >= MOST_WATCHING {
+            return None;
+        }
+        *count += 1;
+        let app = app.clone();
+        Some(Self { app, link })
+    }
+}
+
+impl Drop for Reading {
+    fn drop(&mut self) {
+        let mut all = self.app.links.reading();
+        if let Some(count) = all.get_mut(&self.link) {
+            *count -= 1;
+            if *count == 0 {
+                all.remove(&self.link);
+            }
+        }
+    }
 }
 
 impl Links {
@@ -50,19 +85,24 @@ impl Links {
             path,
             list: Mutex::new(list),
             writing: Mutex::new(false),
+            reading: Mutex::default(),
         }
     }
 
     /// Makes a link and returns what stands in its address.
     #[cfg(test)]
-    pub fn for_test(&self, export: &str) -> String {
+    pub fn for_test(&self, export: &str, token: &str) -> String {
         let link = Link {
-            digest: digest("token"),
+            digest: digest(token),
             export: export.into(),
             until_ms: now_ms() + 60_000,
         };
         assert!(self.set(export, Some(link)).is_ok());
-        "token".into()
+        token.into()
+    }
+
+    fn reading(&self) -> MutexGuard<'_, HashMap<String, usize>> {
+        self.reading.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn list(&self) -> MutexGuard<'_, Vec<Link>> {
@@ -198,11 +238,9 @@ pub async fn video(
     request: Request,
 ) -> Result<Response, Failure> {
     let (id, _) = wanted(&app, &token)?;
-    let place = app.watching.clone().try_acquire_owned();
-    let place = place.map_err(|_| {
-        let text = "too many watch by a link right now";
-        Failure(StatusCode::SERVICE_UNAVAILABLE, text)
-    })?;
+    let text = "too many watch with this link right now";
+    let place = Reading::begin(&app, &token);
+    let place = place.ok_or(Failure(StatusCode::SERVICE_UNAVAILABLE, text))?;
     let pace = app.shared_pace.clone();
     exports::send(&app, &told, &id, request, pace, place).await
 }
