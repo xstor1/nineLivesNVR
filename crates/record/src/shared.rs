@@ -70,6 +70,8 @@ impl Signal {
 pub struct CameraState {
     pub name: String,
     status: Mutex<CameraStatus>,
+    /// The fullest its buffer was since somebody asked.
+    fullest: Mutex<f64>,
 }
 
 impl CameraState {
@@ -81,7 +83,22 @@ impl CameraState {
         Self {
             name: name.into(),
             status: Mutex::new(status),
+            fullest: Mutex::default(),
         }
+    }
+    /// Such a share of the buffer waits for the disk.
+    pub fn waits(&self, share: f64) {
+        let mut fullest = lock(&self.fullest);
+        *fullest = fullest.max(share);
+        drop(fullest);
+        self.update(|s| {
+            if share > s.fullest {
+                (s.fullest, s.fullest_ms) = (share, now_ms());
+            }
+        });
+    }
+    pub fn take_fullest(&self) -> f64 {
+        std::mem::take(&mut lock(&self.fullest))
     }
     pub fn update(&self, change: impl FnOnce(&mut CameraStatus)) {
         change(&mut lock(&self.status));

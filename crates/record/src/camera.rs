@@ -20,6 +20,12 @@ use media::mp4::{Sound, StreamInfo};
 pub const QUEUE_KB: usize = 32 << 10;
 pub const QUEUE_FRAMES: usize = 4096;
 
+/// Which share of the queue is taken. It is full when one of its limits is reached.
+fn share(kilobytes_left: usize, frames_left: usize, frames: usize) -> f64 {
+    let taken = |left: usize, all: usize| 1.0 - left.min(all) as f64 / all.max(1) as f64;
+    taken(kilobytes_left, QUEUE_KB).max(taken(frames_left, frames))
+}
+
 pub struct Recording {
     pub camera: Camera,
     pub state: Arc<CameraState>,
@@ -137,7 +143,10 @@ impl Sink for Recording {
         let sound = self.keyframes > 1;
         let data = frame.into_data();
         let kilobytes = u32::try_from((data.len() / 1024 + 1).min(QUEUE_KB)).unwrap_or(1);
-        let queued = 1024 * (QUEUE_KB - self.space.available_permits()) as u64;
+        let left = self.space.available_permits();
+        let queued = 1024 * (QUEUE_KB - left) as u64;
+        let frames = self.queue.max_capacity();
+        self.state.waits(share(left, self.queue.capacity(), frames));
         let space = self.space.clone().acquire_many_owned(kilobytes).await;
         self.state.update(|s| {
             s.frames += 1;
@@ -169,5 +178,35 @@ impl Sink for Recording {
             self.state.enter(State::Waiting);
         }
         sent.map_err(|_| Failure::Stopped)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_queue_is_as_full_as_its_tighter_limit() {
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        assert!(near(share(QUEUE_KB, 4096, 4096), 0.0));
+        assert!(near(share(QUEUE_KB / 4, 4096, 4096), 0.75));
+        // Many small pictures.
+        assert!(near(share(QUEUE_KB / 2, 0, 4096), 1.0));
+    }
+
+    #[test]
+    fn the_fullest_moment_is_kept_and_told_once() {
+        let state = CameraState::new("a");
+        state.waits(0.2);
+        state.waits(0.5);
+        state.waits(0.1);
+        let status = state.get();
+        assert_eq!(status.fullest, 0.5);
+        assert!(status.fullest_ms > 0);
+        assert_eq!(state.take_fullest(), 0.5);
+        state.waits(0.1);
+        assert_eq!(state.take_fullest(), 0.1);
+        assert_eq!(state.get().fullest, 0.5);
+        assert_eq!(state.get().fullest_ms, status.fullest_ms);
     }
 }

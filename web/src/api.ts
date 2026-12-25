@@ -316,6 +316,8 @@ export interface System {
     now: Record<OfDisk, number | null>;
     series: Record<OfDisk, Series>;
   }[];
+  /** The largest share of the memory for waiting video that any camera needed. */
+  buffer: { since_ms: number; fullest: number; at_ms: number } | null;
   processes: { name: "record" | "analyze" | "api"; running: boolean; cpu: number | null; memory_bytes: number | null }[];
   /** Averages of the last minute. */
   cameras: {

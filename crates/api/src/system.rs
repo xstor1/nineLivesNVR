@@ -436,7 +436,24 @@ pub async fn system(
         "disks": disks,
         "processes": processes(&known, app.config().detect.enabled),
         "cameras": cameras(&known, &app, &lost),
+        "buffer": buffer(&known),
     })))
+}
+
+/// The fullest that the memory of any camera was while it waited for the disk.
+fn buffer(known: &Known) -> Option<Value> {
+    let now = known.statuses.back()?;
+    let recorder = &now.recorder;
+    if now.at_ms - recorder.heartbeat_ms >= HEARTBEAT_MS {
+        return None;
+    }
+    let cameras = now.cameras.values();
+    let worst = cameras.max_by(|a, b| a.fullest.total_cmp(&b.fullest))?;
+    Some(json!({
+        "since_ms": recorder.started_ms,
+        "fullest": short(Some(worst.fullest)),
+        "at_ms": worst.fullest_ms,
+    }))
 }
 
 fn processes(known: &Known, analysed: bool) -> Vec<Value> {
@@ -577,6 +594,27 @@ mod tests {
         assert_eq!(known.last(0), json!(4.0));
         assert_eq!(known.last(1), Value::Null);
         assert_eq!(known.last(9), Value::Null);
+    }
+
+    #[test]
+    fn the_fullest_buffer_of_all_cameras_is_shown() {
+        let mut known = Known::default();
+        assert_eq!(buffer(&known), None);
+        let mut now = statuses(20_000, 1000, 0, 0);
+        let full = CameraStatus {
+            fullest: 0.12,
+            fullest_ms: 15_000,
+            ..CameraStatus::default()
+        };
+        now.cameras.insert("other".into(), full);
+        known.add(now, vec![]);
+        let expected = json!({ "since_ms": 1000, "fullest": 0.12, "at_ms": 15_000 });
+        assert_eq!(buffer(&known), Some(expected));
+        // The recorder does not run any more.
+        let mut old = statuses(21_000, 1000, 0, 0);
+        old.at_ms += HEARTBEAT_MS;
+        known.add(old, vec![]);
+        assert_eq!(buffer(&known), None);
     }
 
     #[test]

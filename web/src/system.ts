@@ -2,6 +2,7 @@
 
 import type { Losses, Series, System } from "./api.ts";
 import { size } from "./storage.ts";
+import { when } from "./time.ts";
 
 /** What is not known is a dash everywhere. */
 const or = (value: number | null | undefined, text: (value: number) => string): string =>
@@ -19,6 +20,14 @@ export const count = (value: number | null | undefined): string => or(value, (v)
 /** What of the chosen pictures nobody looked at. */
 export const skipped = (c: System["cameras"][number]): number | null =>
   c.watched_fps && c.dropped_fps !== null ? Math.min(1, c.dropped_fps / c.watched_fps) : null;
+
+/** Whether the disk keeps up, in words. */
+export function waiting({ since_ms, fullest, at_ms }: NonNullable<System["buffer"]>, now: number): string {
+  const since = `Since the recorder started (${when(since_ms, now)})`;
+  if (fullest < 0.01) return `${since} hardly anything had to wait.`;
+  const most = `${since} at most ${percent(fullest)} of it was needed, ${when(at_ms, now)}.`;
+  return fullest < 0.5 ? most : `${most} If it is full, video gets lost. Look what else uses this disk, or whether it is failing.`;
+}
 
 /** Joins what is known. */
 export const facts = (...parts: (string | null | false | undefined)[]): string => parts.filter(Boolean).join(" · ");
