@@ -81,5 +81,6 @@ repository, so anybody can repeat it.
   has stopped or when Linux reports errors of a disk. A sign of life for an outside service, which notices that the whole computer is gone.
 - An update that does not record goes back to the version before by itself.
 - A copy of the settings beside the recordings, which the installation offers after the system disk broke.
+- A list of who logged in, watched, downloaded and changed something, as recorders for companies have it.
 - Detection of a recording disk that is not mounted, before the system disk fills up.
 - Recording that carries on with the last good settings if there is a mistake in the file.

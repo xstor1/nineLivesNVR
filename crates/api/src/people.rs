@@ -10,6 +10,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tracing::warn;
 
+use crate::log::Told;
 use crate::login::Sight;
 use crate::{Failure, NOT_FOUND, Shared};
 
@@ -110,26 +111,43 @@ pub struct Named {
     name: String,
 }
 
+/// By name, because the number says nothing to anybody.
+async fn tell_whom(app: &Shared, told: &Told, id: i64) {
+    let people = app.people.query(events::People::list).await;
+    if let Some(p) = people.unwrap_or_default().iter().find(|p| p.id == id) {
+        told.about(&p.name);
+    }
+}
+
 pub async fn add(
     State(app): State<Shared>,
+    Extension(told): Extension<Told>,
     Json(given): Json<Named>,
 ) -> Result<impl IntoResponse, Failure> {
     let name = name(&given.name)?;
+    told.about(&name);
     let id = change(&app, move |db| db.add(&name)).await?;
     Ok((StatusCode::CREATED, Json(json!({ "id": id }))))
 }
 
 pub async fn rename(
     State(app): State<Shared>,
+    Extension(told): Extension<Told>,
     Path(id): Path<i64>,
     Json(given): Json<Named>,
 ) -> Result<StatusCode, Failure> {
     let name = name(&given.name)?;
+    told.about(&name);
     let done = change(&app, move |db| db.rename(id, &name)).await?;
     done.then_some(StatusCode::NO_CONTENT).ok_or(NOT_FOUND)
 }
 
-pub async fn remove(State(app): State<Shared>, Path(id): Path<i64>) -> Result<StatusCode, Failure> {
+pub async fn remove(
+    State(app): State<Shared>,
+    Extension(told): Extension<Told>,
+    Path(id): Path<i64>,
+) -> Result<StatusCode, Failure> {
+    tell_whom(&app, &told, id).await;
     let done = change(&app, move |db| db.remove(id)).await?;
     done.then_some(StatusCode::NO_CONTENT).ok_or(NOT_FOUND)
 }

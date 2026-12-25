@@ -8,10 +8,10 @@ use std::path::{Path as FilePath, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
+use axum::{Extension, Json};
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
 use config::{Api, Config, General, Problems, Role, Secret, Settings, Stream, Watch};
@@ -22,6 +22,7 @@ use serde_json::{Map, Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tracing::{error, info, warn};
 
+use crate::log::Told;
 use crate::order::Order;
 use crate::{Shared, live};
 
@@ -137,21 +138,41 @@ pub async fn list(State(app): State<Shared>) -> Result<Json<Value>, Refusal> {
     Ok(Json(answer(&app, &settings)))
 }
 
+/// Which settings were changed, never to what.
+fn names(patch: &Patch) -> String {
+    let mut names = Vec::new();
+    for (name, value) in patch {
+        match value {
+            Value::Object(section) if !section.is_empty() => {
+                names.extend(section.keys().map(|k| format!("{name}.{k}")));
+            }
+            _ => names.push(name.clone()),
+        }
+    }
+    names.join(", ")
+}
+
 pub async fn create(
     State(app): State<Shared>,
+    Extension(told): Extension<Told>,
     headers: HeaderMap,
     Json(patch): Json<Patch>,
 ) -> Result<Json<Value>, Refusal> {
+    if let Some(name) = patch.get("name").and_then(Value::as_str) {
+        told.camera(name);
+    }
     let add = |s: &mut Settings| Ok(s.change(None, patch)?);
     change(&app, &headers, "a camera was added", add).await
 }
 
 pub async fn edit(
     State(app): State<Shared>,
+    Extension(told): Extension<Told>,
     Path(camera): Path<String>,
     headers: HeaderMap,
     Json(patch): Json<Patch>,
 ) -> Result<Json<Value>, Refusal> {
+    told.about(&names(&patch));
     let edit = move |s: &mut Settings| Ok(s.change(Some(&camera), patch)?);
     change(&app, &headers, "a camera was changed", edit).await
 }
@@ -411,6 +432,7 @@ pub struct Frigate {
 /// Shows what would be taken over from Frigate, or takes it over.
 pub async fn frigate(
     State(app): State<Shared>,
+    Extension(told): Extension<Told>,
     headers: HeaderMap,
     Json(given): Json<Frigate>,
 ) -> Result<Json<Value>, Refusal> {
@@ -418,6 +440,7 @@ pub async fn frigate(
     let import = tokio::task::spawn_blocking(read).await;
     let import = import.map_err(|_| internal())?.map_err(|e| refuse(&e))?;
     if let Some(names) = given.take {
+        told.about(&names.join(", "));
         let add = move |s: &mut Settings| {
             for camera in import.cameras {
                 if let Some(settings) = camera.settings.filter(|_| names.contains(&camera.name)) {
@@ -533,9 +556,11 @@ pub async fn change_general(
 
 pub async fn edit_general(
     State(app): State<Shared>,
+    Extension(told): Extension<Told>,
     headers: HeaderMap,
     Json(patch): Json<Patch>,
 ) -> Result<Json<Value>, Refusal> {
+    told.about(&names(&patch));
     let recordings = app.config().storage.recordings.clone();
     let edit = move |g: &mut General| {
         g.change(patch)?;

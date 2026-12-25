@@ -30,6 +30,7 @@ listen = "127.0.0.1:8080"
 # Without a user nvr refuses to start with such an address.
 # listen = "0.0.0.0:8080"
 # https = true              # behind a reverse proxy with HTTPS
+# log_days = 90             # how long it is known who logged in, watched, exported and changed; 0 notes nothing
 #
 # [[api.user]]
 # name = "me"

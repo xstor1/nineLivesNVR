@@ -33,6 +33,7 @@ use tower_http::services::ServeFile;
 use tracing::{info, warn};
 
 use crate::clip::Stopped;
+use crate::log::Told;
 use crate::login::Sight;
 use crate::{DAY_MS, Failure, NOT_FOUND, Period, Shared, check_camera, clip, now_ms, playlist};
 
@@ -253,6 +254,21 @@ fn failed(e: &io::Error) -> Failure {
     NOT_SAVED
 }
 
+async fn tell_which(app: &Shared, told: &Told, id: &str) {
+    let kept = if let Some(job) = app.exports.job(id) {
+        Some(job.kept.clone())
+    } else if let Ok(directory) = app.exports.directory() {
+        let id = id.to_owned();
+        blocking(move || read(&directory, &id)).await.ok()
+    } else {
+        None
+    };
+    if let Some(kept) = kept {
+        told.about(kept.name.as_deref().unwrap_or_default());
+        told.camera(&kept.camera);
+    }
+}
+
 /// Of which camera an export is, also of one that is not finished.
 pub async fn camera(app: &Shared, id: &str) -> Option<String> {
     check_id(id).ok()?;
@@ -307,6 +323,7 @@ pub struct Wanted {
 
 pub async fn create(
     State(app): State<Shared>,
+    Extension(told): Extension<Told>,
     Json(wanted): Json<Wanted>,
 ) -> Result<(StatusCode, Json<Value>), Failure> {
     let directory = app.exports.directory()?;
@@ -323,6 +340,8 @@ pub async fn create(
         return Err(Failure(StatusCode::BAD_REQUEST, "bad speed"));
     }
     let name = tidy(&wanted.name)?;
+    told.about(name.as_deref().unwrap_or_default());
+    told.camera(&camera);
     let cameras = app.cameras();
     let title = cameras.iter().find(|c| c.name == camera);
     let title = title.map_or_else(|| camera.clone(), |c| c.title.clone());
@@ -527,12 +546,15 @@ pub struct Renamed {
 
 pub async fn rename(
     State(app): State<Shared>,
+    Extension(told): Extension<Told>,
     Path(id): Path<String>,
     Json(renamed): Json<Renamed>,
 ) -> Result<StatusCode, Failure> {
     let directory = app.exports.directory()?;
     check_id(&id)?;
     let name = tidy(&renamed.name)?;
+    tell_which(&app, &told, &id).await;
+    told.about(name.as_deref().unwrap_or_default());
     let change = move || {
         let kept = read(&directory, &id)?;
         write(&directory, &id, &Kept { name, ..kept })
@@ -544,10 +566,12 @@ pub async fn rename(
 /// Deletes a finished one, and stops one that is being made.
 pub async fn delete(
     State(app): State<Shared>,
+    Extension(told): Extension<Told>,
     Path(id): Path<String>,
 ) -> Result<StatusCode, Failure> {
     let directory = app.exports.directory()?;
     check_id(&id)?;
+    tell_which(&app, &told, &id).await;
     if let Some(job) = app.exports.job(&id) {
         job.cancelled.store(true, Ordering::Relaxed);
         if locked(&job.error).is_none() {
@@ -570,11 +594,13 @@ async fn serve(path: PathBuf, request: Request) -> Response {
 
 pub async fn video(
     State(app): State<Shared>,
+    Extension(told): Extension<Told>,
     Path(id): Path<String>,
     request: Request,
 ) -> Result<Response, Failure> {
     let directory = app.exports.directory()?;
     check_id(&id)?;
+    tell_which(&app, &told, &id).await;
     Ok(serve(directory.join(format!("{id}.mp4")), request).await)
 }
 

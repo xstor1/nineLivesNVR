@@ -483,6 +483,13 @@ who walks in and out was right each time, five out of five. Another one stands a
 that counts as well; so the guide asks for a gap between zones. Somebody who was lost for a moment between two zones could have them in the
 wrong order before; that is corrected and tested. **Not tested:** real cameras. The 16 of the owner have no zones yet.
 
+### Who did what
+
+Logins, wrong passwords, who watched or downloaded recordings and every change are noted, see [ADR 0024](adr/0024-who-did-what.md).
+Tried on the reference server with simulated cameras and without logins: each of nine things done was listed, also after a restart, and a damaged
+file was put aside and begun anew. Tests cover two people with logins and that no password gets in. The page was looked at in Chromium with
+invented entries, light and dark and on the width of a phone. **Not tested:** weeks of real use, and an installation behind a reverse proxy.
+
 ### Everything in one message a day
 
 A rule can send a summary of the day at a chosen time. Tried on the reference server with four simulated cameras: it came 5 seconds

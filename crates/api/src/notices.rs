@@ -5,14 +5,15 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::HeaderMap;
+use axum::{Extension, Json};
 use config::General;
 use events::{Bookmark, Events, People};
 use notify::{Follower, Link, Message, Mode, News, Rules, Sender};
 use serde_json::{Value, json};
 
+use crate::log::Told;
 use crate::settings::{Patch, Refusal, change_general, internal, refuse};
 use crate::{HEARTBEAT_MS, Shared, now_ms};
 
@@ -356,9 +357,16 @@ fn look(
 
 pub async fn create(
     State(app): State<Shared>,
+    Extension(told): Extension<Told>,
     headers: HeaderMap,
     Json(patch): Json<Patch>,
 ) -> Result<Json<Value>, Refusal> {
+    told.about(
+        patch
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or_default(),
+    );
     let add = |g: &mut General| Ok(g.set_message(None, patch)?);
     change_general(&app, &headers, "messages were set up", add).await
 }

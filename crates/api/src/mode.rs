@@ -4,9 +4,9 @@
 use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
 
-use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
+use axum::{Extension, Json};
 use config::{Config, When};
 use notify::{LONGEST_PAUSE_MS, Mode};
 use serde::Deserialize;
@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use tracing::{info, warn};
 
 use crate::home::By;
+use crate::log::Told;
 use crate::{Failure, Shared, now_ms};
 
 /// Kept in a small file, so that it outlasts a restart.
@@ -96,6 +97,7 @@ pub fn state(config: &Config, mode: &Mode, by: By) -> Value {
 
 pub async fn change(
     State(app): State<Shared>,
+    Extension(told): Extension<Told>,
     Json(wanted): Json<Change>,
 ) -> Result<Json<Value>, Failure> {
     let failed = Failure(
@@ -113,5 +115,6 @@ pub async fn change(
         Err(_) => return Err(failed),
     };
     info!(mode = mode.name(), "messages were switched");
+    told.about(mode.name());
     Ok(Json(state(&app.config(), &mode, app.home.by())))
 }

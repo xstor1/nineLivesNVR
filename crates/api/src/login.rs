@@ -183,6 +183,10 @@ impl Logins {
         !self.users().is_empty()
     }
 
+    pub fn knows(&self, name: &str) -> bool {
+        self.users().iter().any(|u| u.name == name)
+    }
+
     /// Takes a noticeable part of a second on purpose.
     pub fn check(&self, name: &str, password: &str) -> bool {
         let known = self.users().iter().find(|u| u.name == name).cloned();

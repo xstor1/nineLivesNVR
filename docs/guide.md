@@ -303,6 +303,10 @@ ends it everywhere else.
 In `nvr.toml` it is `cameras = ["garden"]` below `role = "viewer"`. Messages and MQTT know nothing of this: whoever gets them
 sees what the rule sends.
 
+**Who did what.** *Settings → Who did what* lists for 90 days who logged in, from which device, who watched or downloaded which camera and who
+changed or deleted something. It also shows wrong passwords. Only people who may change everything see it, and nobody can delete it on the page.
+It says which setting was changed, but not to what. `log_days` under `[api]` in `nvr.toml` keeps it for longer or, with 0, notes nothing.
+
 ## Bookmarks, also from other programs
 
 *Bookmark* below a camera, or the key B, marks the moment on the screen with a few words. It is a small flag on the time bar

@@ -235,6 +235,10 @@ impl Storage {
     pub fn bookmarks_db(&self) -> PathBuf {
         self.data.join("bookmarks.db")
     }
+    /// Who has done what. Only the web server writes to it.
+    pub fn log_db(&self) -> PathBuf {
+        self.data.join("log.db")
+    }
     /// What has been copied to another place.
     pub fn copies_db(&self) -> PathBuf {
         self.data.join("copies.db")
@@ -278,6 +282,8 @@ pub struct Api {
     pub https: bool,
     /// Address of go2rtc, which has to run on the same machine or network.
     pub go2rtc: Url,
+    /// How long it is known who has done what. With 0 nothing is noted.
+    pub log_days: u32,
     pub user: Vec<User>,
 }
 
@@ -287,6 +293,7 @@ impl Default for Api {
             listen: SocketAddr::from(([127, 0, 0, 1], 8080)),
             https: false,
             go2rtc: GO2RTC.clone(),
+            log_days: 90,
             user: Vec::new(),
         }
     }

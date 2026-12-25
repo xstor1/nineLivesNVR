@@ -7,6 +7,7 @@
 mod bookmarks;
 mod describe;
 mod figure;
+mod log;
 mod mistakes;
 mod movement;
 mod overview;
@@ -26,6 +27,7 @@ use serde::Serialize;
 pub use bookmarks::{Bookmark, Bookmarks, LONGEST_BOOKMARK_MS};
 pub use describe::{Description, MOST_SIGHTS, Sights};
 pub use index::{Error, Result};
+pub use log::{Deed, Entry, Log};
 pub use mistakes::Mistake;
 /// Something that has to be unique exists already.
 pub const CONSTRAINT: rusqlite::ErrorCode = rusqlite::ErrorCode::ConstraintViolation;

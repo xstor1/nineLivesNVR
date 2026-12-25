@@ -11,6 +11,7 @@ export const SETTINGS = [
   ["search", "Search and descriptions", "language model llm"],
   ["notifications", "Notifications", "messages phone ntfy mqtt home assistant"],
   ["people", "Accounts", "users login password keys programs api token"],
+  ["log", "Who did what", "log audit history logins changes watched downloaded"],
   ["browser", "This browser", "dark light colours theme keyboard shortcuts"],
   ["installation", "Installation", "paths version"],
 ] as const;
