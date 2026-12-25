@@ -68,8 +68,17 @@ sometimes trucks for the model, so choose both. The model looks only at
 pictures with motion, and while it follows something. For all cameras or one you can choose what to look for, how sure the
 model has to be, and the smallest size.
 
-If something is reported by mistake again and again, ignore the area, or raise the certainty for that object. Descriptions
-also catch many mistakes.
+If something is reported by mistake again and again, say that it is never there:
+
+- An event with a doubt (*Car?*) has the button *Never a car or truck here*. Only this is ignored, and only at that place.
+  People and everything else are still found there.
+- With descriptions, the page of events offers this on its own when the language model has doubted the same thing at the same
+  place at least five times in two weeks and has never confirmed it there. It never offers this for people. Nothing is
+  ignored before you agree.
+- In *Zones* you can see these places, change them and remove them. An ignored area without a chosen kind ignores
+  everything, people included.
+
+If mistakes come from many places, raise the certainty for that object.
 
 ## Searching
 

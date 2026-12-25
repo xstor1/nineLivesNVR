@@ -37,7 +37,7 @@ what. The files are readable only by their owner.
 
 **Frigate.** Its file is read in memory and not kept. The page first shows what was found, without passwords, and what
 works differently here: motion masks are left out, because here a mask would hide people as well, and everything is
-recorded, not only motion. Values that Frigate takes from its environment are asked for.
+recorded, not only motion. Masks for one kind of object are taken over (`ignore`). Values that Frigate takes from its environment are asked for.
 
 ## Consequences
 

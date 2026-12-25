@@ -831,10 +831,10 @@
         </p>
         {#if event && isDoubtful(event) && event.area && event.object !== "person" && !watches}
           {#if ignored?.id === event.id}
-            <span class="small mute" role="status">{ignored.said}</span>
+            <span class="small mute wrong" role="status">{ignored.said}</span>
           {:else}
             {const wrong = $derived(event)}
-            <button class="button" type="button" disabled={ignoring} title="Everything else is still looked for there" onclick={() => ignoreIt(wrong)}
+            <button class="button wrong" type="button" disabled={ignoring} title="Everything else is still looked for there" onclick={() => ignoreIt(wrong)}
               >{ignoring ? "Saving…" : never(wrong.object)}</button
             >
           {/if}
@@ -1342,7 +1342,13 @@
       gap: 8px;
     }
     .about {
+      flex-wrap: wrap;
       padding: 10px 14px 0;
+    }
+    /* Beside the other buttons it would push out what the event was. */
+    .wrong {
+      flex: 1 0 100%;
+      order: 1;
     }
     .words {
       display: -webkit-box;
