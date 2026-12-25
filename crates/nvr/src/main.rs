@@ -10,6 +10,9 @@ use config::Watch;
 use tracing::error;
 use tracing_subscriber::EnvFilter;
 
+/// It gives a sign of life every second, but a slow disk can hold it up.
+const RECORDER_SILENT_MS: i64 = 10_000;
+
 #[derive(Parser)]
 #[command(name = config::APP_NAME, about, version)]
 struct Cli {
@@ -48,6 +51,12 @@ enum Command {
     },
     /// Check the configuration file and exit.
     Check,
+    /// Tell how many cameras are being recorded. Fails if the recorder does not run.
+    Status {
+        /// Only a sign of life after this time counts, in seconds since 1970.
+        #[arg(long)]
+        since: Option<i64>,
+    },
     /// Read a password from standard input and print its hash.
     HashPassword,
     /// Write the configuration of go2rtc. It contains camera passwords.
@@ -132,6 +141,17 @@ fn execute(cli: Cli) -> Result<()> {
                 "the configuration is valid, {} cameras",
                 config.cameras.len()
             );
+            Ok(())
+        }
+        Command::Status { since } => {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
+            let since_ms = match since {
+                Some(seconds) => seconds.saturating_mul(1000),
+                None => i64::try_from(now.as_millis())? - RECORDER_SILENT_MS,
+            };
+            let (recorded, all) = record::recording(&config, since_ms)?;
+            // The number comes first for install.sh.
+            println!("{recorded} of {all} cameras are being recorded");
             Ok(())
         }
         Command::Go2rtcConfig { output } => {

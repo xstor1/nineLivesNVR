@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
 use config::{Config, Problems, Watch};
-use index::{Index, RecorderStatus, Segment};
+use index::{Index, RecorderStatus, Segment, State};
 use receive::now_ms;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::oneshot;
@@ -94,6 +94,24 @@ fn claim(dir: &Path, name: &str) -> Result<Option<File>> {
             Ok(None)
         }
     }
+}
+
+/// How many cameras are being recorded and how many there are, as the recorder has
+/// said it. An error if it has said nothing since that time.
+pub fn recording(config: &Config, since_ms: i64) -> Result<(usize, usize)> {
+    let path = config.storage.recorder_db();
+    let index =
+        Index::open_read_only(&path).with_context(|| format!("cannot open {}", path.display()))?;
+    let alive = index
+        .recorder_status()?
+        .is_some_and(|s| s.heartbeat_ms >= since_ms);
+    ensure!(alive, "the recorder does not run");
+    let mut now = 0;
+    for camera in config.cameras.iter() {
+        let status = index.camera_status(&camera.name)?;
+        now += usize::from(status.is_some_and(|s| s.state == State::Recording));
+    }
+    Ok((now, config.cameras.len()))
 }
 
 /// Records until SIGTERM or SIGINT. Returns an error if something essential
@@ -506,6 +524,33 @@ mod tests {
             ended = run(config, watch, None) => panic!("it ended: {ended:?}"),
             status = check => assert!(status.heartbeat_ms > 0),
         }
+    }
+
+    #[test]
+    fn tells_how_many_cameras_are_recorded_if_the_recorder_is_alive() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut config, _watch) = settings(dir.path(), "data");
+        assert!(recording(&config, 0).is_err(), "it has never run");
+        let recorder = RecorderStatus {
+            heartbeat_ms: 5000,
+            ..RecorderStatus::default()
+        };
+        let camera = |state| index::CameraStatus {
+            state,
+            ..index::CameraStatus::default()
+        };
+        let mut second = config.cameras[0].clone();
+        second.name = "b".into();
+        config.cameras = [config.cameras[0].clone(), second].into();
+        let cameras = [
+            ("a".into(), camera(State::Recording)),
+            ("b".into(), camera(State::Waiting)),
+        ];
+        let mut index = Index::open(&config.storage.recorder_db()).unwrap();
+        index.save_status(&recorder, &cameras).unwrap();
+        assert_eq!(recording(&config, 5000).unwrap(), (1, 2));
+        // What it said before it was started anew does not count.
+        assert!(recording(&config, 5001).is_err());
     }
 
     #[tokio::test]

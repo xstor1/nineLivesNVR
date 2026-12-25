@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
+use tracing::warn;
 
 pub use rusqlite::Error;
 pub type Result<T> = rusqlite::Result<T>;
@@ -16,6 +17,10 @@ pub type Result<T> = rusqlite::Result<T>;
 pub const TICKS_PER_S: i64 = 90_000;
 /// A segment is closed after this time even without a keyframe.
 pub const MAX_SEGMENT_MS: i64 = 300_000;
+
+/// The ending of a copy from before an update, and how long it is kept.
+const COPY: &str = "before-update.db";
+const KEEP_COPY: Duration = Duration::from_secs(7 * 24 * 3600);
 
 /// Each entry upgrades the database by one version. Never change an old one.
 const MIGRATIONS: &[&str] = &[
@@ -222,6 +227,16 @@ pub fn open(path: &Path, migrations: &[&str]) -> Result<Connection> {
             "database version {version} was made by a newer program"
         )));
     }
+    let copy = path.with_extension(COPY);
+    if version > 0 && (version as usize) < migrations.len() {
+        // Going on without a copy is better than not going on.
+        if let Err(e) = keep_a_copy(&conn, &copy) {
+            warn!("no copy of {} from before the update: {e}", path.display());
+        }
+    } else if is_older(&copy, KEEP_COPY) {
+        // Whatever was deleted since then is still in it.
+        let _ = std::fs::remove_file(&copy);
+    }
     for (number, sql) in (1u32..).zip(migrations).skip(version as usize) {
         let tx = conn.transaction()?;
         tx.execute_batch(sql)?;
@@ -229,6 +244,23 @@ pub fn open(path: &Path, migrations: &[&str]) -> Result<Connection> {
         tx.commit()?;
     }
     Ok(conn)
+}
+
+/// An older program cannot use a database that a newer one has changed, so this is
+/// the way back. `install.sh` knows the name.
+fn keep_a_copy(conn: &Connection, copy: &Path) -> Result<()> {
+    let _ = std::fs::remove_file(copy);
+    let name = copy.to_str().ok_or(Error::InvalidPath(copy.into()))?;
+    let done = conn.execute("VACUUM INTO ?1", [name]);
+    if done.is_err() {
+        let _ = std::fs::remove_file(copy);
+    }
+    done.map(drop)
+}
+
+fn is_older(file: &Path, age: Duration) -> bool {
+    let changed = std::fs::metadata(file).and_then(|m| m.modified());
+    changed.is_ok_and(|t| t.elapsed().is_ok_and(|e| e > age))
 }
 
 pub fn open_read_only(path: &Path) -> Result<Connection> {
@@ -726,6 +758,38 @@ mod tests {
             .err()
             .unwrap();
         assert!(!Index::is_corrupt(&missing));
+    }
+
+    #[test]
+    fn an_update_leaves_a_copy_that_the_program_before_can_use() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, copy) = (
+            dir.path().join("i.db"),
+            dir.path().join("i.before-update.db"),
+        );
+        let before = &MIGRATIONS[..1];
+        let old = open(&path, before).unwrap();
+        assert!(!copy.exists(), "a new database has nothing to keep");
+        old.execute_batch(
+            "INSERT INTO segment VALUES ('a', 1000, 500, 0, 9, 9, 1, 1, 1, 7, 'avc1', 2, 2)",
+        )
+        .unwrap();
+        drop(old);
+        drop(Index::open(&path).unwrap());
+        assert!(open(&path, before).is_err());
+        let count = |c: &Connection| -> i64 {
+            c.query_row("SELECT count(*) FROM segment", [], |r| r.get(0))
+                .unwrap()
+        };
+        assert_eq!(count(&open(&copy, before).unwrap()), 1);
+        // The next start is no update.
+        drop(Index::open(&path).unwrap());
+        assert!(copy.exists());
+        let long_ago = std::time::SystemTime::now() - KEEP_COPY - Duration::from_secs(9);
+        let file = std::fs::File::options().write(true).open(&copy).unwrap();
+        file.set_modified(long_ago).unwrap();
+        drop(Index::open(&path).unwrap());
+        assert!(!copy.exists());
     }
 
     #[test]
