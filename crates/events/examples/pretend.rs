@@ -2,8 +2,9 @@
 //!
 //! `pretend EVENTS_DB` makes an empty database, `pretend EVENTS_DB CAMERA MS_AGO TEXT PICTURE`
 //! adds a person with a description. For what comes one after the other:
-//! `EVENTS_DB begin CAMERA PICTURE` tells the number of a new event, `EVENTS_DB enter ID ZONE`
-//! lets it go into a zone, and `EVENTS_DB say ID TEXT yes|no` ends and describes it.
+//! `EVENTS_DB begin CAMERA PICTURE [OBJECT]` tells the number of a new event, `EVENTS_DB enter ID ZONE`
+//! lets it go into a zone, `EVENTS_DB kind ID OBJECT` makes something else of it,
+//! `EVENTS_DB back ID` lets it go on after its end, and `EVENTS_DB say ID TEXT yes|no` ends and describes it.
 
 use std::error::Error;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -15,18 +16,26 @@ fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let mut db = Events::open(args.first().ok_or("which database?")?.as_ref())?;
     let words: Vec<_> = args.iter().skip(1).map(String::as_str).collect();
+    let mut change = |id: &str, change: &dyn Fn(&mut Event)| -> Result<(), Box<dyn Error>> {
+        let mut event = db.get(id.parse()?)?.ok_or("no such event")?;
+        change(&mut event);
+        Ok(db.apply(&[Change::Event(event)])?)
+    };
+    let mut object = Object::Person;
     let (camera, ago, text, picture) = match words[..] {
         ["begin", camera, picture] => (camera, "0", None, picture),
-        ["enter", id, zone] => {
-            let mut event = db.get(id.parse()?)?.ok_or("no such event")?;
-            event.zones.push(zone.into());
-            db.apply(&[Change::Event(event)])?;
-            return Ok(());
+        ["begin", camera, picture, name] => {
+            object = Object::from_name(name).ok_or("no such object")?;
+            (camera, "0", None, picture)
         }
+        ["enter", id, zone] => return change(id, &|e| e.zones.push(zone.into())),
+        ["kind", id, name] => {
+            let object = Object::from_name(name).ok_or("no such object")?;
+            return change(id, &|e| e.object = object);
+        }
+        ["back", id] => return change(id, &|e| e.end_ms = None),
         ["say", id, text, right] => {
-            let mut event = db.get(id.parse()?)?.ok_or("no such event")?;
-            event.end_ms = Some(event.last_ms);
-            db.apply(&[Change::Event(event)])?;
+            change(id, &|e| e.end_ms = Some(e.last_ms))?;
             return say(&mut db, id.parse()?, text, right == "yes");
         }
         [camera, ago, text, picture] => (camera, ago, Some(text), picture),
@@ -37,7 +46,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let event = Event {
         id: now,
         camera: camera.into(),
-        object: Object::Person,
+        object,
         start_ms,
         last_ms: start_ms,
         end_ms: text.map(|_| start_ms),

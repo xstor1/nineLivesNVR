@@ -17,6 +17,8 @@ const RESUMES_MS: i64 = 600_000;
 pub enum What {
     Began,
     Ended,
+    /// It was taken for this before. The detection or the language model knows better now.
+    Changed(Object),
     /// It has come into zones: those from this place on in the list of the event.
     Entered(usize),
     /// The same object is back, so it was not the end.
@@ -114,6 +116,7 @@ impl Follower {
             let zones = known.event.zones.len();
             // Another list, not a longer one, is no news about where it went.
             let entered = event.zones.len() > zones && event.zones.starts_with(&known.event.zones);
+            let was = known.event.object;
             known.event = event.clone();
             if resumed {
                 known.earlier = None;
@@ -125,6 +128,7 @@ impl Follower {
             }
             for (is, what) in [
                 (resumed, What::Resumed),
+                (was != event.object, What::Changed(was)),
                 (entered, What::Entered(zones)),
                 (recognised, What::Recognised),
                 (ended, What::Ended),
@@ -265,14 +269,19 @@ pub(crate) mod tests {
             confirmed: true,
         };
         db.described(2, Some(&seen), Some(Object::Cat)).unwrap();
-        assert_eq!(look(&db, T0 + 6000), (vec![(2, What::Described)], 0));
+        let news = vec![(2, What::Changed(Object::Person)), (2, What::Described)];
+        assert_eq!(look(&db, T0 + 6000), (news, 0));
         assert_eq!(look(&db, T0 + 100_000), (vec![], 0));
         // The cat is back.
-        put(&mut db, event(2, T0));
+        let back = Event {
+            object: Object::Cat,
+            ..event(2, T0)
+        };
+        put(&mut db, back.clone());
         assert_eq!(look(&db, T0 + 500_000), (vec![(2, What::Resumed)], 1));
         let ended = Event {
             end_ms: Some(T0 + 600_000),
-            ..event(2, T0)
+            ..back
         };
         put(&mut db, ended);
         assert_eq!(look(&db, T0 + 601_000), (vec![(2, What::Ended)], 0));

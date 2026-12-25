@@ -535,7 +535,7 @@ people make them at home, of the old version 1. Unit tests cover a wrong name, a
 
 On 25 December 2026 a ready-made automation was added, `home-assistant/message.yaml`, which sends messages with a picture to the app of Home Assistant.
 The same trial imports it and an imitated phone gets the messages: with the right picture, completed by the description, only for a zone, and taken back after a false
-alarm. So that a zone can be waited for, MQTT now also tells when somebody comes into one. **Not tested:** a real phone, and importing it by its address on the page.
+alarm. So that a zone can be waited for, MQTT now also tells when somebody comes into one, and when something turns out to be of another kind. **Not tested:** a real phone, and importing it by its address on the page.
 
 It can now show live video, too. Home Assistant takes the address, plays a test picture that go2rtc makes, and records it,
 in H.264 and in H.265 with sound.

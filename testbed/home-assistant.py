@@ -316,6 +316,17 @@ def main():
             wait(lambda: len(told) > 1, 10)
             check("where nobody is seen, the picture is of the place", told[-1].get("picture") == base64.b64encode(SCENE).decode(), told)
 
+            def press(word):
+                urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:18082/{word}", method="PUT"), timeout=5).close()
+
+            for word, name, kind in (("ring", "doorbell", "ring"), ("person", "noticed_by_the_camera", "person")):
+                name = f"event.front_gate_{name}"
+                before = states().get(name)
+                check(f"{name} is there and nothing has happened", before and before["state"] == "unknown", before)
+                press(word)
+                said, seen = state(name)
+                check("the camera tells and Home Assistant hears it", said and seen["attributes"].get("event_type") == kind, seen)
+
             phone = {"app_id": "try", "app_name": "Try", "app_version": "1", "device_name": "Eva's phone", "device_id": "try"}
             phone |= {"manufacturer": "Try", "model": "Try", "os_name": "Try", "os_version": "1", "supports_encryption": False}
             phone |= {"app_data": {"push_token": "try", "push_url": "http://127.0.0.1:18081/push"}}
@@ -329,7 +340,7 @@ def main():
                 on = wait(lambda: states().get(f"automation.{name}"), 20) or {}
                 check(f"Home Assistant takes the blueprint for {name}", on.get("state") == "on", on)
 
-            automate("gate", cameras=["Front gate"], address="http://nvr.home:8080/")
+            automate("gate", cameras=["Front gate"], address="http://nvr.home:8080/#home")
             light = {"action": "rest_command.nvr_bookmark", "data": {"camera": "{{ event.camera }}", "text": "Light for {{ title }}"}}
             automate("yard", cameras=["attic"], zones=["Yard"], take_back=True, actions=[light])
 
@@ -351,32 +362,38 @@ def main():
             check("a tap leads to the video", link.startswith("http://nvr.home:8080/#camera/gate/") and f"event={number}" in link, data)
             pretend("say", number, "A man with a box.", "yes")
             right, last, more = push(2)
-            check("the description completes the message", right and last.get("message") == "A man with a box.", pushed)
+            check("the description completes the message", right and last.get("message", "").endswith(" A man with a box."), pushed)
             check("in its place and silently", more.get("tag") == data.get("tag") and more["push"]["interruption-level"] == "passive", more)
 
-            number = pretend("begin", "attic", work / "scene.jpg")
-            check("nobody is told before the zone", push(2)[0], pushed)
-            pretend("enter", number, "Yard")
+            check("with the picture", more.get("image") == shown, more)
+
+            number = pretend("begin", "gate", work / "scene.jpg", "dog")
+            check("a dog is not told", push(2)[0], pushed)
+            pretend("kind", number, "person")
             right, last, data = push(3)
+            check("until it turns out to be somebody", right and last.get("title") == "Person at Front gate", pushed)
+            check("with a sound", data["push"]["interruption-level"] == "active", data)
+            pretend("say", number, "Nobody.", "no")
+            check("a doubt changes nothing if it shall not", push(3)[0], pushed)
+            pretend("back", number)
+            right, last, data = push(4)
+            check("who moves again after that is told", right and data["push"]["interruption-level"] == "active", pushed)
+            pretend("say", number, "A man with a box.", "yes")
+            push(5)
+            pushed.clear()
+
+            number = pretend("begin", "attic", work / "scene.jpg")
+            check("nobody is told before the zone", push(0)[0], pushed)
+            pretend("enter", number, "Yard")
+            right, last, data = push(1)
             check("who comes into the zone is told", right and "Yard" in last.get("message", ""), pushed)
             pretend("enter", number, "Door")
-            check("once", push(3)[0], pushed)
+            check("once", push(1)[0], pushed)
             pretend("say", number, "An empty yard.", "no")
-            right, last, more = push(4)
+            right, last, more = push(2)
             check("a false alarm disappears", right and last.get("message") == "clear_notification" and more.get("tag") == data.get("tag"), pushed)
             lights = [b["text"] for b in nvr_api("/api/bookmarks")["bookmarks"] if b["text"].startswith("Light")]
             check("something else is done once", lights == ["Light for Person at Attic"], lights)
-
-            def press(word):
-                urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:18082/{word}", method="PUT"), timeout=5).close()
-
-            for word, name, kind in (("ring", "doorbell", "ring"), ("person", "noticed_by_the_camera", "person")):
-                name = f"event.front_gate_{name}"
-                before = states().get(name)
-                check(f"{name} is there and nothing has happened", before and before["state"] == "unknown", before)
-                press(word)
-                said, seen = state(name)
-                check("the camera tells and Home Assistant hears it", said and seen["attributes"].get("event_type") == kind, seen)
 
             step = add_camera(token, key)
             check("Home Assistant takes the camera", step.get("type") == "create_entry", step)
