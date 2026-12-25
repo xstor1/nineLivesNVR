@@ -30,7 +30,7 @@ pages learn about where somebody came from.
 
 - Nothing makes the server reachable from outside. In most homes a link works only at home or over the VPN. The page says so when it
   makes a link for such an address.
-- Nobody has to log in to use a link, so all links together read at most 20 MB/s and 32 videos at once. They cannot hold up the downloads of
+- Nobody has to log in to use a link, so all links together read at most 20 MB/s, and 8 videos at once with each. They cannot hold up the downloads of
   the people who live there.
 - Whoever has the link can pass it on. There is no password beside it.
 - The page asks for the video with the secret in the path, so it is in the log of a reverse proxy if there is one.
