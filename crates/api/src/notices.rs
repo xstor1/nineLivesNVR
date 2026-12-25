@@ -89,9 +89,12 @@ pub async fn run(app: Shared) {
                 let unknown = unknown.map(|c| (c.name.clone(), index::CameraStatus::default()));
                 (index::RecorderStatus::default(), unknown.collect())
             });
+            let detection = detection(&app, &config).await;
             let told = {
                 let mut memory = memory.lock().unwrap_or_else(PoisonError::into_inner);
-                memory.1.troubles(now_ms(), &config, &recorder, &status)
+                memory
+                    .1
+                    .troubles(now_ms(), &config, &recorder, &status, detection.as_ref())
             };
             for message in told {
                 app.notices.sender.queue(message, now_ms);
@@ -130,6 +133,15 @@ pub async fn run(app: Shared) {
             );
         }
     }
+}
+
+/// How the detection is doing. Where it has never run, nobody misses it.
+pub async fn detection(app: &Shared, config: &config::Config) -> Option<notify::Detection> {
+    if !config.detect.enabled || !config.storage.events_db().exists() {
+        return None;
+    }
+    // If nobody can read it, nobody can be told about events either.
+    Some(app.events.query(|db| db.status()).await.unwrap_or_default())
 }
 
 fn look(

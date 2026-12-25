@@ -157,8 +157,8 @@ and the page makes up a topic to subscribe to. Whoever knows the topic can read 
 can also run on a server of your own. If a message cannot be sent, for example while the router starts again, it is tried
 again for an hour.
 
-Each rule has its own objects, cameras, zones and hours, and can tell you when a camera or the recording has not worked for
-two minutes.
+Each rule has its own objects, cameras, zones and hours, and can tell you when a camera, the recording or the detection has
+not worked for two minutes. So a silent phone means that nothing happened, and not that nobody was looking.
 
 **At home and away.** A rule can be for *When away* only, so that the garden tells you about people while nobody is there and
 stays silent while children play in it. Then the menu shows *At home* or *Away* at the bottom, on a phone under *More*;

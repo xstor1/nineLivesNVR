@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
 use config::{Config, Notify};
-use events::Event;
+use events::{AnalyzerStatus, DetectState, DetectStatus, Event};
 use index::{CameraStatus, RecorderStatus, State};
 use serde_json::{Value, json};
 
@@ -71,6 +71,9 @@ pub struct Rules {
     /// Troubles that have been reported, with the first moment they were seen.
     troubles: BTreeMap<String, Trouble>,
 }
+
+/// What the analysis says about itself and about each camera.
+pub type Detection = (AnalyzerStatus, BTreeMap<String, DetectStatus>);
 
 #[derive(Debug)]
 struct Trouble {
@@ -177,15 +180,20 @@ impl Rules {
         messages
     }
 
-    /// Messages about cameras and the recorder that stopped or work again.
+    /// Messages about cameras, the recorder and the detection that stopped or work
+    /// again. Without `detection` there is none.
     pub fn troubles(
         &mut self,
         now_ms: i64,
         config: &Config,
         recorder: &RecorderStatus,
         cameras: &[(String, CameraStatus)],
+        detection: Option<&Detection>,
     ) -> Vec<Message> {
-        let broken = broken(now_ms, config, recorder, cameras);
+        let mut broken = broken(now_ms, config, recorder, cameras);
+        if let Some(detection) = detection {
+            broken.extend(unwatched(now_ms, config, detection, cameras));
+        }
         let mut messages = Vec::new();
         let mut tell = |title: &str, text: &str, b: &Broken, over: bool| {
             let rules = config.notify.iter().filter(|r| r.enabled && r.troubles);
@@ -225,7 +233,9 @@ impl Rules {
         // Except for cameras that were removed. While the recorder does not run,
         // nothing is known about them, so what has been told still holds.
         let known = |key: &String| {
-            let cameras = cameras.iter().map(|(name, _)| trouble_of(name));
+            let cameras = cameras
+                .iter()
+                .flat_map(|(name, _)| [trouble_of(name), unwatched_of(name)]);
             let own = key == PROBLEM || broken.iter().any(|(b, _)| b.key == *key);
             own || cameras.into_iter().any(|k| k == *key)
         };
@@ -239,6 +249,10 @@ const PROBLEM: &str = "disk";
 
 fn trouble_of(camera: &str) -> String {
     format!("camera {camera}")
+}
+
+fn unwatched_of(camera: &str) -> String {
+    format!("detection {camera}")
 }
 
 fn broken(
@@ -279,6 +293,54 @@ fn broken(
             text: status.error.clone().unwrap_or_default(),
         };
         all.push((broken, status.state != State::Recording));
+    }
+    all
+}
+
+/// Without this a phone that is silent looks as if nothing had happened.
+fn unwatched(
+    now_ms: i64,
+    config: &Config,
+    (analyzer, detects): &Detection,
+    cameras: &[(String, CameraStatus)],
+) -> Vec<(Broken, bool)> {
+    let silent = now_ms - analyzer.heartbeat_ms > SILENT_MS;
+    let reason = match &analyzer.error {
+        Some(error) if !silent => error,
+        _ => "The analysis does not run.",
+    };
+    let dead = silent || analyzer.error.is_some();
+    let mut all = vec![(
+        Broken {
+            key: "detection".into(),
+            camera: None,
+            title: "Nobody is being noticed".into(),
+            again: "Detection works again".into(),
+            text: format!("{reason} There are no messages about people or cars until it works."),
+        },
+        dead,
+    )];
+    // Of a camera that is not recorded the recorder tells. Whether it is watched
+    // again is known only when it is back.
+    for (name, _) in cameras
+        .iter()
+        .filter(|(_, status)| !dead && status.state == State::Recording)
+    {
+        let camera = config.cameras.iter().find(|c| c.name == *name);
+        if camera.is_none_or(|c| c.detect.is_none()) {
+            continue;
+        }
+        let title = camera_title(config, name);
+        let status = detects.get(name);
+        let broken = Broken {
+            key: unwatched_of(name),
+            camera: Some(name.clone()),
+            title: format!("{title} is recorded, but nobody is noticed there"),
+            again: format!("Detection works again at {title}"),
+            text: status.and_then(|s| s.error.clone()).unwrap_or_default(),
+        };
+        let watched = status.is_some_and(|s| s.state == DetectState::Running);
+        all.push((broken, !watched));
     }
     all
 }
@@ -341,6 +403,7 @@ mod tests {
         let text = format!(
             "[storage]\nrecordings = \"/r\"\ndata = \"/d\"\n{describe}\
              [[camera]]\nname = \"gate\"\ntitle = \"Front gate\"\nmain = \"rtsp://10.0.0.1/a\"\n\
+             sub = \"rtsp://10.0.0.1/b\"\n\
              [[notify]]\nname = \"phone\"\nurl = \"https://ntfy.sh/x\"\nweb = \"http://nvr:8080/\"\n{rule}"
         );
         Config::parse(&text, |_| None).unwrap()
@@ -492,7 +555,9 @@ mod tests {
                 heartbeat_ms: T0 + recorder_s * 1000,
                 ..Default::default()
             };
-            let told = f.rules.troubles(now, &f.config, &recorder, &camera(state));
+            let told = f
+                .rules
+                .troubles(now, &f.config, &recorder, &camera(state), None);
             told.into_iter().map(|m| m.title).collect::<Vec<_>>()
         };
         assert_eq!(look(0, 0, State::Waiting), [""; 0]);
@@ -505,6 +570,77 @@ mod tests {
         assert_eq!(look(500, 400, State::Waiting), [""; 0]);
         let works = "Front gate is recorded again";
         assert_eq!(look(510, 510, State::Recording), [works]);
+    }
+
+    #[test]
+    fn a_silent_detection_is_told() {
+        let mut f = Fixture::new("troubles = true", false);
+        let watching = |heartbeat_s: i64, state, error: Option<&str>| -> Detection {
+            let analyzer = AnalyzerStatus {
+                heartbeat_ms: T0 + heartbeat_s * 1000,
+                error: error.map(str::to_owned),
+                ..Default::default()
+            };
+            let gate = DetectStatus {
+                state,
+                error: (state != DetectState::Running).then(|| "no route to host".to_owned()),
+                ..Default::default()
+            };
+            (analyzer, BTreeMap::from([("gate".to_owned(), gate)]))
+        };
+        let mut look = |after_s: i64, camera, detection: Option<Detection>| {
+            let now = T0 + after_s * 1000;
+            let recorder = RecorderStatus {
+                heartbeat_ms: now,
+                ..Default::default()
+            };
+            let status = CameraStatus {
+                state: camera,
+                ..Default::default()
+            };
+            let cameras = [("gate".to_owned(), status)];
+            let config = &f.config;
+            let told = (f.rules).troubles(now, config, &recorder, &cameras, detection.as_ref());
+            told.into_iter()
+                .map(|m| (m.title, m.text))
+                .collect::<Vec<_>>()
+        };
+        let titles = |told: Vec<(String, String)>| -> Vec<String> {
+            told.into_iter().map(|(title, _)| title).collect()
+        };
+        use DetectState::{Running, Waiting};
+        let on = State::Recording;
+        assert_eq!(look(0, on, Some(watching(0, Running, None))), []);
+        // An update or new settings take less than this.
+        assert_eq!(look(70, on, Some(watching(0, Running, None))), []);
+        let told = look(191, on, Some(watching(0, Running, None)));
+        assert_eq!(told[0].0, "Nobody is being noticed");
+        assert!(told[0].1.starts_with("The analysis does not run."));
+        assert_eq!(told.len(), 1);
+        let again = look(200, on, Some(watching(200, Running, None)));
+        assert_eq!(titles(again), ["Detection works again"]);
+
+        let lost = || Some("the card is gone");
+        assert_eq!(look(210, on, Some(watching(210, Running, lost()))), []);
+        let told = look(331, on, Some(watching(331, Running, lost())));
+        assert!(told[0].1.starts_with("the card is gone"), "{told:?}");
+        look(340, on, Some(watching(340, Running, None)));
+
+        // Only the small stream of one camera.
+        assert_eq!(look(350, on, Some(watching(350, Waiting, None))), []);
+        let told = look(471, on, Some(watching(471, Waiting, None)));
+        assert_eq!(told[0].1, "no route to host");
+        // The whole camera goes and comes back. Nobody was noticed in between.
+        let off = State::Waiting;
+        assert_eq!(look(480, off, Some(watching(480, Waiting, None))), []);
+        let told = look(601, off, Some(watching(601, Waiting, None)));
+        assert_eq!(titles(told), ["Front gate is not being recorded"]);
+        let told = look(610, on, Some(watching(610, Waiting, None)));
+        assert_eq!(titles(told), ["Front gate is recorded again"]);
+        let told = look(620, on, Some(watching(620, Running, None)));
+        assert_eq!(titles(told), ["Detection works again at Front gate"]);
+        // Whoever does without detection hears nothing about it.
+        assert_eq!(look(900, on, None), []);
     }
 
     #[test]
@@ -548,7 +684,7 @@ mod tests {
         put(&mut f.db, event(1, T0 + 500));
         assert_eq!(f.look(T0 + 1000), []);
         let old = RecorderStatus::default();
-        let mut look = |now| f.rules.troubles(now, &f.config, &old, &[]);
+        let mut look = |now| f.rules.troubles(now, &f.config, &old, &[], None);
         assert_eq!(look(T0 + 1000), []);
         assert_eq!(look(T0 + 122_000).len(), 1);
         // What was seen meanwhile is not told later.
@@ -583,7 +719,7 @@ mod tests {
         let mut look = |after: i64, state| {
             let now = T0 + after * 1000;
             f.rules
-                .troubles(now, &f.config, &working(now), &camera(state))
+                .troubles(now, &f.config, &working(now), &camera(state), None)
         };
         assert_eq!(look(0, State::Recording), []);
         assert_eq!(look(10, State::Waiting), []);
@@ -610,7 +746,7 @@ mod tests {
             ..Default::default()
         };
         let cameras = [("gate".to_owned(), CameraStatus::default())];
-        let mut look = |now| f.rules.troubles(now, &f.config, &old, &cameras);
+        let mut look = |now| f.rules.troubles(now, &f.config, &old, &cameras, None);
         assert_eq!(look(T0 + 61_000), []);
         let told = look(T0 + 200_000);
         assert_eq!(told.len(), 1);
@@ -690,7 +826,7 @@ mod tests {
             };
             let told = f
                 .rules
-                .troubles(T0 + now_s * 1000, &f.config, &recorder, &[]);
+                .troubles(T0 + now_s * 1000, &f.config, &recorder, &[], None);
             told.into_iter().map(|m| m.title).collect::<Vec<_>>()
         };
         let broken = Some("cannot free space");

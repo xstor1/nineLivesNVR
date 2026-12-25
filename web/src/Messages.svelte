@@ -230,7 +230,7 @@
     <div class="line">
       <div>
         <h3>Failures</h3>
-        <span class="small mute">When a camera or the whole recording has not worked for two minutes, and when it works again. At any hour.</span>
+        <span class="small mute">When a camera, the whole recording or detection has not worked for two minutes, and when it works again. At any hour.</span>
       </div>
       <Switch on={f.troubles} label="Failures" onchange={(on) => (f.troubles = on)} />
     </div>

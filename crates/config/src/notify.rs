@@ -69,7 +69,7 @@ pub struct Notify {
     pub pause_s: f64,
     #[serde(default = "crate::default_true")]
     pub picture: bool,
-    /// Also when a camera or the recording fails, at any time of the day.
+    /// Also when a camera, the recording or the detection fails, at any time of the day.
     #[serde(default)]
     pub troubles: bool,
     /// Address of the web pages, to open the event from the message.
