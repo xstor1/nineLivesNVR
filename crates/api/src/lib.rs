@@ -72,6 +72,9 @@ const DAY_MS: i64 = 86_400_000;
 const MAX_PLAYLIST_MS: i64 = DAY_MS + 3_600_000;
 const MAX_RANGES_MS: i64 = 32 * DAY_MS;
 const MAX_LIVE: usize = 128;
+/// Of these, programs leave some to people. One that forgets to close its videos would
+/// otherwise take them all.
+const FOR_PEOPLE: usize = 96;
 
 struct App {
     /// Everything in it can change at any time.
@@ -727,6 +730,10 @@ async fn live_file(
     Query(picture): Query<Picture>,
     headers: HeaderMap,
 ) -> Result<Response, Failure> {
+    if app.live.available_permits() <= FOR_PEOPLE {
+        let text = "too many programs watch";
+        return Err(Failure(StatusCode::SERVICE_UNAVAILABLE, text));
+    }
     let seat = seat(&app, &camera, picture.full).await?;
     let welcome = move || app.sight(&headers).sees(&seat.camera);
     let video = live::endless(seat.go2rtc, seat.source, seat.sound, seat.place, welcome).await;
@@ -1677,6 +1684,64 @@ mod tests {
         assert_eq!(nothing.status, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(f.get("/api/cameras/none/live.mp4").await.status, 404);
         assert_eq!(f.app.live.available_permits(), MAX_LIVE);
+        // A program that never closes its videos leaves room for people.
+        let taken = u32::try_from(MAX_LIVE - FOR_PEOPLE).unwrap();
+        let _taken = f.app.live.clone().acquire_many_owned(taken).await.unwrap();
+        assert!(f.get(uri).await.body.contains("too many programs"));
+        assert!(seat(&f.app, "cam", false).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_camera_that_refuses_the_login_is_not_asked_by_every_visitor() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = asked.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let _ = stream.read(&mut [0; 8192]);
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let no = b"HTTP/1.1 401 No\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                stream.write_all(no).unwrap();
+            }
+        });
+        let f = Fixture::new(&format!(
+            "[[camera]]\nname='turns'\nmain='rtsp://eva:hunter2@127.0.0.1/x'\nptz_port={port}"
+        ));
+        for _ in 0..5 {
+            let answer = f.get("/api/cameras/turns/turn").await;
+            assert_eq!(answer.status, StatusCode::BAD_GATEWAY);
+            assert!(answer.body.contains("refused the login"), "{}", answer.body);
+        }
+        // The time and one question.
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn a_bell_that_hangs_up_at_once_has_rung() {
+        let f = Fixture::new("");
+        let busy = f.app.changing.lock().await;
+        let bell = events::Bookmark {
+            id: 0,
+            camera: "cam".into(),
+            start_ms: T0,
+            end_ms: T0,
+            text: "Bell".into(),
+            source: None,
+        };
+        let ring = bookmarks::mark(&f.app, bell, 0, true);
+        let gone = tokio::time::timeout(Duration::from_millis(50), ring).await;
+        assert!(gone.is_err(), "it had to wait and was given up");
+        drop(busy);
+        for _ in 0..100 {
+            if !f.app.notices.new_marks().is_empty() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("nobody was told");
     }
 
     #[tokio::test]
@@ -2318,6 +2383,25 @@ mod tests {
         let day = daily::look(&f.app, &config, &dogs).await;
         assert_eq!(day.broken, ["Detection does not work"]);
         assert_eq!((day.missing.len(), day.seen), (1, Some(vec![])));
+        // Its camera was removed. The others are none of its business.
+        dogs.rule.cameras = vec!["gone".into()];
+        let day = daily::look(&f.app, &config, &dogs).await;
+        assert_eq!(day.broken, ["None of its cameras is in use"]);
+        assert_eq!((day.missing.len(), day.seen), (0, None));
+        // Whoever has just begun is not broken.
+        let begins = index::RecorderStatus {
+            started_ms: now - 5000,
+            ..recorder
+        };
+        index.save_status(&begins, &cameras).unwrap();
+        let analyzer = events::AnalyzerStatus {
+            started_ms: now - 5000,
+            heartbeat_ms: now,
+            ..Default::default()
+        };
+        db.save_status(&analyzer, &[]).unwrap();
+        let day = daily::look(&f.app, &config, &due).await;
+        assert_eq!(day.broken, [""; 0]);
 
         // On demand, and the address is not told if it fails.
         let uri = "/api/settings/messages/phone/day";

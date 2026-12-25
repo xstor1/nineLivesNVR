@@ -111,9 +111,20 @@ pub async fn add(
     mark(&app, bookmark, join_ms, by_program).await.map(Json)
 }
 
-/// Stores a moment and tells about it if it is a new one.
+/// Stores a moment and tells about it if it is a new one. A bell can hang up as soon as it
+/// has rung, and that must not stop it half way.
 pub async fn mark(
     app: &Shared,
+    bookmark: Bookmark,
+    join_ms: i64,
+    tell: bool,
+) -> Result<Bookmark, Refusal> {
+    let marked = tokio::spawn(mark_at_once(app.clone(), bookmark, join_ms, tell));
+    marked.await.map_err(|_| internal())?
+}
+
+async fn mark_at_once(
+    app: Shared,
     bookmark: Bookmark,
     join_ms: i64,
     tell: bool,
