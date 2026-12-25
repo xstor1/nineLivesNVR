@@ -1,12 +1,14 @@
 <script lang="ts">
   /** Which events and failures are sent to whom. */
-  import { type Overview, thumbnailUrl } from "./api.ts";
+  import { getBookmarks, type Overview, thumbnailUrl } from "./api.ts";
+  import type { Bookmark } from "./bookmarks.ts";
   import { eventLink, kindsOf, nameOf, type ObjectName, OBJECTS } from "./events.ts";
   import { type Rehearsal, rehearsalText } from "./home.ts";
-  import { formOfRule, patchOfRule, type Rule, type RuleForm, secretTopic, summary, trialOfRule, WHEN, wrongInRule } from "./messages.ts";
+  import { formOfRule, patchOfRule, type Rule, type RuleForm, secretTopic, summary, trialOfRule, WHEN, wordsToChoose, wrongInRule } from "./messages.ts";
   import { time } from "./now.svelte.ts";
+  import { OWN_EVENTS } from "./own.ts";
   import type { General } from "./settings.ts";
-  import { rehearse, removeRule, saveRule, sentence, tryRule } from "./setup.ts";
+  import { getSetup, rehearse, removeRule, saveRule, sentence, tryRule } from "./setup.ts";
   import Switch from "./Switch.svelte";
   import { moment } from "./time.ts";
 
@@ -55,9 +57,21 @@
     };
   });
 
+  /** What was marked and what cameras are asked to tell. Without it only the choice is missing. */
+  let told = $state.raw<{ own: string[]; marked: Bookmark[] }>({ own: [], marked: [] });
+  const words = $derived(form ? wordsToChoose(form.texts, told.own, told.marked, general.users.map((u) => u.name)) : []);
+  async function ask() {
+    const [setup, marked] = await Promise.allSettled([getSetup(), getBookmarks({})]);
+    told = {
+      own: setup.status === "fulfilled" ? setup.value.cameras.flatMap((c) => c.own_events ?? []).map((e) => OWN_EVENTS[e]) : [],
+      marked: marked.status === "fulfilled" ? marked.value.bookmarks : [],
+    };
+  }
+
   function start(rule?: Rule) {
     [editing, problem, trial] = [rule?.name, "", undefined];
     form = formOfRule(rule);
+    void ask();
     if (!rule) form.url = `https://ntfy.sh/${secretTopic(crypto.getRandomValues(new Uint8Array(20)))}`;
   }
   function choose(format: "ntfy" | "json") {
@@ -249,6 +263,9 @@
       </div>
       <Switch on={f.bookmarks} label="Programs and cameras" onchange={(on) => (f.bookmarks = on)} />
     </div>
+    {#if f.bookmarks && words.length}
+      {@render chips("Which", words.map((w) => [w, w]), f.texts, (w) => (f.texts = toggled(f.texts, w)), "Everything that they tell.")}
+    {/if}
     {#if f.bookmarks && !f.events}
       {@render cameras(f)}
       {@render when(f)}
@@ -381,6 +398,16 @@
     display: flex;
     flex-wrap: wrap;
     gap: 8px;
+  }
+  .chips .button {
+    max-width: 100%;
+    height: auto;
+    min-height: 44px;
+    padding-block: 8px;
+    line-height: 1.25;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-align: left;
   }
   .row {
     justify-content: flex-end;

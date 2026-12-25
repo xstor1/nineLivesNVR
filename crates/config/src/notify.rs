@@ -73,6 +73,9 @@ pub struct Notify {
     /// about events only the cameras, the hours, the pause and the picture count.
     #[serde(default)]
     pub bookmarks: bool,
+    /// Only those that are called like this, such as "Doorbell".
+    #[serde(default)]
+    pub bookmark_texts: Vec<String>,
     /// Also when a camera, the recording or the detection fails, at any time of the day.
     #[serde(default)]
     pub troubles: bool,
@@ -135,6 +138,14 @@ impl Notify {
         format!("{:02}:{:02}", clock / 60, clock % 60)
     }
 
+    /// Whether it tells about moments that are called like this.
+    pub fn wants_bookmark(&self, text: &str) -> bool {
+        let plain = |t: &str| t.trim().to_lowercase();
+        let text = plain(text);
+        let all = self.bookmark_texts.is_empty();
+        self.bookmarks && (all || self.bookmark_texts.iter().any(|t| plain(t) == text))
+    }
+
     /// What is wrong with it.
     pub fn problems(&self) -> Vec<String> {
         let mut problems = Vec::new();
@@ -166,6 +177,9 @@ impl Notify {
         }
         if TimeZone::get(&self.timezone).is_err() {
             wrong("timezone must be a name such as \"Europe/Prague\"");
+        }
+        if self.bookmark_texts.iter().any(|t| t.trim().is_empty()) {
+            wrong("bookmark_texts are words such as \"Doorbell\"");
         }
         if !(0.0..=86_400.0).contains(&self.pause_s) {
             wrong("pause_s must be from 0 to 86400");
@@ -291,6 +305,7 @@ mod tests {
         assert!(of("from = \"22:00\"").contains("belong together"));
         assert!(of("from = \"25:00\"\nto = \"06:00\"").contains("22:00"));
         assert!(of("timezone = \"Prag\"").contains("Europe/Prague"));
+        assert!(of("bookmark_texts = [\" \"]").contains("Doorbell"));
         assert!(of("web = \"javascript:alert(1)\"").contains("web must be"));
         let secret: Notify = toml::from_str("name = \"x\"\nurl = \"ntfy.sh/hunter2\"").unwrap();
         let mut problems = Vec::new();

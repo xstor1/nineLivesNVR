@@ -41,7 +41,7 @@ would push out the bell of another one.
 
 ## Consequences
 
-- A rule for messages tells about all bookmarks of a camera or none. Whoever chooses motion here gets a message for motion.
+- Whoever chooses motion here gets a message for motion, unless the rule tells only about some bookmarks (`bookmark_texts`).
 - Cameras can have only a few listeners. One that is stopped hard leaves its place occupied for up to two minutes.
 - What happens and ends while the camera is not connected is lost.
 - **Nothing was heard from a real camera yet.** The 16 cameras of the owner were asked once: all answer by ONVIF and say that they

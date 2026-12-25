@@ -1,5 +1,6 @@
 /** Whom to tell about what: `[[notify]]` on the web. */
 
+import type { Bookmark } from "./bookmarks.ts";
 import type { ObjectName } from "./events.ts";
 import { read } from "./settings.ts";
 import type { Patch } from "./setup.ts";
@@ -31,6 +32,7 @@ export interface Rule {
   pause_s?: number;
   picture?: boolean;
   bookmarks?: boolean;
+  bookmark_texts?: string[];
   troubles?: boolean;
   web?: string;
 }
@@ -55,6 +57,8 @@ export interface RuleForm {
   picture: boolean;
   /** What other programs mark and what cameras tell themselves. */
   bookmarks: boolean;
+  /** Only those that are called like this. */
+  texts: string[];
   troubles: boolean;
 }
 
@@ -81,6 +85,7 @@ export const formOfRule = (r?: Rule): RuleForm => ({
   pause: String((r?.pause_s ?? 60) / 60),
   picture: r?.picture ?? true,
   bookmarks: r?.bookmarks ?? false,
+  texts: r?.bookmark_texts ?? [],
   troubles: r?.troubles ?? !r,
 });
 
@@ -111,6 +116,7 @@ export function patchOfRule(form: RuleForm, place: { web: string; timezone: stri
     pause_s: Math.round(read(form.pause) * 60),
     picture: form.picture,
     bookmarks: form.bookmarks,
+    bookmark_texts: form.bookmarks && form.texts.length ? form.texts : null,
     troubles: form.troubles,
     web: place.web,
   };
@@ -134,18 +140,34 @@ export function trialOfRule(form: RuleForm, timezone: string): Patch | undefined
   };
 }
 
+/** So many words can be chosen. A program may tell something else each time, such as a temperature. */
+const MOST_WORDS = 12;
+
+/** What bookmarks can be chosen by: what cameras are asked to tell, and what was marked last,
+ * but not by `people`, because nobody is told about that. */
+export function wordsToChoose(chosen: string[], own: string[], marked: Pick<Bookmark, "text" | "source">[], people: string[]): string[] {
+  const told = marked.filter((b) => b.text && b.source && !people.includes(b.source)).map((b) => b.text);
+  const found = new Map<string, string>();
+  for (const word of [...chosen, ...own, ...told]) {
+    const plain = word.trim().toLowerCase();
+    if (!found.has(plain) && (found.size < MOST_WORDS || chosen.includes(word))) found.set(plain, word);
+  }
+  return [...found.values()].sort((a, b) => a.localeCompare(b));
+}
+
 /** In one line, what a rule does. `titles` are those of cameras. */
 export function summary(r: Rule, titles: (name: string) => string, many: (o: ObjectName) => string): string {
   const parts: string[] = [];
   const cameras = r.cameras?.length ? (r.cameras.length > 3 ? `on ${r.cameras.length} cameras` : `on ${r.cameras.map(titles).join(", ")}`) : "on all cameras";
   const when = WHEN.find(([name]) => name === r.when && name !== "always")?.[1].toLowerCase() ?? "";
   const hours = r.from && r.to ? `from ${r.from} to ${r.to}` : "";
+  const marks = r.bookmark_texts?.length ? r.bookmark_texts.join(", ") : "Programs and cameras";
   const line = (...words: string[]) => parts.push(words.filter(Boolean).join(" "));
   if (r.events ?? true) {
     const what = r.objects?.length ? r.objects.map(many).join(", ") : "Everything that is found";
     line(what, r.zones?.length ? `in ${r.zones.join(", ")}` : cameras, when, hours);
-    if (r.bookmarks) line("Programs and cameras");
-  } else if (r.bookmarks) line("Programs and cameras", cameras, when, hours);
+    if (r.bookmarks) line(marks);
+  } else if (r.bookmarks) line(marks, cameras, when, hours);
   if (r.troubles) parts.push("Failures");
   return parts.join(" · ");
 }

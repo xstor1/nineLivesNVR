@@ -209,8 +209,8 @@ impl Rules {
         self.rung
             .retain(|_, told_ms| now_ms - *told_ms < 86_400_000);
         for mark in marks.iter().filter(|m| now_ms - m.end_ms < LATE_MS) {
-            let rules = config.notify.iter().filter(|r| r.enabled && r.bookmarks);
-            for rule in rules {
+            let rules = config.notify.iter();
+            for rule in rules.filter(|r| r.enabled && r.wants_bookmark(&mark.text)) {
                 let here = rule.cameras.is_empty() || rule.cameras.contains(&mark.camera);
                 let wanted = rule.awake(mark.start_ms) && mode.lets(rule, mark.start_ms, now_ms);
                 let what = (rule.name.clone(), mark.camera.clone(), mark.text.clone());
@@ -1314,6 +1314,12 @@ mod tests {
         for (rule, told) in [
             ("bookmarks = true\nfrom = \"22:00\"\nto = \"06:00\"", 0),
             ("bookmarks = true\nenabled = false", 0),
+            ("bookmarks = true\nbookmark_texts = [\"Water\"]", 0),
+            (
+                "bookmarks = true\nbookmark_texts = [\"Water\", \" bell\"]",
+                1,
+            ),
+            ("bookmark_texts = [\"Bell\"]", 0),
             ("", 0),
         ] {
             let mut f = Fixture::new(rule, false);

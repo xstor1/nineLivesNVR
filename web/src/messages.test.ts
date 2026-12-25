@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { formOfRule, patchOfRule, type Rule, secretTopic, summary, trialOfRule, wrongInRule } from "./messages.ts";
+import { formOfRule, patchOfRule, type Rule, secretTopic, summary, trialOfRule, wordsToChoose, wrongInRule } from "./messages.ts";
 
 const place = { web: "http://nvr:8080", timezone: "Europe/Prague" };
 
@@ -35,7 +35,26 @@ test("a rule is told in one line", () => {
   assert.equal(text({ events: false, troubles: true }), "Failures");
   assert.equal(text({ objects: ["person"], bookmarks: true }), "People on all cameras · Programs and cameras");
   assert.equal(text({ events: false, bookmarks: true, cameras: ["gate"], when: "home" }), "Programs and cameras on GATE when at home");
+  assert.equal(text({ events: false, bookmarks: true, bookmark_texts: ["Doorbell", "Water"] }), "Doorbell, Water on all cameras");
   assert.equal(text({ when: "away" }), "Everything that is found on all cameras when away");
+});
+
+test("only some bookmarks are told about", () => {
+  const form = formOfRule({ name: "phone", host: null, token: false, bookmarks: true, bookmark_texts: ["Doorbell"] });
+  assert.deepEqual(patchOfRule(form, place).bookmark_texts, ["Doorbell"]);
+  assert.equal(patchOfRule({ ...form, texts: [] }, place).bookmark_texts, null);
+  assert.equal(patchOfRule({ ...form, bookmarks: false }, place).bookmark_texts, null);
+  const marked = [
+    { text: "water", source: "Sensor" },
+    { text: "doorbell", source: "Front door" },
+    { text: "Somebody at the shed", source: "eva" },
+    { text: "Without a login", source: null },
+    { text: "", source: "Sensor" },
+  ];
+  assert.deepEqual(wordsToChoose(["Doorbell"], ["Person", "Doorbell"], marked, ["eva"]), ["Doorbell", "Person", "water"]);
+  const many = Array.from({ length: 50 }, (_, i) => ({ text: `${i} degrees`, source: "Sensor" }));
+  const words = wordsToChoose(["Doorbell"], [], many, []);
+  assert.ok(words.length === 12 && words.includes("Doorbell"));
 });
 
 test("a topic cannot be guessed", () => {

@@ -77,6 +77,7 @@ listen = "127.0.0.1:8080"
 # to = "06:00"
 # timezone = "Europe/Prague"
 # bookmarks = true          # also when a doorbell or another program marks a moment
+# bookmark_texts = ["Doorbell"]   # only those that are called like this
 # troubles = true           # also when a camera, the recording or detection fails
 # web = "http://192.168.1.5:8080"               # opened from the message
 

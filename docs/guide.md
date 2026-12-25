@@ -294,7 +294,8 @@ The same text again within 30 seconds makes the bookmark longer instead of addin
 **Tell your phone.** Switch on *Programs and cameras* in a rule under *Settings → Notifications*, and a doorbell sends *Doorbell at
 Front gate*. If somebody was seen there within ten seconds, the message has their picture and, if it is known, the name.
 Otherwise the picture shows what the camera saw at that moment. The cameras, the hours, the pause and *when away* of the rule count here, too. What a program reports more than ten minutes late is
-only marked, and what people mark on the page is not sent.
+only marked, and what people mark on the page is not sent. Below the switch you can choose *which* bookmarks, by what they are
+called: the bell for the phone, and motion only as a mark in the recording. What was marked once can be chosen there.
 
 A key only adds bookmarks. If you choose *Read as well*, it also reads what a person sees who may only watch, for example
 `GET /api/bookmarks?camera=gate`, `GET /api/events` or `/metrics`; [all of it is described here](api.md). It never changes settings or deletes anything. Send it over
@@ -351,7 +352,7 @@ your phone. No key, no other program and no graphics card is needed.
    Nothing is asked for unless you choose it.
 3. For messages switch on *Programs and cameras* in a rule under *Settings → Notifications*. Such a rule tells about all
    bookmarks of the cameras it is for, except those that people make on the page. Whoever wants the bell but not every motion
-   chooses only the bell here.
+   chooses *Doorbell* below it.
 
 If the same thing happens again within 30 seconds, the bookmark becomes longer. The time is that of the server, not of the
 camera. If the connection breaks, it is tried again after some seconds; what lasted until then is told late, what was over is lost.

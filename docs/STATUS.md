@@ -474,6 +474,8 @@ whether an address is missing.
 
 On 25 December 2026 the bell of a camera and what else it notices itself were added, as events that can start an automation. The bell
 is a program that behaves like a camera. **Not tested:** a real doorbell.
+A rule for messages can choose which bookmarks it tells about. Tried with tests and on the page with an imitated server, not with a
+real phone.
 
 ### A second review
 
