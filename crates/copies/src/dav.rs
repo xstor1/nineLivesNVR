@@ -102,7 +102,15 @@ impl Place {
 
     /// A question without a body.
     fn ask(&self, method: &str, path: &str) -> Result<ureq::http::Response<ureq::Body>, Trouble> {
-        let mut request = Request::builder().method(method).uri(self.address(path));
+        self.ask_at(method, &self.address(path))
+    }
+
+    fn ask_at(
+        &self,
+        method: &str,
+        address: &str,
+    ) -> Result<ureq::http::Response<ureq::Body>, Trouble> {
+        let mut request = Request::builder().method(method).uri(address);
         if let Some(login) = &self.login {
             request = request.header("Authorization", login.reveal());
         }
@@ -162,12 +170,29 @@ impl Place {
     }
 
     fn make_directories(&self, path: &str) -> Result<(), Trouble> {
-        self.ask("MKCOL", "")?;
+        self.make_base(&self.base)?;
         for (end, _) in path.match_indices('/') {
             // Whether it worked shows when the file is stored.
             self.ask("MKCOL", &path[..=end])?;
         }
         Ok(())
+    }
+
+    /// The directory somebody has entered, with those above it that are missing.
+    fn make_base(&self, address: &str) -> Result<(), Trouble> {
+        let make = || self.ask_at("MKCOL", &format!("{address}/"));
+        // 409 says that the one above is not there.
+        if make()?.status() != StatusCode::CONFLICT {
+            return Ok(());
+        }
+        match address.rsplit_once('/') {
+            // Above the first one there is only the server.
+            Some((above, _)) if !above.ends_with('/') && above.matches('/').count() > 2 => {
+                self.make_base(above)?;
+                make().map(drop)
+            }
+            _ => Ok(()),
+        }
     }
 
     /// It is no trouble if it is not there any more.

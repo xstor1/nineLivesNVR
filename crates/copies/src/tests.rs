@@ -409,6 +409,10 @@ fn a_mistake_shows_at_once_and_tells_no_secret() {
     let note = server.root.path().join("dav").join(NOTE);
     let note = std::fs::read_to_string(note).unwrap();
     assert!(note.contains(config::TITLE), "{note}");
+    // Directories that somebody has entered are made, however many are missing.
+    let deep = settings(&format!("{}/a/b/c/", server.url));
+    f.copier(deep, T0).unwrap();
+    assert!(server.root.path().join("dav/a/b/c").join(NOTE).exists());
 }
 
 #[test]
