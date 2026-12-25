@@ -180,8 +180,26 @@ impl Rules {
         messages
     }
 
+    /// An error of a disk is over at once and only remembered. Whoever was told
+    /// before the program started again is not told a second time, except when the
+    /// disk fails again.
+    pub fn a_disk_failed(&mut self, at_ms: i64, begun_ms: i64) {
+        const ASSUMED: i64 = 0;
+        let known = self.troubles.get(FAILING);
+        if at_ms < begun_ms && known.is_none() {
+            let told = Trouble {
+                since_ms: ASSUMED,
+                reported: true,
+            };
+            self.troubles.insert(FAILING.to_owned(), told);
+        } else if at_ms >= begun_ms && known.is_some_and(|t| t.since_ms == ASSUMED) {
+            self.troubles.remove(FAILING);
+        }
+    }
+
     /// Messages about cameras, the recorder and the detection that stopped or work
-    /// again. Without `detection` there is none.
+    /// again. Without `detection` there is none. `failing_disk` is what is wrong
+    /// with a disk that still works.
     pub fn troubles(
         &mut self,
         now_ms: i64,
@@ -189,11 +207,20 @@ impl Rules {
         recorder: &RecorderStatus,
         cameras: &[(String, CameraStatus)],
         detection: Option<&Detection>,
+        failing_disk: Option<&str>,
     ) -> Vec<Message> {
         let mut broken = broken(now_ms, config, recorder, cameras);
         if let Some(detection) = detection {
             broken.extend(unwatched(now_ms, config, detection, cameras));
         }
+        let failing = Broken {
+            key: FAILING.into(),
+            camera: None,
+            title: "A disk may be failing".into(),
+            again: "The disk has had no new error for a day".into(),
+            text: failing_disk.unwrap_or_default().to_owned(),
+        };
+        broken.push((failing, failing_disk.is_some()));
         let mut messages = Vec::new();
         let mut tell = |title: &str, text: &str, b: &Broken, over: bool| {
             let rules = config.notify.iter().filter(|r| r.enabled && r.troubles);
@@ -251,6 +278,8 @@ impl Rules {
 /// What the recorder itself reports. No camera can be called like this.
 const PROBLEM: &str = "disk";
 
+/// A disk that still works.
+const FAILING: &str = "failing disk";
 /// The analysis as a whole.
 const DETECTION: &str = "detection";
 
@@ -574,7 +603,7 @@ mod tests {
             };
             let told = f
                 .rules
-                .troubles(now, &f.config, &recorder, &camera(state), None);
+                .troubles(now, &f.config, &recorder, &camera(state), None, None);
             told.into_iter().map(|m| m.title).collect::<Vec<_>>()
         };
         assert_eq!(look(0, 0, State::Waiting), [""; 0]);
@@ -617,7 +646,8 @@ mod tests {
             };
             let cameras = [("gate".to_owned(), status)];
             let config = &f.config;
-            let told = (f.rules).troubles(now, config, &recorder, &cameras, detection.as_ref());
+            let told =
+                (f.rules).troubles(now, config, &recorder, &cameras, detection.as_ref(), None);
             told.into_iter()
                 .map(|m| (m.title, m.text))
                 .collect::<Vec<_>>()
@@ -661,6 +691,60 @@ mod tests {
     }
 
     #[test]
+    fn a_failing_disk_is_told_once_while_recording_goes_on() {
+        let mut f = Fixture::new("troubles = true", false);
+        let mut look = |after_s: i64, disk: Option<&str>| {
+            let now = T0 + after_s * 1000;
+            let recorder = RecorderStatus {
+                heartbeat_ms: now,
+                ..Default::default()
+            };
+            let told = f.rules.troubles(now, &f.config, &recorder, &[], None, disk);
+            told.into_iter()
+                .map(|m| (m.title, m.text))
+                .collect::<Vec<_>>()
+        };
+        let text = Some("The disk with recordings did not answer in time.");
+        assert_eq!(look(0, text), []);
+        let told = look(130, text);
+        assert_eq!(told[0].0, "A disk may be failing");
+        assert_eq!(Some(told[0].1.as_str()), text);
+        assert_eq!(look(4000, text), []);
+        assert_eq!(look(90_000, None).len(), 1);
+        assert_eq!(look(90_010, None), []);
+        // The program starts again, and the error is still remembered.
+        f.rules = Rules::default();
+        f.rules.a_disk_failed(T0 - 1, T0);
+        let mut look = |after_s: i64, disk: Option<&str>| {
+            let now = T0 + after_s * 1000;
+            let recorder = RecorderStatus {
+                heartbeat_ms: now,
+                ..Default::default()
+            };
+            let told = f.rules.troubles(now, &f.config, &recorder, &[], None, disk);
+            told.into_iter().map(|m| m.title).collect::<Vec<_>>()
+        };
+        assert_eq!(look(0, text), Vec::<String>::new());
+        assert_eq!(look(130, text), Vec::<String>::new());
+        let over = look(4000, None);
+        assert_eq!(over, ["The disk has had no new error for a day"]);
+        // It fails again before that.
+        f.rules.a_disk_failed(T0 - 1, T0);
+        f.rules.a_disk_failed(T0 + 5_000_000, T0);
+        let mut told = Vec::new();
+        for after_s in [5000, 5130] {
+            let now = T0 + after_s * 1000;
+            let recorder = RecorderStatus {
+                heartbeat_ms: now,
+                ..Default::default()
+            };
+            f.rules.a_disk_failed(T0 + 5_000_000, T0);
+            told.extend(f.rules.troubles(now, &f.config, &recorder, &[], None, text));
+        }
+        assert_eq!(told.len(), 1);
+    }
+
+    #[test]
     fn a_detection_that_ends_again_and_again_is_told_once() {
         let mut f = Fixture::new("troubles = true", false);
         // Every 20 seconds it starts, looks well for 15 and then gives up.
@@ -701,7 +785,8 @@ mod tests {
             };
             let detection = (analyzer, BTreeMap::from([("gate".to_owned(), gate)]));
             let cameras = [("gate".to_owned(), camera)];
-            let found = (f.rules).troubles(now, &config, &recorder, &cameras, Some(&detection));
+            let found =
+                (f.rules).troubles(now, &config, &recorder, &cameras, Some(&detection), None);
             told.extend(found.into_iter().map(|m| m.title));
         };
         for s in (0..3600).step_by(5) {
@@ -746,7 +831,8 @@ mod tests {
             };
             let detection = (analyzer, BTreeMap::from([("gate".to_owned(), gate)]));
             let cameras = [("gate".to_owned(), camera)];
-            let told = (f.rules).troubles(now, &f.config, &recorder, &cameras, Some(&detection));
+            let told =
+                (f.rules).troubles(now, &f.config, &recorder, &cameras, Some(&detection), None);
             told.into_iter().map(|m| m.title).collect::<Vec<_>>()
         };
         use DetectState::Waiting;
@@ -799,7 +885,7 @@ mod tests {
         put(&mut f.db, event(1, T0 + 500));
         assert_eq!(f.look(T0 + 1000), []);
         let old = RecorderStatus::default();
-        let mut look = |now| f.rules.troubles(now, &f.config, &old, &[], None);
+        let mut look = |now| f.rules.troubles(now, &f.config, &old, &[], None, None);
         assert_eq!(look(T0 + 1000), []);
         assert_eq!(look(T0 + 122_000).len(), 1);
         // What was seen meanwhile is not told later.
@@ -834,7 +920,7 @@ mod tests {
         let mut look = |after: i64, state| {
             let now = T0 + after * 1000;
             f.rules
-                .troubles(now, &f.config, &working(now), &camera(state), None)
+                .troubles(now, &f.config, &working(now), &camera(state), None, None)
         };
         assert_eq!(look(0, State::Recording), []);
         assert_eq!(look(10, State::Waiting), []);
@@ -861,7 +947,7 @@ mod tests {
             ..Default::default()
         };
         let cameras = [("gate".to_owned(), CameraStatus::default())];
-        let mut look = |now| f.rules.troubles(now, &f.config, &old, &cameras, None);
+        let mut look = |now| f.rules.troubles(now, &f.config, &old, &cameras, None, None);
         assert_eq!(look(T0 + 61_000), []);
         let told = look(T0 + 200_000);
         assert_eq!(told.len(), 1);
@@ -941,7 +1027,7 @@ mod tests {
             };
             let told = f
                 .rules
-                .troubles(T0 + now_s * 1000, &f.config, &recorder, &[], None);
+                .troubles(T0 + now_s * 1000, &f.config, &recorder, &[], None, None);
             told.into_iter().map(|m| m.title).collect::<Vec<_>>()
         };
         let broken = Some("cannot free space");

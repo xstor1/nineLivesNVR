@@ -2,10 +2,13 @@
 //! everybody. In a container `/proc` shows the whole computer, except for other
 //! processes; so each process reports its own share.
 
+mod faults;
+
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
+pub use faults::{Fault, Faults};
 use serde::{Deserialize, Serialize};
 
 /// Linux reports processor time in these units to programs, on every machine.

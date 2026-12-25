@@ -33,6 +33,11 @@ that does not run is one message, not one for each camera. Added on 25 December 
 cameras or of one that is still recorded. Without it nothing else is ever told, and nobody would wonder. If `nvr api` itself
 or the computer dies, it cannot tell anybody; MQTT then says `offline`, which Home Assistant can watch.
 
+**Errors of a disk are a failure before anything is lost** (added on 25 December 2026). Linux keeps for every SATA disk a list
+of commands that failed, and ext4 the time of its last error. Everybody may read both, also in a container. SMART would tell
+more but needs an administrator, and no part of this program shall have such rights. Errors from before `nvr api` started do
+not count, because their time is not known. Disks at NVMe, USB or a RAID controller have no such list.
+
 **Somebody outside watches the computer** (added on 25 December 2026). While at least one camera is recorded and the recorder
 has no problem, `nvr api` asks for an address every minute. If that stops, a service there tells. Off until somebody enters an
 address, because it is the only way to learn of a power cut and also the only thing that leaves the house regularly. It is

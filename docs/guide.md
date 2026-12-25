@@ -167,7 +167,9 @@ can also run on a server of your own. If a message cannot be sent, for example w
 again for an hour.
 
 Each rule has its own objects, cameras, zones and hours, and can tell you when a camera, the recording or the detection has
-not worked for two minutes. So a silent phone means that nothing happened, and not that nobody was looking.
+not worked for two minutes. So a silent phone means that nothing happened, and not that nobody was looking. The same
+message comes when the system reports errors of a disk that this program uses, while everything still works. The page
+*System* shows them for a week. No error is no proof that a disk is well: only its own test (SMART) tells more.
 
 **If the server itself is gone.** Without power or internet nothing at home can send a message. Switch on *If this server is
 gone* at the same place and enter an address of a service that waits for a sign of life, such as
