@@ -8,6 +8,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::Result;
+use axum::body::{Body, Bytes};
 use axum::extract::ws::{Message, WebSocket};
 use axum::http::{HeaderValue, header};
 use base64::Engine;
@@ -15,10 +16,13 @@ use base64::prelude::BASE64_STANDARD;
 use config::{APP_NAME, Api, Camera, Secret, Stream};
 use futures::{SinkExt, StreamExt};
 use serde_json::{Value, json};
+use tokio::net::TcpStream;
+use tokio::sync::mpsc;
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::handshake::client;
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use url::Url;
 
 use crate::order::Order;
@@ -28,6 +32,13 @@ const PATIENCE: Duration = Duration::from_secs(15);
 
 /// How soon the picture ends after somebody logged out or was removed.
 const ASK_EVERY: Duration = Duration::from_secs(3);
+
+/// Programs are not asked what they can play. The names are those of go2rtc.
+const ANY_CODEC: &str = "avc1.640029,hvc1.1.6.L153.B0,mp4a.40.2";
+/// Pieces of video that wait for a program, one for each picture.
+const WAITING: usize = 32;
+
+type Server = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 /// The stream to show: the small one, unless the full picture is wanted.
 pub fn source(camera: &Camera, want_full: bool) -> String {
@@ -194,6 +205,80 @@ async fn watch(
     }
 }
 
+async fn connect(call: client::Request, request: String) -> Result<Server, ()> {
+    let connecting = tokio_tungstenite::connect_async(call);
+    let (mut server, _) = timeout(PATIENCE, connecting)
+        .await
+        .map_err(drop)?
+        .map_err(drop)?;
+    server
+        .send(tungstenite::Message::Text(request.into()))
+        .await
+        .map_err(drop)?;
+    Ok(server)
+}
+
+/// The next piece of video, for whom its type does not matter.
+async fn piece(server: &mut Server) -> Result<Bytes, ()> {
+    loop {
+        let message = timeout(PATIENCE, server.next()).await.map_err(drop)?;
+        match message.ok_or(())?.map_err(drop)? {
+            tungstenite::Message::Binary(data) => return Ok(data),
+            // Anything else may contain an address.
+            tungstenite::Message::Text(text) => drop(reply(&text).ok_or(())?),
+            tungstenite::Message::Close(_) => return Err(()),
+            _ => {}
+        }
+    }
+}
+
+/// The same as an endless MP4 file, for other programs. An error if the camera sends
+/// nothing. `place` is given back when the program has left.
+pub async fn endless(
+    (go2rtc, login): (Url, Option<Secret>),
+    source: String,
+    sound: bool,
+    place: impl Send + 'static,
+    welcome: impl Fn() -> bool + Send + Sync + 'static,
+) -> Result<Body, ()> {
+    let wanted = json!({ "type": "mse", "value": ANY_CODEC }).to_string();
+    let request = request(&wanted, sound).ok_or(())?;
+    let call = call(&go2rtc, &source, login.as_ref()).map_err(drop)?;
+    let mut server = connect(call, request).await?;
+    let mut order = Order::default();
+    let mut next = order.pass(piece(&mut server).await?);
+    let (sender, receiver) = mpsc::channel(WAITING);
+    tokio::spawn(async move {
+        let _place = place;
+        let pass = async {
+            // One that is too slow is cut off instead of piling up video.
+            while let Ok(Ok(())) = timeout(PATIENCE, sender.send(next)).await {
+                let Ok(piece) = piece(&mut server).await else {
+                    return;
+                };
+                next = order.pass(piece);
+            }
+        };
+        let gone = async {
+            while welcome() {
+                tokio::time::sleep(ASK_EVERY).await;
+            }
+        };
+        tokio::select! {
+            () = pass => {}
+            () = gone => {}
+            () = sender.closed() => {}
+        }
+    });
+    Ok(Body::from_stream(futures::stream::unfold(
+        receiver,
+        async |mut receiver| {
+            let piece = receiver.recv().await?;
+            Some((Ok::<_, std::convert::Infallible>(piece), receiver))
+        },
+    )))
+}
+
 async fn stream(browser: &mut WebSocket, call: client::Request, sound: bool) -> Result<(), ()> {
     let first = timeout(PATIENCE, browser.recv()).await.map_err(drop)?;
     let Some(Ok(Message::Text(text))) = first else {
@@ -204,15 +289,7 @@ async fn stream(browser: &mut WebSocket, call: client::Request, sound: bool) -> 
     let moves = sound && ["mp4a", "flac"].iter().any(|c| request.contains(c));
     let mut still = Still::new(!moves && stillness(&text) == Some(true));
     let mut order = Order::default();
-    let connecting = tokio_tungstenite::connect_async(call);
-    let (mut server, _) = timeout(PATIENCE, connecting)
-        .await
-        .map_err(drop)?
-        .map_err(drop)?;
-    server
-        .send(tungstenite::Message::Text(request.into()))
-        .await
-        .map_err(drop)?;
+    let mut server = connect(call, request).await?;
     loop {
         tokio::select! {
             message = timeout(PATIENCE, server.next()) => {
