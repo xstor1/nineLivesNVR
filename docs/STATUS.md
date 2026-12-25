@@ -226,7 +226,8 @@ finished late or refused once was never copied, and that one refused file held u
 Tried as a whole with three simulated cameras in 4K and a small server on the same computer: a copy was there 3 seconds after
 its file was finished, at most 8. The server was away for three minutes; 45 seconds after it came back nothing was missing.
 29 recordings that were deleted here were put back from the copies. All of them were known again after a start, and one was
-played. **Not tried:** Nextcloud, a NAS, a line to the internet, real cameras, and more than some dozen files.
+played. After the corrections all of this was repeated, with a restart during the outage and with a server that refused large
+files for a minute; nothing was missing in the end. **Not tried:** Nextcloud, a NAS, a line to the internet, real cameras, and more than some dozen files.
 
 ### A disk that is about to fail
 

@@ -317,7 +317,8 @@ the camera sends it. It is the small stream; `live.mp4?full=true` gives the larg
 password. `ffplay` and other programs that take an address can show it. The program does not have to know the password of the
 camera, and when the key is removed, the video ends.
 
-**To see a camera in Home Assistant**, add the integration *Generic Camera* for each:
+**To see a camera in Home Assistant**, add the integration *Generic Camera* for each. The addresses can be copied in *Settings →
+Accounts*:
 
 | | |
 |---|---|

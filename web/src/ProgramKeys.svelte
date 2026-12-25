@@ -2,7 +2,7 @@
   /** Keys with which a doorbell, an alarm or a script may ask, instead of the password of a person. */
   import { sightOf } from "./accounts.ts";
   import { addKey, deleteKey, getKeys, type Overview } from "./api.ts";
-  import { example, type ProgramKey } from "./bookmarks.ts";
+  import { addresses, example, type ProgramKey } from "./bookmarks.ts";
   import CameraChoice from "./CameraChoice.svelte";
   import { time } from "./now.svelte.ts";
   import { sentence } from "./setup.ts";
@@ -19,6 +19,8 @@
   /** It is shown once. */
   let made = $state.raw<{ name: string; key: string; camera: string }>();
   let copied = $state("");
+  /** The address that was copied. */
+  let which = $state("");
   let leaving = $state<string>();
   let asking = $state<HTMLDialogElement>();
 
@@ -46,13 +48,18 @@
       [name, reads, cameras, copied] = ["", false, null, ""];
     });
   }
-  async function copy(text: string, what: string) {
+  async function copy(text: string, what: string, address = "") {
+    which = address;
     // Browsers allow it only over HTTPS and on the same computer.
     copied = await navigator.clipboard.writeText(text).then(
       () => `${what} copied.`,
       () => "This browser does not allow copying here. Select the text instead.",
     );
   }
+  let shown = $state("");
+  const camera = $derived(overview.cameras.find((c) => c.name === shown) ?? overview.cameras[0]);
+  /** Only a program that may read can use them. */
+  const useful = $derived(!!keys?.some((k) => k.reads));
   const command = $derived(made ? example(location.origin, made.key, made.camera) : "");
 </script>
 
@@ -98,7 +105,7 @@
         <button class="button" type="button" onclick={() => copy(command, "Command")}>Copy command</button>
         <button class="button" type="button" onclick={() => (made = undefined)}>Done</button>
       </div>
-      {#if copied}<p class="small">{copied}</p>{/if}
+      {#if copied && !which}<p class="small" role="status">{copied}</p>{/if}
     </div>
   {:else}
     <form onsubmit={add}>
@@ -118,6 +125,30 @@
       {#if problem}<p class="red" role="alert">{problem}</p>{/if}
       <button class="button main" type="submit" disabled={busy || !name.trim() || cameras?.length === 0}>Make a key</button>
     </form>
+  {/if}
+  {#if useful && camera}
+    <div class="addresses">
+      <h3>Addresses for programs that may read</h3>
+      <p class="small mute">
+        In Home Assistant, add the integration “Generic Camera” with the picture and the live video. The username can be anything, the password is the key.
+      </p>
+      {#if overview.cameras.length > 1}
+        <label class="field"
+          >Camera<select class="input" value={camera.name} onchange={(e) => (shown = e.currentTarget.value)}>
+            {#each overview.cameras as c (c.name)}<option value={c.name}>{c.title}</option>{/each}
+          </select></label
+        >
+      {/if}
+      {#each addresses(location.origin, camera.name) as [what, address] (what)}
+        <div class="address">
+          <span class="who">{what}<code>{address}</code></span>
+          <button class="button" type="button" aria-label="Copy the address: {what}" onclick={() => copy(address, "Address", what)}
+            >{which === what && copied === "Address copied." ? "Copied" : "Copy"}</button
+          >
+        </div>
+      {/each}
+      {#if which && copied !== "Address copied."}<p class="small" role="status">{copied}</p>{/if}
+    </div>
   {/if}
 </section>
 
@@ -183,6 +214,29 @@
     padding: 16px;
     border-radius: 12px;
     background: var(--fill);
+  }
+  .addresses {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+    padding-top: 18px;
+    border-top: 1px solid var(--line);
+  }
+  h3 {
+    margin: 0;
+    font-size: 15px;
+    font-weight: 600;
+  }
+  select {
+    padding-right: 12px;
+  }
+  .address {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .address code {
+    font-weight: 400;
   }
   code,
   pre {
