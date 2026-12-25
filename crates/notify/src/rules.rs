@@ -232,20 +232,32 @@ impl Rules {
         }
         // Except for cameras that were removed. While the recorder does not run,
         // nothing is known about them, so what has been told still holds.
-        let known = |key: &String| {
-            let cameras = cameras
-                .iter()
-                .flat_map(|(name, _)| [trouble_of(name), unwatched_of(name)]);
-            let own = key == PROBLEM || broken.iter().any(|(b, _)| b.key == *key);
-            own || cameras.into_iter().any(|k| k == *key)
+        let known = |key: &String, trouble: &Trouble| {
+            let mut names = cameras.iter().map(|(name, _)| name);
+            // Time in which nobody looked does not count as time without detection.
+            let unwatched = |name: &String| {
+                trouble.reported && detects(config, name) && unwatched_of(name) == *key
+            };
+            key == PROBLEM
+                || broken.iter().any(|(b, _)| b.key == *key)
+                || names.clone().any(|name| trouble_of(name) == *key)
+                || detection.is_some() && (key == DETECTION || names.any(unwatched))
         };
-        self.troubles.retain(|key, _| known(key));
+        self.troubles.retain(|key, trouble| known(key, trouble));
         messages
     }
 }
 
 /// What the recorder itself reports. No camera can be called like this.
 const PROBLEM: &str = "disk";
+
+/// The analysis as a whole.
+const DETECTION: &str = "detection";
+
+fn detects(config: &Config, camera: &str) -> bool {
+    let mut cameras = config.cameras.iter();
+    cameras.any(|c| c.name == camera && c.detect.is_some())
+}
 
 fn trouble_of(camera: &str) -> String {
     format!("camera {camera}")
@@ -301,7 +313,7 @@ fn broken(
 fn unwatched(
     now_ms: i64,
     config: &Config,
-    (analyzer, detects): &Detection,
+    (analyzer, seen): &Detection,
     cameras: &[(String, CameraStatus)],
 ) -> Vec<(Broken, bool)> {
     let silent = now_ms - analyzer.heartbeat_ms > SILENT_MS;
@@ -310,13 +322,19 @@ fn unwatched(
         _ => "The analysis does not run.",
     };
     let dead = silent || analyzer.error.is_some();
+    // One that ends again and again looks well after each start. So for a while it
+    // is neither well nor broken, and whatever was wrong before goes on.
+    if !dead && now_ms - analyzer.started_ms < TROUBLE_MS {
+        return Vec::new();
+    }
+    let reason = reason.trim_end_matches('.');
     let mut all = vec![(
         Broken {
-            key: "detection".into(),
+            key: DETECTION.into(),
             camera: None,
             title: "Nobody is being noticed".into(),
             again: "Detection works again".into(),
-            text: format!("{reason} There are no messages about people or cars until it works."),
+            text: format!("{reason}. There are no messages about people or cars until it works."),
         },
         dead,
     )];
@@ -326,12 +344,11 @@ fn unwatched(
         .iter()
         .filter(|(_, status)| !dead && status.state == State::Recording)
     {
-        let camera = config.cameras.iter().find(|c| c.name == *name);
-        if camera.is_none_or(|c| c.detect.is_none()) {
+        if !detects(config, name) {
             continue;
         }
         let title = camera_title(config, name);
-        let status = detects.get(name);
+        let status = seen.get(name);
         let broken = Broken {
             key: unwatched_of(name),
             camera: Some(name.clone()),
@@ -641,6 +658,104 @@ mod tests {
         assert_eq!(titles(told), ["Detection works again at Front gate"]);
         // Whoever does without detection hears nothing about it.
         assert_eq!(look(900, on, None), []);
+    }
+
+    #[test]
+    fn a_detection_that_ends_again_and_again_is_told_once() {
+        let mut f = Fixture::new("troubles = true", false);
+        // Every 20 seconds it starts, looks well for 15 and then gives up.
+        let mut told = Vec::new();
+        let mut look = |after_s: i64, runs: bool, detect: bool| {
+            let now = T0 + after_s * 1000;
+            let recorder = RecorderStatus {
+                heartbeat_ms: now,
+                ..Default::default()
+            };
+            let camera = CameraStatus {
+                state: State::Recording,
+                ..Default::default()
+            };
+            let analyzer = AnalyzerStatus {
+                started_ms: if runs { T0 } else { now - now % 20_000 },
+                heartbeat_ms: now,
+                error: (!runs && after_s % 20 >= 15).then(|| "the card is full".into()),
+                ..Default::default()
+            };
+            let mut config = f.config.clone();
+            if !detect {
+                config.cameras = [config::Camera {
+                    detect: None,
+                    ..config.cameras[0].clone()
+                }]
+                .into();
+            }
+            // Its pictures arrive only from time to time.
+            let state = if runs {
+                DetectState::Waiting
+            } else {
+                DetectState::Running
+            };
+            let gate = DetectStatus {
+                state,
+                ..Default::default()
+            };
+            let detection = (analyzer, BTreeMap::from([("gate".to_owned(), gate)]));
+            let cameras = [("gate".to_owned(), camera)];
+            let found = (f.rules).troubles(now, &config, &recorder, &cameras, Some(&detection));
+            told.extend(found.into_iter().map(|m| m.title));
+        };
+        for s in (0..3600).step_by(5) {
+            look(s, false, true);
+        }
+        look(3600, true, true);
+        look(3725, true, true);
+        // Without detection there is nothing to tell, also when it is wanted again.
+        look(3730, true, false);
+        look(3735, true, true);
+        look(3860, true, true);
+        let gate = "Front gate is recorded, but nobody is noticed there";
+        let all = [
+            "Nobody is being noticed",
+            "Detection works again",
+            gate,
+            gate,
+        ];
+        assert_eq!(told, all);
+    }
+
+    #[test]
+    fn a_camera_that_comes_back_is_no_failure_of_the_detection() {
+        let mut f = Fixture::new("troubles = true", false);
+        let mut look = |after_s: i64, state, seen| {
+            let now = T0 + after_s * 1000;
+            let recorder = RecorderStatus {
+                heartbeat_ms: now,
+                ..Default::default()
+            };
+            let camera = CameraStatus {
+                state,
+                ..Default::default()
+            };
+            let analyzer = AnalyzerStatus {
+                heartbeat_ms: now,
+                ..Default::default()
+            };
+            let gate = DetectStatus {
+                state: seen,
+                ..Default::default()
+            };
+            let detection = (analyzer, BTreeMap::from([("gate".to_owned(), gate)]));
+            let cameras = [("gate".to_owned(), camera)];
+            let told = (f.rules).troubles(now, &f.config, &recorder, &cameras, Some(&detection));
+            told.into_iter().map(|m| m.title).collect::<Vec<_>>()
+        };
+        use DetectState::Waiting;
+        // The small stream ends first, and comes back last.
+        assert_eq!(look(0, State::Recording, Waiting), Vec::<String>::new());
+        look(5, State::Waiting, Waiting);
+        look(130, State::Waiting, Waiting);
+        let told = look(300, State::Recording, Waiting);
+        assert_eq!(told, ["Front gate is recorded again"]);
     }
 
     #[test]
