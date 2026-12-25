@@ -327,8 +327,8 @@
   {
    "id": 5,
    "type": "stat",
-   "title": "Free space for recordings",
-   "description": "Old recordings make room by themselves, so little space is normal.",
+   "title": "Free space",
+   "description": "On the disk with the recordings. Old ones make room by themselves, so little space is normal.",
    "datasource": {
     "type": "prometheus",
     "uid": "${datasource}"
