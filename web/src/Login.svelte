@@ -33,10 +33,10 @@
           ? second
             ? "This code does not fit. Each one works once and for half a minute."
             : "Wrong user name or password."
-          : status === 429
-            ? second
-              ? "Too many wrong codes. Try again in ten minutes."
-              : "Too many attempts. Wait a moment and try again."
+          : status === 423
+            ? "Too many wrong codes. Try again in ten minutes."
+            : status === 429
+              ? "Too many attempts. Wait a moment and try again."
             : "The recorder does not answer. Try again in a moment.";
       // Most mistakes are one letter, so it stays there to be corrected.
       (second ? digits : field)?.select();

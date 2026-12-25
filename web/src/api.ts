@@ -229,6 +229,8 @@ export async function getGlimpse(camera: string, ms: number): Promise<{ covers: 
 
 export const clipUrl = (camera: string, from: number, to: number): string =>
   `/api/cameras/${camera}/clip.mp4?${period(from, to)}`;
+/** To show it here. The log of who did what tells this from a download. */
+export const previewUrl = (camera: string, from: number, to: number): string => `${clipUrl(camera, from, to)}&play=1`;
 
 export interface Page {
   events: Found[];
@@ -427,6 +429,7 @@ export type SharedExport = Pick<
 const JSON_BODY = { "Content-Type": "application/json" };
 const exportUrl = (id: string): string => `/api/exports/${id}`;
 export const exportVideoUrl = (id: string): string => `${exportUrl(id)}/video.mp4`;
+export const exportFileUrl = (id: string): string => `${exportVideoUrl(id)}?download=1`;
 export const exportPictureUrl = (id: string): string => `${exportUrl(id)}/picture`;
 
 export const getExports = async (): Promise<Export[]> => (await (await request("/api/exports")).json()).exports;

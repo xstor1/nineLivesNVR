@@ -421,6 +421,24 @@ async fn allowed(app: &Shared, connection: &Connection, headers: &HeaderMap) -> 
     // Programs have no phone. Where a code is needed, they need a key.
     let checked = crate::check_password(app, connection, name.clone(), password, None).await;
     let right = checked == Checked::Right;
+    if checked == Checked::NeedsCode {
+        // Takes as long as a wrong password, so that nobody can try some here.
+        tokio::time::sleep(crate::WRONG_COSTS).await;
+    }
+    let what = match checked {
+        Checked::NeedsCode => Some("no code"),
+        Checked::Wrong => Some(""),
+        _ => None,
+    };
+    if let Some(what) = what {
+        app.note(crate::login_entry(
+            app,
+            connection,
+            &name,
+            events::Deed::Refused,
+            what,
+        ));
+    }
     right.then(|| app.logins.sight_of(Some(&name)))
 }
 

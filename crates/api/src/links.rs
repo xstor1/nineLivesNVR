@@ -1,7 +1,7 @@
 //! Links with which somebody without a login can watch one export, for some days.
 
 use std::path::PathBuf;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use axum::extract::{Path, Request, State};
 use axum::http::StatusCode;
@@ -30,6 +30,9 @@ struct Link {
 pub struct Links {
     path: PathBuf,
     list: Mutex<Vec<Link>>,
+    /// Held while the disk is busy, which nobody who only asks waits for. Whether the
+    /// disk still has something that is over here.
+    writing: Mutex<bool>,
 }
 
 impl Links {
@@ -41,13 +44,20 @@ impl Links {
             }),
             Err(_) => Vec::new(),
         };
-        let list = Mutex::new(list);
-        Self { path, list }
+        Self {
+            path,
+            list: Mutex::new(list),
+            writing: Mutex::new(false),
+        }
+    }
+
+    fn list(&self) -> MutexGuard<'_, Vec<Link>> {
+        self.list.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Until when each export can be watched by a link.
     pub fn until(&self, export: &str) -> Option<i64> {
-        let list = self.list.lock().unwrap_or_else(PoisonError::into_inner);
+        let list = self.list();
         let link = list.iter().find(|l| l.export == export)?;
         (link.until_ms > now_ms()).then_some(link.until_ms)
     }
@@ -55,7 +65,7 @@ impl Links {
     /// Which export a link opens.
     pub fn export(&self, token: &str) -> Option<(String, i64)> {
         let (digest, now) = (digest(token), now_ms());
-        let list = self.list.lock().unwrap_or_else(PoisonError::into_inner);
+        let list = self.list();
         let link = list.iter().find(|l| l.digest == digest)?;
         (link.until_ms > now).then(|| (link.export.clone(), link.until_ms))
     }
@@ -63,17 +73,22 @@ impl Links {
     /// Ends the link of an export, and gives it a new one. The disk knows it first. If
     /// that fails, an old one is still over here.
     fn set(&self, export: &str, new: Option<Link>) -> Result<(), Refusal> {
-        let mut list = self.list.lock().unwrap_or_else(PoisonError::into_inner);
-        let now = now_ms();
-        let before = list.len();
-        list.retain(|l| l.export != export && l.until_ms > now);
-        let mut wanted = list.clone();
+        let mut behind = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut wanted = {
+            let mut list = self.list();
+            let (now, before) = (now_ms(), list.len());
+            list.retain(|l| l.export != export && l.until_ms > now);
+            *behind |= list.len() != before;
+            list.clone()
+        };
         if let Some(new) = new {
             if wanted.len() >= MOST {
                 return Err(refuse("these are too many links"));
             }
             wanted.push(new);
-        } else if wanted.len() == before {
+            *behind = true;
+        }
+        if !*behind {
             return Ok(());
         }
         config::write_private(&self.path, &json!(wanted).to_string()).map_err(|e| {
@@ -81,7 +96,8 @@ impl Links {
             let text = "the change of the link cannot be saved";
             Refusal(StatusCode::INTERNAL_SERVER_ERROR, vec![text.into()])
         })?;
-        *list = wanted;
+        *self.list() = wanted;
+        *behind = false;
         Ok(())
     }
 }
@@ -178,4 +194,34 @@ pub async fn picture(
 ) -> Result<Response, Failure> {
     let (id, _) = wanted(&app, &token)?;
     exports::show_picture(State(app), Path(id), request).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_ended_link_stays_ended_also_if_the_disk_was_full() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("data/links.json");
+        std::fs::create_dir(dir.path().join("data")).unwrap();
+        let links = Links::new(path.clone());
+        let link = |export: &str| Link {
+            digest: digest(export),
+            export: export.into(),
+            until_ms: now_ms() + 60_000,
+        };
+        assert!(links.set("a", Some(link("a"))).is_ok());
+        // Nothing can be written.
+        std::fs::rename(dir.path().join("data"), dir.path().join("away")).unwrap();
+        assert!(links.set("b", Some(link("b"))).is_err());
+        assert_eq!(links.until("b"), None);
+        assert!(links.set("a", None).is_err());
+        assert_eq!(links.until("a"), None);
+        // Somebody tries again.
+        assert!(links.set("a", None).is_err());
+        std::fs::rename(dir.path().join("away"), dir.path().join("data")).unwrap();
+        assert!(links.set("a", None).is_ok());
+        assert_eq!(Links::new(path).until("a"), None);
+    }
 }

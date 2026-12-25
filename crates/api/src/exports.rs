@@ -23,11 +23,13 @@ use axum::extract::{Path, Request, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
+use futures::StreamExt;
 use index::{Index, Segment};
 use media::Clip;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
+use tokio::time::Instant;
 use tower::ServiceExt;
 use tower_http::services::ServeFile;
 use tracing::{info, warn};
@@ -635,7 +637,20 @@ pub async fn video(
     let directory = app.exports.directory()?;
     check_id(&id)?;
     tell_which(&app, &told, &id).await;
-    Ok(serve(directory.join(format!("{id}.mp4")), request).await)
+    let whole = serve(directory.join(format!("{id}.mp4")), request).await;
+    // Mostly from the disk of the recorder, and with a link anybody may ask.
+    let pace = app.pace.clone();
+    Ok(whole.map(|body| {
+        let pieces = body.into_data_stream().then(move |piece| {
+            let bytes = piece.as_ref().map_or(0, Bytes::len);
+            let turn = pace.take(Instant::now(), bytes);
+            async move {
+                tokio::time::sleep_until(turn).await;
+                piece
+            }
+        });
+        Body::from_stream(pieces)
+    }))
 }
 
 pub async fn show_picture(

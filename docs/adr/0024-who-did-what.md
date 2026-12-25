@@ -20,7 +20,12 @@ for each kind of change, and a test compares them with the addresses the server 
 somebody has it, because people type the password into the wrong field.
 
 **The same again within 30 minutes is one line** with the first and the last time. Whoever looks at ten cameras has one line with ten names.
-A player asks every few seconds, so watching is written at most once a minute for each camera.
+A player asks for a new part every few seconds, so watching is written at most once a minute for each camera.
+
+**Watched is not downloaded.** Previews and playing on the page count as watched, only the links to save a file as downloaded. It is what the page says: whoever
+has watched something can also have kept it in another way.
+
+**A right password without a code** from the phone gets a line if nothing follows for five minutes: somebody knows the password.
 
 **Nothing waits for it.** A thread of its own writes. If it cannot keep up, entries are left out and the log of the program says so. A
 database that is damaged is put aside, and a new one begins.

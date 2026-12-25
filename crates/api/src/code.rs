@@ -91,6 +91,9 @@ pub enum Checked {
     /// The password is right, but a code is needed.
     NeedsCode,
     WrongCode,
+    /// There were too many wrong codes.
+    Rest,
+    /// Too many are waiting.
     TooMany,
 }
 
@@ -99,7 +102,7 @@ impl Tried {
         let one = self.0.entry(name.to_owned()).or_default();
         // If the clock was put back, it does not rest for longer than it should.
         if (now_ms..=now_ms + REST_MS).contains(&one.rest_until_ms) {
-            return Checked::TooMany;
+            return Checked::Rest;
         }
         let step = step_of(key, code, now_ms, AROUND);
         // One from the future was used before the clock was put back.
@@ -205,10 +208,7 @@ mod tests {
             assert_eq!(tried.check("eva", &key(), "x", now), Checked::WrongCode);
         }
         let later = now + REST_MS - 1000;
-        assert_eq!(
-            tried.check("eva", &key(), &at(later), later),
-            Checked::TooMany
-        );
+        assert_eq!(tried.check("eva", &key(), &at(later), later), Checked::Rest);
         // Others are not concerned, and it ends.
         assert_eq!(tried.check("ben", &key(), &at(now), now), Checked::Right);
         let later = now + REST_MS + 1000;

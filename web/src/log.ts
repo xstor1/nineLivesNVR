@@ -70,7 +70,7 @@ export const CHANGES: Record<string, string> = {
   "PUT plates/{text}": "Named the plate @",
   "DELETE plates/{text}": "Forgot the plate @",
   "DELETE bookmarks/{id}": "Deleted the bookmark @ of #",
-  "PUT mode": "Switched to @",
+  "PUT mode": "Changed whether messages are sent",
   "POST exports": "Exported @ from #",
   "POST exports/{id}/link": "Made a link to the export @ of #",
   "DELETE exports/{id}/link": "Ended the link to the export @ of #",
@@ -80,6 +80,13 @@ export const CHANGES: Record<string, string> = {
 
 export const whoOf = (e: Entry): string => e.who ?? (e.kind === "refused" ? "Unknown name" : e.what === "link" ? "With a link" : "Somebody");
 
+const MODES: Record<string, string> = {
+  away: "Switched to Away",
+  home: "Switched to Home",
+  paused: "Paused messages about events",
+  resumed: "Ended the pause of messages",
+};
+
 function list(names: string[]): string {
   if (names.length > 4) return `${names.slice(0, 3).join(", ")} and ${names.length - 3} more`;
   return names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : (names[0] ?? "");
@@ -87,22 +94,26 @@ function list(names: string[]): string {
 
 export function deedOf(e: Entry, title: (camera: string) => string): string {
   const cameras = list(e.cameras.map(title));
+  const file = e.about ? `the export ${e.about}` : "an export";
   switch (e.kind) {
     case "login":
       return "Logged in";
     case "refused":
-      return e.what === "code" ? "Right password, but a wrong code from the phone" : "Wrong name or password";
+      return (
+        { code: "Right password, but a wrong code from the phone", "no code": "Right password, but no code from the phone" }[e.what] ??
+        "Wrong name or password"
+      );
     case "live":
       return `Watched live: ${cameras}`;
     case "watched":
-      return `Watched recordings: ${cameras}`;
+      return e.what ? `Watched ${file} of ${cameras}` : `Watched recordings: ${cameras}`;
     case "saved":
-      return `Downloaded ${e.about ? `the export ${e.about}` : e.from_ms === null ? "an export" : "a recording"} of ${cameras}`;
+      return `Downloaded ${e.what ? file : "a recording"} of ${cameras}`;
   }
   const words = CHANGES[e.what];
   if (!words) return `Changed something: ${[e.what, e.about].filter(Boolean).join(" ")}`;
   let { about } = e;
-  if (e.what === "PUT mode") about = about === "away" ? "Away" : "Home";
+  if (e.what === "PUT mode") return e.about.split(", ").map((m) => MODES[m] ?? words).join(". ");
   // Names of settings, "detect.min_score".
   if (e.what === "PATCH settings" || e.what === "PATCH settings/cameras/{camera}") about = about.replace(/[._]/g, " ");
   // In one go, because a name can contain anything.
@@ -130,8 +141,9 @@ export function byDay(entries: Entry[], now: number): { day: string; list: Entry
   const days: { start: number; day: string; list: Entry[] }[] = [];
   for (const e of entries) {
     const start = startOfDay(e.start_ms);
-    const last = days.at(-1);
-    if (last?.start === start) last.list.push(e);
+    // One that took long may come after one of the next day.
+    const same = days.find((d) => d.start === start);
+    if (same) same.list.push(e);
     else days.push({ start, day: start === startOfDay(now) ? "Today" : start === startOfDay(now, -1) ? "Yesterday" : dayName(start, now), list: [e] });
   }
   return days;

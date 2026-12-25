@@ -3,6 +3,7 @@
   import {
     deleteExport,
     type Export,
+    exportFileUrl,
     exportPictureUrl,
     exportVideoUrl,
     getExports,
@@ -92,7 +93,7 @@
 
 {#snippet actions(e: Export)}
   {#if e.done === 1}
-    <a class="button" href={exportVideoUrl(e.id)} download={nameOfFile(e)}>Download</a>
+    <a class="button" href={exportFileUrl(e.id)} download={nameOfFile(e)}>Download</a>
     {#if !watches}
       <button class="button" type="button" onclick={() => sharing?.open(e)}>{e.link_until_ms ? "Shared" : "Share"}</button>
       <button class="button" type="button" onclick={() => ask(e, renaming)}>Rename</button>

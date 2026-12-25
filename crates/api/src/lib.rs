@@ -98,6 +98,8 @@ struct App {
     login_queue: Arc<Semaphore>,
     /// How many logins of one device wait for that.
     logging_in: Mutex<HashMap<IpAddr, usize>>,
+    /// Who has the password right and has not sent a code yet.
+    halfway: Mutex<HashMap<Whom, events::Entry>>,
     live: Arc<Semaphore>,
     index: Arc<Database<Index>>,
     people: Arc<Database<events::People>>,
@@ -133,6 +135,10 @@ struct App {
 type Shared = Arc<App>;
 
 impl App {
+    fn halfway(&self) -> MutexGuard<'_, HashMap<Whom, events::Entry>> {
+        self.halfway.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn logging_in(&self) -> MutexGuard<'_, HashMap<IpAddr, usize>> {
         self.logging_in
             .lock()
@@ -365,6 +371,8 @@ fn device(ConnectInfo(peer): &ConnectInfo<SocketAddr>) -> String {
 /// So many logins of one device may wait. With more it could take all turns, and
 /// nobody else would get in.
 const MOST_LOGINS: usize = 3;
+/// So long takes a wrong password or code.
+const WRONG_COSTS: Duration = Duration::from_secs(1);
 
 /// A login that waits or is being checked.
 struct LoggingIn {
@@ -424,14 +432,66 @@ async fn check_password(
     let check = move || {
         let _turn = (turn, place);
         let checked = app.logins.check(&name, password.reveal(), code.as_deref());
-        if matches!(checked, Checked::Wrong | Checked::WrongCode) {
+        if matches!(checked, Checked::Wrong | Checked::WrongCode | Checked::Rest) {
             warn!("refused a login");
-            std::thread::sleep(Duration::from_secs(1));
+            std::thread::sleep(WRONG_COSTS);
         }
         checked
     };
     let checked = tokio::task::spawn_blocking(check).await;
     checked.unwrap_or(Checked::Wrong)
+}
+
+fn login_entry(
+    app: &App,
+    connection: &Connection,
+    name: &str,
+    kind: Deed,
+    what: &str,
+) -> events::Entry {
+    let mut entry = events::Entry::new(kind, now_ms());
+    // Some type the password into the wrong field.
+    entry.who = app.logins.knows(name).then(|| name.to_owned());
+    entry.device = connection.as_ref().map(|Extension(c)| device(c));
+    what.clone_into(&mut entry.what);
+    entry
+}
+
+/// So long somebody may look for the phone, before it is noted that no code came.
+const HALFWAY: Duration = Duration::from_secs(300);
+
+/// Name and device.
+type Whom = (Option<String>, Option<String>);
+
+fn whom(entry: &events::Entry) -> Whom {
+    (entry.who.clone(), entry.device.clone())
+}
+
+/// Who knows the password and has sent no code. That is every login for a moment, and
+/// it is worth a line only if nothing follows.
+fn halfway(app: &Shared, entry: events::Entry) {
+    let (key, begun) = (whom(&entry), entry.start_ms);
+    let mut all = app.halfway();
+    if all.contains_key(&key) {
+        return;
+    }
+    all.insert(key.clone(), entry);
+    drop(all);
+    let app = app.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(HALFWAY).await;
+        give_up(&app, &key, begun);
+    });
+}
+
+fn give_up(app: &App, key: &Whom, begun: i64) {
+    let mut all = app.halfway();
+    let same = all.get(key).is_some_and(|e| e.start_ms == begun);
+    let entry = if same { all.remove(key) } else { None };
+    drop(all);
+    if let Some(entry) = entry {
+        app.note(entry);
+    }
 }
 
 async fn log_in(
@@ -440,12 +500,13 @@ async fn log_in(
     Json(given): Json<Credentials>,
 ) -> Result<Response, Failure> {
     let name = given.name.clone();
+    let proof = app.logins.proof(&name);
     let note = |kind, what: &str| {
-        let mut entry = events::Entry::new(kind, now_ms());
-        // Some type the password into the wrong field.
-        entry.who = app.logins.knows(&name).then(|| name.clone());
-        entry.device = connection.as_ref().map(|Extension(c)| device(c));
-        what.clone_into(&mut entry.what);
+        let entry = login_entry(&app, &connection, &name, kind, what);
+        // A wrong password says nothing about who has had the right one.
+        if kind == Deed::Login || !what.is_empty() {
+            app.halfway().remove(&whom(&entry));
+        }
         app.note(entry);
     };
     match check_password(&app, &connection, given.name, given.password, given.code).await {
@@ -455,6 +516,8 @@ async fn log_in(
             return Err(Failure(StatusCode::UNAUTHORIZED, "wrong name or password"));
         }
         Checked::NeedsCode => {
+            let entry = login_entry(&app, &connection, &name, Deed::Refused, "no code");
+            halfway(&app, entry);
             let text = "the code from the phone is needed";
             return Err(Failure(StatusCode::PRECONDITION_REQUIRED, text));
         }
@@ -462,11 +525,15 @@ async fn log_in(
             note(Deed::Refused, "code");
             return Err(Failure(StatusCode::UNAUTHORIZED, "wrong code"));
         }
+        Checked::Rest => {
+            note(Deed::Refused, "code");
+            return Err(Failure(StatusCode::LOCKED, "too many wrong codes"));
+        }
         Checked::TooMany => {
             return Err(Failure(StatusCode::TOO_MANY_REQUESTS, "too many attempts"));
         }
     }
-    let open = tokio::task::spawn_blocking(move || app.logins.open(&name));
+    let open = tokio::task::spawn_blocking(move || app.logins.open_as(&name, proof.as_ref()));
     let cookie = open.await.ok().and_then(Result::ok);
     let cookie = cookie.ok_or(INTERNAL)?;
     Ok(([(header::SET_COOKIE, cookie)], StatusCode::NO_CONTENT).into_response())
@@ -832,6 +899,7 @@ fn router(config: Config, place: Place, web: &FilePath) -> Result<(Router, Share
         reachable: !config.api.listen.ip().is_loopback(),
         login_queue: Arc::new(Semaphore::new(1)),
         logging_in: Mutex::default(),
+        halfway: Mutex::default(),
         live: Arc::new(Semaphore::new(MAX_LIVE)),
         index: Database::new(config.storage.recorder_db(), Index::open_read_only),
         people: Database::new(config.storage.known_db(), events::People::open_read_only),
@@ -3801,6 +3869,7 @@ mod tests {
         assert_eq!(log_in(None, "no").await.status, 401);
         assert_eq!(log_in(Some(&now(0)), "no").await.status, 401);
         assert_eq!(log_in(Some("12345"), "pw").await.status, 401);
+        assert!(f.app.halfway().is_empty());
         let code = now(0);
         let opened = log_in(Some(&code), "pw").await;
         assert_eq!(opened.status, 204);
@@ -3822,6 +3891,127 @@ mod tests {
         assert_eq!(f.send("DELETE", uri, &eva, "").await.status, 200);
         assert_eq!(log_in(None, "long enough").await.status, 204);
         assert_eq!(f.send("GET", "/metrics", &sent, "").await.status, 401);
+    }
+
+    /// What was done, as soon as there are so many entries.
+    async fn noted(f: &Fixture, count: usize) -> Vec<serde_json::Value> {
+        let path = f.app.config().storage.log_db();
+        for _ in 0..100 {
+            let all = events::Log::open(&path).and_then(|db| db.list(&[], None, 100));
+            let all = all.unwrap_or_default();
+            if all.len() >= count {
+                let shown = |e: &events::Entry| {
+                    json!([e.who, e.kind.name(), e.what, e.about, e.cameras, e.from_ms])
+                };
+                return all.iter().rev().map(shown).collect();
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("fewer than {count} entries");
+    }
+
+    #[tokio::test]
+    async fn watching_is_not_taken_for_a_download() {
+        let f = with_exports();
+        let app = f.app.clone();
+        std::thread::spawn(move || log::run(&app));
+        let kept = json!({ "camera": "cam", "title": "Gate", "name": "Parcel", "start_ms": T0, "end_ms": T0 + 9000 });
+        let file = |name: &str| f.dir.path().join("exports").join(name);
+        std::fs::write(file("1-cam.json"), kept.to_string()).unwrap();
+        std::fs::write(file("1-cam.mp4"), "video").unwrap();
+        let (from, to) = (T0 + 2000, T0 + 3500);
+        let clip = format!("/api/cameras/cam/clip.mp4?from={from}&to={to}");
+        let export = "/api/exports/1-cam/video.mp4";
+        // Made up numbers do not make a line each.
+        for uri in [
+            format!("{clip}&play=1"),
+            clip.clone(),
+            export.to_owned(),
+            format!("{export}?from=1"),
+            format!("{export}?from=2"),
+            format!("{export}?download=1&from=3"),
+            format!("{export}?download=1&from=4"),
+        ] {
+            assert_eq!(f.get(&uri).await.status, 200, "{uri}");
+        }
+        // Only a look at what could be taken over, and pauses.
+        let kind = [("content-type", "application/json")];
+        let look = json!({ "text": "cameras:\n  a:\n    ffmpeg:\n      inputs:\n        - path: rtsp://10.0.0.1/a\n          roles: [record]\n" })
+            .to_string();
+        let look = f.send("POST", "/api/settings/frigate", &kind, look).await;
+        assert_eq!(look.status, 200, "{}", look.body);
+        for mode in [
+            json!({ "quiet_until_ms": now_ms() + 60_000 }),
+            json!({ "quiet_until_ms": 0 }),
+            json!({ "away": true }),
+        ] {
+            let answer = f.send("PUT", "/api/mode", &kind, mode.to_string()).await;
+            assert_eq!(answer.status, 200, "{}", answer.body);
+        }
+        assert_eq!(
+            noted(&f, 7).await,
+            [
+                json!([null, "watched", "", "", ["cam"], null]),
+                json!([null, "saved", "", "", ["cam"], from]),
+                json!([null, "watched", "export", "Parcel", ["cam"], null]),
+                json!([null, "saved", "export", "Parcel", ["cam"], null]),
+                json!([null, "changed", "PUT mode", "paused", [], null]),
+                json!([null, "changed", "PUT mode", "resumed", [], null]),
+                json!([null, "changed", "PUT mode", "away", [], null]),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_right_password_without_a_code_is_noted() {
+        use base64::Engine;
+        let key = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP";
+        let f = Fixture::new(&format!("{}\ncode_key='{key}'", with_user()));
+        let app = f.app.clone();
+        std::thread::spawn(move || log::run(&app));
+        let kind = [("content-type", "application/json")];
+        let log_in = async |code: Option<String>| {
+            let given = json!({ "name": "eva", "password": "pw", "code": code }).to_string();
+            f.send("POST", "/api/login", &kind, given).await.status
+        };
+        let begun = || {
+            let all = f.app.halfway();
+            all.iter().map(|(k, e)| (k.clone(), e.start_ms)).next()
+        };
+        // The usual way is one line.
+        assert_eq!(log_in(None).await, 428);
+        let (whom, first) = begun().unwrap();
+        let code = code::code_at(&config::Secret::new(key), now_ms());
+        assert_eq!(log_in(code).await, 204);
+        give_up(&f.app, &whom, first);
+        // Here nothing follows.
+        assert_eq!(log_in(None).await, 428);
+        let (whom, second) = begun().unwrap();
+        give_up(&f.app, &whom, second);
+        give_up(&f.app, &whom, second);
+        for _ in 0..5 {
+            assert_eq!(log_in(Some("1".into())).await, 401);
+        }
+        assert_eq!(log_in(Some("1".into())).await, 423);
+        let basic = |password: &str| {
+            let both = base64::prelude::BASE64_STANDARD.encode(format!("eva:{password}"));
+            format!("Basic {both}")
+        };
+        for password in ["pw", "no"] {
+            let (sent, asked) = (basic(password), std::time::Instant::now());
+            let sent = [("authorization", sent.as_str())];
+            assert_eq!(f.send("GET", "/metrics", &sent, "").await.status, 401);
+            assert!(asked.elapsed() >= WRONG_COSTS, "{password}");
+        }
+        assert_eq!(
+            noted(&f, 4).await,
+            [
+                json!(["eva", "login", "", "", [], null]),
+                json!(["eva", "refused", "no code", "", [], null]),
+                json!(["eva", "refused", "code", "", [], null]),
+                json!(["eva", "refused", "", "", [], null]),
+            ]
+        );
     }
 
     #[tokio::test]

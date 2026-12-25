@@ -33,9 +33,14 @@ pub struct Pace(Arc<Mutex<Option<Instant>>>);
 impl Pace {
     /// When the next piece may be read.
     pub fn next(&self, now: Instant) -> Instant {
+        self.take(now, PIECE)
+    }
+
+    /// The same for a piece of another size.
+    pub fn take(&self, now: Instant, bytes: usize) -> Instant {
         let mut free = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let start = free.map_or(now, |free| free.max(now));
-        let takes = Duration::from_nanos(PIECE as u64 * 1_000_000_000 / SPEED);
+        let takes = Duration::from_nanos(bytes as u64 * 1_000_000_000 / SPEED);
         *free = Some(start + takes);
         start
     }

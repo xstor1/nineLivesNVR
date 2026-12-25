@@ -307,7 +307,8 @@ ends it everywhere else.
 **A code from the phone.** *Add a code* beside a person makes a stolen password useless: from then on the login also asks for six digits that an app
 on their phone shows. Scan the picture with Google Authenticator, 2FAS, the passwords of an iPhone or another app for such codes, and enter
 what it shows. If the phone is lost, somebody else who may change everything switches the code off. If there is nobody else, take the line
-`code_key` out of `settings.toml` in the directory for data on the server. The clock of the server has to be right. A program that asks for `/metrics`
+`code_key` out of `settings.toml` in the directory for data on the server. If *Who did what* says that somebody else had the right password, change the password
+as well. The clock of the server has to be right. A program that asks for `/metrics`
 with name and password needs a [key](#bookmarks-also-from-other-programs) instead.
 
 In `nvr.toml` it is `cameras = ["garden"]` below `role = "viewer"`. Messages and MQTT know nothing of this: whoever gets them
@@ -442,7 +443,7 @@ are `new`, `end`, `resumed` (somebody came back within ten minutes and the same 
 The page *System* shows processor, memory, disks, graphics card and every camera over the last day.
 It also shows in which half hours each camera lost packets. If some cameras lose them at the same times, it names them:
 what only they share, such as a switch or a wireless link, is then the first thing to look at.
-`http://localhost:8080/metrics` has the same for Prometheus; if there is a login, use it as `basic_auth`.
+`http://localhost:8080/metrics` has the same for Prometheus; if there is a login, use a [key](#bookmarks-also-from-other-programs) that may read, or a name and password as `basic_auth`. The latter does not work for people who need a code from the phone.
 
 ## When something does not work
 

@@ -19,16 +19,24 @@
     if (!has) void start();
   }
   async function start() {
-    offer = await offerCode(name).catch((e) => void (problem = sentence(e)));
+    const person = name;
+    try {
+      const made = await offerCode(person);
+      // The box may show somebody else by now.
+      if (name === person) offer = made;
+    } catch (e) {
+      if (name === person) problem = sentence(e);
+    }
   }
   async function act(change: () => Promise<General>, done: string) {
     if (busy) return;
+    const person = name;
     [busy, problem] = [true, ""];
     try {
       onchanged(await change(), done);
-      dialog?.close();
+      if (name === person) dialog?.close();
     } catch (e) {
-      problem = sentence(e);
+      if (name === person) problem = sentence(e);
     }
     busy = false;
   }

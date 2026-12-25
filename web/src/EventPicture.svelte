@@ -1,6 +1,6 @@
 <script lang="ts">
   /** The picture of an event. Under the pointer it shows what happened. */
-  import { clipUrl, type Found, thumbnailUrl } from "./api.ts";
+  import { type Found, previewUrl, thumbnailUrl } from "./api.ts";
   import { glance } from "./events.ts";
   import { previews } from "./previews.svelte.ts";
 
@@ -49,7 +49,7 @@
     <video
       class={{ shown }}
       style:object-position={place}
-      src={clipUrl(event.camera, ...part)}
+      src={previewUrl(event.camera, ...part)}
       muted
       autoplay
       loop
