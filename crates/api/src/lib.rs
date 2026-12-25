@@ -975,6 +975,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_detection_that_stopped_is_known_where_messages_are_made() {
+        let f = Fixture::new("");
+        let config = f.app.config();
+        assert!(notices::detection(&f.app, &config).await.is_none());
+        let mut events = Events::open(&config.storage.events_db()).unwrap();
+        let analyzer = events::AnalyzerStatus {
+            heartbeat_ms: T0,
+            error: Some("the card is gone".into()),
+            ..Default::default()
+        };
+        events.save_status(&analyzer, &[]).unwrap();
+        let (known, _) = notices::detection(&f.app, &config).await.unwrap();
+        assert_eq!(known, analyzer);
+        let without = Fixture::new("[detect]\nenabled=false");
+        Events::open(&without.app.config().storage.events_db()).unwrap();
+        let config = without.app.config();
+        assert!(notices::detection(&without.app, &config).await.is_none());
+    }
+
+    #[tokio::test]
     async fn the_computer_is_measured_only_for_those_who_may() {
         let f = Fixture::new("");
         let empty = f.get("/api/system?minutes=60").await;

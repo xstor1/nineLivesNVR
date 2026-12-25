@@ -29,7 +29,8 @@ ended. What it doubts is not sent, and what it recognises as something else coun
 minute: then the message goes out unchecked, because a burglar who stays is worse than a wrong message.
 
 **Failures are told, too**: a camera or the whole recording has not worked for two minutes, and works again. A recorder
-that does not run is one message, not one for each camera. If `nvr api` itself or the computer dies, nobody is told;
+that does not run is one message, not one for each camera. Added on 25 December 2026: the same for the detection, of all
+cameras or of one that is still recorded. Without it nothing else is ever told, and nobody would wonder. If `nvr api` itself or the computer dies, nobody is told;
 MQTT then says `offline`, which Home Assistant can watch.
 
 **MQTT publishes, but takes no orders.** `status`, `events`, and for each camera `recording`, `picture`, `last` and the

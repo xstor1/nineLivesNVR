@@ -194,6 +194,13 @@ first page, one field that finds everything, and a menu at the bottom of phones.
 Chromium and, except for the mouse, in Safari of an iPhone simulator. On a real phone it was not tried.
 [What was found](ux-review.md#the-second-look-23-december-2026).
 
+### A detection that stops
+
+Until now failures were told only for cameras and the recording. If the analysis stopped, for example because the driver of
+the card broke down, the phone stayed silent, as if nobody had come. Now this is told after two minutes as well, also for a
+single camera whose small stream fails while it is still recorded. A camera that is away is still one message. Tested with
+invented states, **not** with a card that breaks down.
+
 ### What other recorders can do
 
 On 23 December 2026 the documents of Frigate, UniFi Protect, Scrypted, Synology, Agent DVR and ZoneMinder were read for

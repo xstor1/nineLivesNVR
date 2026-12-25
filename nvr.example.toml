@@ -67,7 +67,7 @@ listen = "127.0.0.1:8080"
 # from = "22:00"            # only at these hours
 # to = "06:00"
 # timezone = "Europe/Prague"
-# troubles = true           # also when a camera or the recording fails
+# troubles = true           # also when a camera, the recording or detection fails
 # web = "http://192.168.1.5:8080"               # opened from the message
 
 # For Home Assistant and other programs.
