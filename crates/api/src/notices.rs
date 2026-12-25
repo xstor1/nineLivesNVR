@@ -1,5 +1,6 @@
 //! Watches what the other processes have stored and tells about it.
 
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -18,6 +19,8 @@ use crate::{HEARTBEAT_MS, Shared, now_ms};
 const LOOK: Duration = Duration::from_secs(1);
 /// Cameras need not be asked about as often.
 const STATUS_EVERY: u32 = 5;
+/// The longer side of a picture for a phone, in pixels.
+const SENT: u16 = 1024;
 /// Marked moments that wait until somebody looks.
 const MOST_MARKS: usize = 50;
 
@@ -185,13 +188,26 @@ pub async fn run(app: Shared) {
     }
 }
 
-/// Of whoever was seen at that moment. Without a picture it is still worth telling.
+/// Of whoever was seen at that moment, or else of the whole place. Without a picture it is still worth telling.
 async fn add_pictures(app: &Shared, messages: &mut [Message]) {
+    // Several people may hear about the same moment.
+    let mut scenes = HashMap::new();
     for message in messages.iter_mut().filter(|m| m.rule.picture) {
         if let Some(event) = message.event {
             let picture = app.events.query(move |db| db.thumbnail(event)).await;
             message.picture = picture.ok().flatten();
         }
+        let Some((camera, ms)) = message.scene.clone().filter(|_| message.picture.is_none()) else {
+            continue;
+        };
+        let scene = match scenes.entry((camera.clone(), ms)) {
+            Entry::Occupied(known) => known.into_mut(),
+            Entry::Vacant(place) => {
+                let taken = crate::picture::take(app, &camera, Some(ms), Some(SENT)).await;
+                place.insert(taken.ok().flatten())
+            }
+        };
+        message.picture.clone_from(scene);
     }
 }
 

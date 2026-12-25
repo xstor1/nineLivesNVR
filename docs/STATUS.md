@@ -274,6 +274,12 @@ the picture of whoever is seen there. The page was looked at with an imitated se
 Chromium, light and dark and on the width of a phone. A real Home Assistant marks a moment whenever this part changes. **Not
 tried with a real doorbell or alarm.**
 
+**Other programs get a picture of a camera**, of now or of any recorded moment. Tried with the card and three simulated cameras
+in 4K: the picture of now, 853 × 480, came after 0.2 s, and the longest of 18 asked for at once after 2.8 s. One of an earlier
+moment came after 0.4 to 0.6 s, from three seconds back. The card had 71 MB more in use at most than before, measured from
+outside with other programs on it. A real Home Assistant shows the picture whenever this part changes, there made by a stand-in
+for the analysis. **Not tried:** real cameras, many cameras for days, and cameras without detection.
+
 **What was worth knowing.** The model that describes events also chooses up to four of them for the first page
 ([decision](adr/0011-descriptions.md)). Tried with six lists of invented events and Qwen3-VL-4B on an RTX 2060 Super: 1.0 to
 2.2 s, no line that was not in the list, and the one person among 28 parked cars and cats was found. It repeats itself when

@@ -17,6 +17,7 @@ mod mode;
 mod notices;
 mod order;
 mod people;
+mod picture;
 mod playlist;
 mod question;
 mod seen;
@@ -75,6 +76,8 @@ struct App {
     place: Place,
     /// Held while somebody changes the cameras.
     changing: tokio::sync::Mutex<()>,
+    /// The analysis makes one picture at a time.
+    picture: tokio::sync::Mutex<()>,
     trials: Semaphore,
     logins: Logins,
     /// The network can ask, whatever the settings say since the start.
@@ -692,6 +695,7 @@ fn router(config: Config, place: Place, web: &FilePath) -> Result<(Router, Share
     let app = Arc::new(App {
         place,
         changing: tokio::sync::Mutex::default(),
+        picture: tokio::sync::Mutex::default(),
         trials: Semaphore::new(settings::MOST_TRIALS),
         logins: Logins::new(
             config.api.user.clone(),
@@ -792,6 +796,7 @@ fn router(config: Config, place: Place, web: &FilePath) -> Result<(Router, Share
         .route("/api/cameras/{camera}/playlist.m3u8", get(hls))
         .route("/api/cameras/{camera}/clip.mp4", get(clip::clip))
         .route("/api/cameras/{camera}/glimpse.mp4", get(glimpse))
+        .route("/api/cameras/{camera}/picture.jpg", get(picture::show))
         .route("/api/cameras/{camera}/segments/{file}", get(segment))
         .route("/api/cameras/{camera}/live", get(live_view))
         .route("/api/events", get(found::list))
@@ -2796,6 +2801,92 @@ mod tests {
         assert_eq!((made.0, &made.1["users"]), (200, &eva));
         assert!(!made.1.to_string().contains("argon"));
         assert_eq!(ask(&f, "GET", uri, json!(null)).await.0, 401);
+    }
+
+    /// Stands for the analysis: answers with these, one after another, and returns what
+    /// was asked.
+    fn draws(
+        f: &Fixture,
+        answers: Vec<&'static [u8]>,
+    ) -> tokio::task::JoinHandle<Vec<serde_json::Value>> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let socket = f.app.config().storage.pictures_socket();
+        let listener = tokio::net::UnixListener::bind(socket).unwrap();
+        tokio::spawn(async move {
+            let mut asked = Vec::new();
+            for answer in answers {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut question = Vec::new();
+                stream.read_to_end(&mut question).await.unwrap();
+                asked.push(serde_json::from_slice(&question).unwrap());
+                stream.write_all(answer).await.unwrap();
+            }
+            asked
+        })
+    }
+
+    #[tokio::test]
+    async fn a_picture_comes_from_the_analysis() {
+        use base64::Engine;
+        let yard = "[[camera]]\nname='yard'\nmain='rtsp://10.9.8.7/y'";
+        let f = Fixture::new(&format!("{}\n{yard}", with_user()));
+        let cookie = f.app.logins.open("eva").unwrap();
+        let cookie = cookie.split(';').next().unwrap();
+        let (ask, base) = (
+            [("content-type", "application/json"), ("cookie", cookie)],
+            "/api/cameras/cam/picture.jpg",
+        );
+        let wanted = json!({ "name": "wall", "reads": true, "cameras": ["cam"] }).to_string();
+        let made = f.send("POST", "/api/settings/keys", &ask, &wanted).await;
+        let made: serde_json::Value = serde_json::from_str(&made.body).unwrap();
+        let both = format!("anybody:{}", made["key"].as_str().unwrap());
+        let both = format!("Basic {}", base64::prelude::BASE64_STANDARD.encode(both));
+        let get = async |uri: &str| f.send("GET", uri, &[("authorization", &both)], "").await;
+
+        // The analysis does not run.
+        assert_eq!(get(base).await.status, 503);
+        let answers: Vec<&[u8]> = vec![
+            b"\xff\xd8now",
+            b"\xff\xd8then",
+            br#"{"error":null}"#,
+            br#"{"error":"broken"}"#,
+        ];
+        let asked = draws(&f, answers);
+        let now = get(base).await;
+        assert_eq!(
+            (now.status.as_u16(), &now.headers["content-type"]),
+            (200, &"image/jpeg".parse().unwrap())
+        );
+        assert!(now.body.ends_with("now"));
+        assert!(
+            get(&format!("{base}?at={T0}&size=640"))
+                .await
+                .body
+                .ends_with("then")
+        );
+        assert_eq!(get(&format!("{base}?at=5")).await.status, 404);
+        // The recording does not have the last seconds yet, so it is the picture of now.
+        let just_now = format!("{base}?at={}", now_ms() - 1000);
+        assert_eq!(get(&just_now).await.status, 503);
+        let later = format!("{base}?at={}", now_ms() + 3_600_000);
+        assert_eq!(get(&later).await.status, 404);
+        let asked = asked.await.unwrap();
+        assert_eq!(
+            asked[0],
+            json!({ "camera": "cam", "at": null, "size": 1280 })
+        );
+        assert_eq!(asked[1], json!({ "camera": "cam", "at": T0, "size": 640 }));
+        assert_eq!(asked[3]["at"], serde_json::Value::Null);
+
+        for (uri, status) in [
+            ("/api/cameras/yard/picture.jpg", 404),
+            ("/api/cameras/none/picture.jpg", 404),
+            ("/api/cameras/cam/picture.jpg?at=-1", 400),
+            ("/api/cameras/cam/picture.jpg?size=9000", 400),
+        ] {
+            assert_eq!(get(uri).await.status, status, "{uri}");
+        }
+        assert_eq!(f.send("GET", base, &[], "").await.status, 401);
     }
 
     #[tokio::test]

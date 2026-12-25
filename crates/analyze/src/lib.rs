@@ -20,6 +20,7 @@ mod detect;
 mod known;
 mod learn;
 mod motion;
+mod pictures;
 mod queue;
 mod sharp;
 mod state;
@@ -47,6 +48,7 @@ use crate::camera::{Eye, Input, Job, Look};
 use crate::describe::Describer;
 use crate::known::Observer;
 use crate::learn::Searching;
+use crate::pictures::Pictures;
 use crate::queue::{Slate, lock};
 use crate::sharp::Recording;
 use crate::state::{CameraState, State};
@@ -237,6 +239,7 @@ pub async fn run(config: Config, watch: Watch, every_picture: bool) -> Result<()
     let mut inputs = tokio::task::JoinSet::new();
     let mut thinking = None;
     let mut searching = None;
+    let mut pictures = None;
     let mut gives_up = false;
     let ending: Arc<AtomicBool> = Arc::default();
     let result = if cameras.is_empty() {
@@ -270,6 +273,11 @@ pub async fn run(config: Config, watch: Watch, every_picture: bool) -> Result<()
                     }
                 };
                 let recording = Arc::new(recording(&config, &cuda));
+                let socket = config.storage.pictures_socket();
+                match Pictures::start(socket, state.clone(), recording.clone()) {
+                    Ok(started) => pictures = Some(started),
+                    Err(e) => warn!("nobody can ask for pictures: {e:#}"),
+                }
                 if let Some(settings) = &config.describe {
                     let describer = Describer {
                         path: config.storage.events_db(),
@@ -397,6 +405,10 @@ pub async fn run(config: Config, watch: Watch, every_picture: bool) -> Result<()
     if let Some(mut searching) = searching {
         searching.stop();
         threads.append(&mut searching.threads);
+    }
+    if let Some(pictures) = pictures {
+        pictures.stop();
+        threads.push(pictures.thread);
     }
     for thread in threads {
         if !ends(&thread, until) {
@@ -567,16 +579,10 @@ impl<D: Detector> Mind<D> {
             return Ok(());
         }
         let raw = match look {
-            Some(look) if pictures => Some(Raw {
-                width: look.image.width,
-                height: look.image.height,
-                colour: look.image.colour,
-                stretch: look.stretch,
-                data: {
-                    let _busy = self.state.busy.start();
-                    look.image.download()?
-                },
-            }),
+            Some(look) if pictures => {
+                let _busy = self.state.busy.start();
+                Some(Raw::of(&look.image, look.stretch)?)
+            }
             _ => None,
         };
         let message = Message {

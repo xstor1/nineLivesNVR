@@ -14,6 +14,7 @@ import json
 import os
 import pathlib
 import secrets
+import socketserver
 import subprocess
 import sys
 import tempfile
@@ -30,6 +31,16 @@ IMAGES = {
 }
 # The smallest picture is enough, nobody looks at it.
 PICTURE = bytes.fromhex("ffd8ffe000104a46494600010100000100010000ffd9")
+# Home Assistant opens the picture of a camera, so this one is whole: a grey square.
+SCENE = bytes.fromhex(
+    "ffd8ffe000104a46494600010100004800480000ffc0000b080010001001011100ffc4001f00000105010101010101000000"
+    "00000000000102030405060708090a0bffc400b5100002010303020403050504040000017d01020300041105122131410613"
+    "516107227114328191a1082342b1c11552d1f02433627282090a161718191a25262728292a3435363738393a434445464748"
+    "494a535455565758595a636465666768696a737475767778797a838485868788898a92939495969798999aa2a3a4a5a6a7a8"
+    "a9aab2b3b4b5b6b7b8b9bac2c3c4c5c6c7c8c9cad2d3d4d5d6d7d8d9dae1e2e3e4e5e6e7e8e9eaf1f2f3f4f5f6f7f8f9faff"
+    "db0043000606060606060a06060a0e0a0a0a0e120e0e0e0e12171212121212171c1717171717171c1c1c1c1c1c1c1c222222"
+    "22222227272727272c2c2c2c2c2c2c2c2c2cffdd00040002ffda0008010100003f0028afffd028afffd9"
+)
 CAMERA = '[[camera]]\nname = "{0}"\ntitle = "{1}"\nmain = "rtsp://127.0.0.1:9/a"\nsub = "rtsp://127.0.0.1:9/b"\n'
 # As in docs/guide.md.
 MARKS = """
@@ -84,6 +95,14 @@ def nvr_api(path, data=None):
         return json.load(answer)
 
 
+class Analysis(socketserver.StreamRequestHandler):
+    """Stands for `nvr analyze`, which needs a graphics card."""
+
+    def handle(self):
+        self.rfile.read()
+        self.wfile.write(SCENE)
+
+
 class Phone(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         told.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
@@ -133,6 +152,20 @@ def add_broker(token):
     assert step["type"] == "create_entry", step
 
 
+def add_camera(token, key):
+    """The integration "Generic Camera", as docs/guide.md tells. Returns the last step."""
+    flows = "/api/config/config_entries/flow"
+    step = ask(flows, {"handler": "generic"}, token)
+    fields = {"still_image_url": f"{NVR}/api/cameras/attic/picture.jpg", "username": "nvr", "password": key}
+    more = {"framerate": 2, "verify_ssl": True, "authentication": "basic"}
+    # Where these belong differs from version to version.
+    nested = any(f["name"] == "advanced" for f in step["data_schema"])
+    step = ask(f"{flows}/{step['flow_id']}", fields | ({"advanced": more} if nested else more), token)
+    if step.get("step_id") != "user_confirm":
+        return step
+    return ask(f"{flows}/{step['flow_id']}", {step["data_schema"][0]["name"]: True}, token)
+
+
 def main():
     programs = pathlib.Path(sys.argv[1]).resolve()
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as work:
@@ -165,7 +198,7 @@ def main():
         nvr = start()
         try:
             wait(lambda: nvr_api("/api/session"), 20)
-            key = nvr_api("/api/settings/keys", {"name": "Home Assistant"})["key"]
+            key = nvr_api("/api/settings/keys", {"name": "Home Assistant", "reads": True})["key"]
         finally:
             nvr.kill()
             nvr.wait()
@@ -179,6 +212,8 @@ def main():
             add_broker(token)
 
             nvr = start()
+            analysis = socketserver.ThreadingUnixStreamServer(str(work / "data/pictures.sock"), Analysis)
+            threading.Thread(target=analysis.serve_forever, daemon=True).start()
 
             def states():
                 return {s["entity_id"]: s for s in ask("/api/states", token=token)}
@@ -223,6 +258,14 @@ def main():
             check("the phone is told", phone.get("title") == 'The "bell" rang at Front gate', told)
             check("with a picture of who is there", phone.get("picture") == base64.b64encode(PICTURE).decode(), told)
             check("and nothing else is told", len(told) == 1, told)
+            ask("/api/services/rest_command/nvr_bookmark", {"camera": "attic", "text": "Window"}, token)
+            wait(lambda: len(told) > 1, 10)
+            check("where nobody is seen, the picture is of the place", told[-1].get("picture") == base64.b64encode(SCENE).decode(), told)
+
+            step = add_camera(token, key)
+            check("Home Assistant takes the camera", step.get("type") == "create_entry", step)
+            camera = wait(lambda: next((s for s in states() if s.startswith("camera.")), None), 10)
+            check("and shows what it sees", camera and ask(f"/api/camera_proxy/{camera}", token=token) == SCENE, camera)
 
             def of(camera):
                 return [name for name in states() if camera in name]

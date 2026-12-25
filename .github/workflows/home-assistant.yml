@@ -8,6 +8,7 @@ on:
       - crates/api/src/bookmarks.rs
       - crates/api/src/keys.rs
       - crates/api/src/notices.rs
+      - crates/api/src/picture.rs
       - testbed/home-assistant.py
       - .github/workflows/home-assistant.yml
 permissions:

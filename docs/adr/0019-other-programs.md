@@ -18,7 +18,8 @@ ends after a day unless that is changed.
 neither: without the file there are no bookmarks, and if it cannot be read, everything is kept that could be marked. A bookmark
 does not keep a recording for ever. That would let a program fill the disk. For ever is what exports are for.
 
-**A program has a key of its own**, 256 random bits, sent as `Authorization: Bearer nvr_…`. It is shown once. The file
+**A program has a key of its own**, 256 random bits, sent as `Authorization: Bearer nvr_…` or, for programs that
+know only names and passwords, as the password beside any name. It is shown once. The file
 `keys.json` has only its digest. By itself a key can do one thing, add bookmarks, for all cameras or for some. If it is allowed,
 it also reads what a person sees who only watches. No key changes settings, deletes anything or sees other keys. What is new
 in the program is forbidden to keys until somebody lists it.
@@ -30,9 +31,13 @@ and cannot send a header needs something between, such as Home Assistant.
 bookmark longer. A bell is pressed three times, and a sensor reports for as long as it is on.
 
 **A rule for messages can tell about bookmarks of programs**, if somebody switches that on. The picture is the one of an event
-at the same time and place, because whoever rings has usually been seen on the way. Nothing is decoded for it and nobody waits
-for it. The other way was a picture from go2rtc, which would need its part that runs ffmpeg. All parts that run other programs are
-switched off (`MODULES` in `crates/api/src/live.rs`). So where nothing is detected, the message has no picture.
+at the same time and place, because whoever rings has usually been seen on the way. Without one it shows the whole place.
+
+**The analysis makes pictures when somebody asks**, `GET /api/cameras/NAME/picture.jpg`, on a socket of its own beside the one for
+[questions](0010-search.md). What a camera sees now is the next picture of the small stream, which is decoded anyway. Of an
+earlier moment the recording is decoded, by the same code that cuts out plates, one picture at a time. Nothing is made in
+advance. go2rtc could do the first of these as well, but only with its part that runs ffmpeg, and all parts that run other
+programs are switched off. The price is that there is no picture while the analysis does not run.
 
 ## Consequences
 

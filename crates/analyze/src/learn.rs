@@ -245,7 +245,7 @@ impl Learner {
 }
 
 /// Only processes of the same user can open it.
-fn listen(path: &Path) -> Result<UnixListener> {
+pub(crate) fn listen(path: &Path) -> Result<UnixListener> {
     // Left over after a crash. The lock file ensures that nobody uses it.
     let _ = std::fs::remove_file(path);
     let listener =
