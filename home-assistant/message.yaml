@@ -101,18 +101,18 @@ variables:
   event: "{{ trigger.payload_json.event }}"
   # Only to be shown. Home Assistant makes a number of the title "1", so nothing is compared with it.
   camera: "{{ trigger.payload_json.camera_title or trigger.payload_json.event.camera }}"
-  # Zones it has just come into, and those before them.
-  entered: "{{ event.zones if type == 'new' else trigger.payload_json.entered | default([]) }}"
-  before: "{{ event.zones[:event.zones | count - entered | count] }}"
   doubted: "{{ event.description is mapping and not event.description.confirmed }}"
-  # Whether this is the moment to tell: when it begins, when it comes into a zone, when it turns out
-  # to be something that is wanted, or when it moves again after nobody was believed to be there.
+  # Whether it matters now and did not at any time before, for example because it was taken for a
+  # dog or has just come into a zone. Or it moves again after nobody was believed to be there.
   first: >-
-    {{ (type == 'new' and not wanted_zones)
-       or (type in ['new', 'entered'] and entered | select('in', wanted_zones) | list | count > 0
-           and before | select('in', wanted_zones) | list | count == 0)
-       or (type == 'changed' and trigger.payload_json.was not in wanted_objects)
-       or (type == 'resumed' and doubted) }}
+    {% set ns = namespace(now=false, before=false) %}
+    {% for e in [event] + trigger.payload_json.earlier | default([]) %}
+      {% if e.object in wanted_objects
+         and (not wanted_zones or e.zones | select('in', wanted_zones) | list | count > 0) %}
+        {% if loop.first %}{% set ns.now = true %}{% else %}{% set ns.before = true %}{% endif %}
+      {% endif %}
+    {% endfor %}
+    {{ ns.now and (not ns.before or (type == 'resumed' and doubted)) }}
   is_false: >-
     {{ type == 'described' and (event.object not in wanted_objects
        or doubted) }}
@@ -163,7 +163,7 @@ actions:
       # The same tag replaces the message. Android and iOS call the rest by different names.
       details: >-
         {% set d = {'tag': 'ninelives-' ~ event.id, 'group': 'ninelives-' ~ event.camera,
-          'alert_once': true, 'ttl': 0, 'priority': 'high',
+          'alert_once': not first, 'ttl': 0, 'priority': 'high',
           'push': {'interruption-level': 'active' if first else 'passive'}} %}
         {% if picture %}{% set d = dict(d, image=picture) %}{% endif %}
         {% if link %}{% set d = dict(d, url=link, clickAction=link) %}{% endif %}

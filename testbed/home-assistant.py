@@ -372,7 +372,11 @@ def main():
             pretend("kind", number, "person")
             right, last, data = push(3)
             check("until it turns out to be somebody", right and last.get("title") == "Person at Front gate", pushed)
-            check("with a sound", data["push"]["interruption-level"] == "active", data)
+            check("with a sound", data["push"]["interruption-level"] == "active" and not data["alert_once"], data)
+            for name in ("dog", "person"):
+                pretend("kind", number, name)
+                time.sleep(3)
+            check("and not again when the detection wavers", push(3)[0], pushed)
             pretend("say", number, "Nobody.", "no")
             check("a doubt changes nothing if it shall not", push(3)[0], pushed)
             pretend("back", number)
