@@ -261,6 +261,15 @@ security cameras.
 The language model is now told which kinds there are. Before, it called most dogs and cats people, and only the words of its
 description saved the events. It names 121 of 182 things rightly instead of 58.
 
+### An update that goes wrong
+
+Until now `install.sh` looked only whether the web answered. If the recorder of a new version had not started, it would have
+said that all is well, and nothing would have been recorded. Now it asks the recorder. If that does not run, or no camera is
+recorded although some were before, the version from before comes back with its databases, and the script says so.
+
+GitHub tries this at every change, with a version that ruins its database and gives up, and with both ways in which Docker
+stores images. **Not tested:** with real cameras, and with a version whose web alone does not work.
+
 ### Gaps in recordings
 
 In six hours on 23 December 2026, 258 gaps longer than 0.3 s with 316 s in all were in the index for one of the 16 real

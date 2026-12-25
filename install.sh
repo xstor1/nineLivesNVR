@@ -536,7 +536,7 @@ forget_version() {
 # Starts everything and waits until it does what it did before. Otherwise "problem" says
 # what is missing.
 start() {
-  local since now end
+  local since now end container
   problem="The containers could not be started."
   "${compose[@]}" up -d --remove-orphans >>"$log" 2>&1 || return 1
   since=$(date +%s)
@@ -546,6 +546,9 @@ start() {
       problem="The web does not answer on port $port."
     elif ! now=$(recorded --since "$since"); then
       problem="The recorder does not run."
+      # Nothing is recorded meanwhile, so what ends again and again gets no more time.
+      container=$("${compose[@]}" ps -aq record 2>>"$log" | head -n 1) || true
+      [ "$("${docker[@]}" inspect -f '{{.RestartCount}}' "$container" 2>/dev/null || echo 0)" -lt 4 ] || return 1
     elif [ "$was" -gt 0 ] && [ "$now" -eq 0 ]; then
       problem="No camera is being recorded, and before it were $was."
     else

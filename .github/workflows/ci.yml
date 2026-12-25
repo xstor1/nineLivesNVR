@@ -104,8 +104,12 @@ jobs:
           exec nvr "$@"
           X
           sed -i '0,/^ENTRYPOINT \["nvr"\]/s//COPY testbed\/broken.sh \/broken.sh\nENTRYPOINT ["sh", "\/broken.sh"]/' Dockerfile
+          begun=$SECONDS
           if ./install.sh --yes > output 2>&1; then cat output; echo "it said nothing"; exit 1; fi
           cat output
+          # Nothing is recorded meanwhile, so it must not wait for long.
+          echo "$((SECONDS - begun)) s with building"
+          test "$((SECONDS - begun))" -lt 60
           grep "the version from before it runs again" output
           test "$(docker image inspect -f '{{.Id}}' nvr:local)" = "$before"
           curl -fsS -b cookies http://127.0.0.1:8080/api/cameras | grep '"running":true'
