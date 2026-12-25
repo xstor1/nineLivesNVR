@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Tries how install.sh brings settings back from the copy beside the recordings: parts of
 # the script with made-up directories, without Docker, a card or root. Linux only.
+#
+# What `part` sets and replaces is used by install.sh, which shellcheck cannot see here.
+# shellcheck disable=SC2030,SC2031,SC2034,SC2329
 set -Eeuo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -55,8 +58,11 @@ place "a new disk for the system"
 ANSWER=y CARD=8192 part restore
 grep -q "NVR_RECORDINGS='$disk/recordings'" .env.new || wrong "it did not find the disk"
 same "$(cat data/known.db)" "old names"
-[ ! -e data/known.before.db ] && [ ! -e data/complete ] && [ ! -e data/.unfinished ] || wrong "too much was brought back"
-grep -q '^DETECTOR=rfdetr-m$' .env.new && grep -q '^DESCRIBER=medium$' .env.new || wrong "other models"
+for name in known.before.db complete .unfinished; do
+  [ ! -e "data/$name" ] || wrong "$name was brought back"
+done
+grep -q '^DETECTOR=rfdetr-m$' .env.new || wrong "another model to detect with"
+grep -q '^DESCRIBER=medium$' .env.new || wrong "another model to describe with"
 same "$(stat -c %a nvr.toml.new .env.new data/known.db | sort -u)" 600
 
 place "a smaller card and other wishes"
@@ -87,7 +93,8 @@ place "yes at first, then no"
 ANSWER=y part restore
 rm -f nvr.toml.new .env.new
 ANSWER=n part restore
-[ ! -e data/known.db ] && [ "$(cat data.before-*/known.db)" = "old names" ] || wrong "two installations are mixed"
+[ ! -e data/known.db ] || wrong "two installations are mixed"
+same "$(cat data.before-*/known.db)" "old names"
 [ -f "$copy/nvr.toml" ] || wrong "the copy is gone"
 
 place "a disk that is full, as it should be"
@@ -132,7 +139,8 @@ printf 'COMPOSE_PROFILES=\n' >.env && : >"$work/questions"
 CARD=8192 part change_settings
 printf '[detect]\nenabled = false\n' >nvr.toml
 ANSWER=y CARD=8192 part change_settings
-grep -q '^COMPOSE_PROFILES=$' .env && [ ! -s "$work/questions" ] || wrong "somebody wants to record only"
+grep -q '^COMPOSE_PROFILES=$' .env || wrong "somebody wants to record only"
+[ ! -s "$work/questions" ] || wrong "it asks although somebody wants to record only"
 
 place "the models are remembered"
 mkdir data && printf 'DETECTOR=rfdetr-m\n' >.env
