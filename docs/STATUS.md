@@ -472,6 +472,9 @@ in H.264 and in H.265 with sound.
 [docs/api.md](api.md) describes what other programs can ask for. A test compares its examples with the answers, and looks
 whether an address is missing.
 
+On 25 December 2026 the bell of a camera and what else it notices itself were added, as events that can start an automation. The bell
+is a program that behaves like a camera. **Not tested:** a real doorbell.
+
 ### A second review
 
 Several language models read the whole code again on 24 December 2026 for security, speed and mistakes, and others tried to

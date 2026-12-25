@@ -26,6 +26,9 @@ pub enum OwnEvent {
     Covered,
 }
 
+/// Who has marked such a moment, for people.
+pub const OWN_EVENT_SOURCE: &str = "the camera";
+
 impl OwnEvent {
     /// What the moment is called.
     pub fn text(self) -> &'static str {

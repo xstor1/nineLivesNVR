@@ -9,7 +9,10 @@ on:
       - crates/api/src/keys.rs
       - crates/api/src/live.rs
       - crates/api/src/notices.rs
+      - crates/api/src/own_events.rs
       - crates/api/src/picture.rs
+      - crates/onvif/**
+      - testbed/camera/onvif.py
       - testbed/home-assistant.py
       - .github/workflows/home-assistant.yml
 permissions:

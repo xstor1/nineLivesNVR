@@ -147,6 +147,9 @@ pub async fn run(app: Shared) {
         let mode = app.mode.now();
         // Before the events: if those cannot be read, a bell still rings.
         if !marks.is_empty() {
+            if let Some(link) = &link {
+                link.marked(&config, &marks);
+            }
             let told = {
                 let mut memory = memory.lock().unwrap_or_else(PoisonError::into_inner);
                 let (follower, rules) = &mut *memory;

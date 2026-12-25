@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use config::{OwnEvent, OwnEvents};
+use config::{OWN_EVENT_SOURCE, OwnEvent, OwnEvents};
 use events::{Bookmark, LONGEST_BOOKMARK_MS};
 use onvif::{Device, Told};
 use serde::Serialize;
@@ -20,8 +20,6 @@ use tracing::{info, warn};
 use crate::bookmarks::{self, AGAIN_MS};
 use crate::{Shared, now_ms};
 
-/// Who told it, for people.
-const SOURCE: &str = "the camera";
 /// A camera that answers at once although it has nothing is not asked without a pause.
 const PACE: Duration = Duration::from_millis(500);
 /// Somebody may ring as soon as the camera is back.
@@ -235,7 +233,7 @@ impl Ear {
                     start_ms,
                     end_ms,
                     text: what.text().into(),
-                    source: Some(SOURCE.into()),
+                    source: Some(OWN_EVENT_SOURCE.into()),
                 };
                 if self.marks.blocking_send(mark).is_err() {
                     return Ok(());

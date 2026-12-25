@@ -27,7 +27,7 @@ pub use detect::{CameraDetect, Detect, Ignored, Object, Polygon, Zone};
 pub use general::General;
 pub use keep::{Keep, KeepRules, Keeping};
 pub use notify::{Alive, Format, Mqtt, Notify, When};
-pub use own_events::{OwnEvent, OwnEvents};
+pub use own_events::{OWN_EVENT_SOURCE, OwnEvent, OwnEvents};
 pub use watch::Watch;
 
 use general::{Files, laid_over};

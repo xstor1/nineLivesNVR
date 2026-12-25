@@ -4,8 +4,9 @@
     cargo build -p nvr && cargo build -p events --example pretend
     testbed/home-assistant.py target/debug
 
-Needs Docker and the ports 1883, 8123, 18080 and 18081. It makes containers of its own and
-removes them at the end. No camera is contacted: what is seen is written by `pretend`.
+Needs Docker and the ports 1883, 8123, 18080, 18081 and 18082. It makes containers of its own and
+removes them at the end. No camera is contacted: what is seen is written by `pretend`, and
+the bell is that of `camera/onvif.py`.
 """
 
 import base64
@@ -44,6 +45,7 @@ SCENE = bytes.fromhex(
     "22222227272727272c2c2c2c2c2c2c2c2c2cffdd00040002ffda0008010100003f0028afffd028afffd9"
 )
 CAMERA = '[[camera]]\nname = "{0}"\ntitle = "{1}"\nmain = "rtsp://127.0.0.1:9/a"\nsub = "rtsp://127.0.0.1:9/b"\n'
+BELL = 'own_events = ["doorbell", "person"]\nown_events_port = 18082\n'
 # As in docs/guide.md.
 MARKS = """
 rest_command:
@@ -201,7 +203,8 @@ def main():
         )
         settings += PHONE
         threading.Thread(target=http.server.HTTPServer(("127.0.0.1", 18081), Phone).serve_forever, daemon=True).start()
-        cameras = CAMERA.format("gate", "Front gate") + CAMERA.format("attic", "Attic") + "sound = true\n"
+        gate = CAMERA.format("gate", "Front gate") + BELL
+        cameras = gate + CAMERA.format("attic", "Attic") + "sound = true\n"
         (work / "nvr.toml").write_text(settings + cameras)
         events = str(work / "data/events.db")
 
@@ -225,6 +228,7 @@ def main():
         container("try-go2rtc", "-v", f"{work}/go2rtc.yaml:/config/go2rtc.yaml:ro", IMAGES["go2rtc"])
         container("try-home", "-v", f"{work}/home:/config", IMAGES["home"])
         nvr = None
+        bell = subprocess.Popen([sys.executable, pathlib.Path(__file__).parent / "camera/onvif.py", "18082"])
         try:
             token = log_in()
             print("Home Assistant", ask("/api/config", token=token)["version"])
@@ -281,6 +285,17 @@ def main():
             wait(lambda: len(told) > 1, 10)
             check("where nobody is seen, the picture is of the place", told[-1].get("picture") == base64.b64encode(SCENE).decode(), told)
 
+            def press(word):
+                urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:18082/{word}", method="PUT"), timeout=5).close()
+
+            for word, name, kind in (("ring", "doorbell", "ring"), ("person", "noticed_by_the_camera", "person")):
+                name = f"event.front_gate_{name}"
+                before = states().get(name)
+                check(f"{name} is there and nothing has happened", before and before["state"] == "unknown", before)
+                press(word)
+                said, seen = state(name)
+                check("the camera tells and Home Assistant hears it", said and seen["attributes"].get("event_type") == kind, seen)
+
             step = add_camera(token, key)
             check("Home Assistant takes the camera", step.get("type") == "create_entry", step)
             camera = wait(lambda: next((s for s in states() if s.startswith("camera.")), None), 10)
@@ -311,7 +326,6 @@ def main():
                 return [name for name in states() if camera in name]
 
             # The page saves cameras in this file.
-            gate = CAMERA.format("gate", "Front gate")
             (work / "data/cameras.toml").write_text(cameras + CAMERA.format("cellar", "Cellar"))
             check("a new camera appears", wait(lambda: of("cellar"), 40))
             (work / "data/cameras.toml").write_text(cameras)
@@ -330,6 +344,7 @@ def main():
             bad = [l for l in (log.stdout + log.stderr).splitlines() if "mqtt" in l and ("ERROR" in l or "WARNING" in l)]
             check("Home Assistant complains about nothing", not bad, bad[:5])
         finally:
+            bell.kill()
             if nvr:
                 nvr.kill()
             subprocess.run(["docker", "rm", "-f", "try-home", "try-broker", "try-go2rtc"], capture_output=True, check=False)

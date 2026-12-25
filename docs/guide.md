@@ -363,17 +363,22 @@ Not every camera calls things by the usual names. If something does not arrive t
 
 Enter your broker in *Settings → Notifications → MQTT*. Home Assistant with the MQTT integration then finds every camera:
 whether it records, whether it may be covered, whether somebody is there, and the last event as a picture and in words. It also learns whether somebody
-is at home. A camera that you remove goes away there as well. For other programs, below the topic you have chosen:
+is at home. If you have chosen [what a camera notices itself](#what-cameras-notice-themselves), it has a *Doorbell* and
+*Noticed by the camera* there, which can start an automation. As with bookmarks, a second ring within 30 seconds is not told again.
+A camera that you remove goes away there as well. For other programs, below the topic you have chosen:
 
 | topic | |
 |---|---|
 | `status` | `online` or `offline`, also after a crash |
 | `mode` | `home` or `away` |
 | `events` | JSON, see below |
+| `bookmarks` | JSON for each moment that a camera or another program has marked: `{ "camera_title": "…", "bookmark": { "camera": "gate", "text": "Doorbell", … } }` |
 | `CAMERA/recording` | `ON` or `OFF` |
 | `CAMERA/unusual` | `ON` if it may be covered or turned, otherwise `OFF` |
 | `CAMERA/person`, `CAMERA/car`, … | how many are there now |
 | `CAMERA/picture` | JPEG of the last event |
+| `CAMERA/doorbell` | `{ "event_type": "ring", "start_ms": … }` whenever the bell of the camera rings |
+| `CAMERA/noticed` | the same with `person`, `motion`, `input`, … whenever the camera itself notices something else |
 | `CAMERA/last` | JSON: `text` (the description, or the kind of object until there is one), `object`, `start_ms`, `zones`, `person`, `plate` |
 
 An event is `{ "type": "…", "camera_title": "…", "event": { "id": 7, "camera": "gate", "object": "person", … } }`. The types
