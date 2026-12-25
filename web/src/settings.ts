@@ -30,6 +30,8 @@ export interface Values {
   search?: { enabled?: boolean };
   recognise?: { plates?: boolean; faces?: boolean };
   describe?: { enabled?: boolean; server?: string; model?: string };
+  /** Of the address only where it leads. */
+  alive?: { enabled?: boolean; host?: string };
   /** Of the password only that there is one. */
   mqtt?: { enabled?: boolean; server?: string; username?: string; password?: true; topic?: string; discovery?: boolean };
 }
@@ -46,6 +48,8 @@ export interface General {
     /** What became of the last message, by name. */
     sent: Record<string, { time_ms: number; error: string | null } | undefined>;
     mqtt: { connected: boolean; error: string | null } | null;
+    /** The last sign of life, and why there is none now. */
+    alive: { time_ms: number | null; error: string | null };
   };
   /** `cameras` are the only ones a viewer sees, `null` stands for all. */
   users: { name: string; role: "admin" | "viewer"; cameras: string[] | null }[];
@@ -79,6 +83,9 @@ export interface GeneralForm {
   describe: boolean;
   server: string;
   model: string;
+  alive: boolean;
+  /** Empty means that the known one stays. */
+  aliveUrl: string;
   mqtt: boolean;
   broker: string;
   mqttUser: string;
@@ -94,7 +101,7 @@ export const daysText = (keep: Keep | null | undefined): string =>
   keep === undefined || keep === null || keep === "auto" ? "" : String(keep);
 
 export function formOfGeneral({ values, defaults }: General): GeneralForm {
-  const { storage = {}, detect = {}, search = {}, recognise = {}, describe = {}, mqtt = {} } = values;
+  const { storage = {}, detect = {}, search = {}, recognise = {}, describe = {}, alive = {}, mqtt = {} } = values;
   const text = (value: number | undefined, usual: number) => String(value ?? usual);
   return {
     keep: daysText(storage.keep_days),
@@ -118,6 +125,8 @@ export function formOfGeneral({ values, defaults }: General): GeneralForm {
     describe: (describe.enabled ?? true) && Boolean(describe.server),
     server: describe.server ?? "",
     model: describe.model ?? "",
+    alive: (alive.enabled ?? true) && Boolean(alive.host),
+    aliveUrl: "",
     mqtt: (mqtt.enabled ?? true) && Boolean(mqtt.server),
     broker: mqtt.server ?? "",
     mqttUser: mqtt.username ?? "",
@@ -131,7 +140,7 @@ export function formOfGeneral({ values, defaults }: General): GeneralForm {
 export const read = (text: string): number => (text.trim() === "" ? NaN : Number(text.trim().replace(",", ".")));
 
 /** Why this cannot be saved, or nothing. */
-export function wrongIn(form: GeneralForm): string | undefined {
+export function wrongIn(form: GeneralForm, general?: General): string | undefined {
   const amounts: [string, string, number, number, boolean][] = [
     ["The days for recordings", form.keep, 0, 36500, true],
     ["The days for motion", form.motion, 0.01, 36500, true],
@@ -152,6 +161,7 @@ export function wrongIn(form: GeneralForm): string | undefined {
   }
   if (form.detect && !form.objects.length) return "Choose at least one thing to look for, or turn detection off.";
   if (form.describe && !form.server.trim()) return "Enter the address of the language model, or turn descriptions off.";
+  if (form.alive && !form.aliveUrl.trim() && !general?.values.alive?.host) return "Enter the address for the sign of life, or turn it off.";
   if (form.mqtt && !form.broker.trim()) return "Enter the address of the MQTT broker, or turn MQTT off.";
   return undefined;
 }
@@ -195,6 +205,8 @@ export function patchOfGeneral(form: GeneralForm, general: General): Patch {
   const text = (value: string) => value.trim() || null;
   set("describe", "server", "server", text);
   set("describe", "model", "model", text);
+  set("alive", "enabled", "alive", (on) => on);
+  set("alive", "url", "aliveUrl", text);
   set("mqtt", "enabled", "mqtt", (on) => on);
   set("mqtt", "server", "broker", text);
   set("mqtt", "username", "mqttUser", text);

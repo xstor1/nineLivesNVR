@@ -201,6 +201,12 @@ the card broke down, the phone stayed silent, as if nobody had come. Now this is
 single camera whose small stream fails while it is still recorded. A camera that is away is still one message. Tested with
 invented states, **not** with a card that breaks down.
 
+### A server that is gone
+
+A computer without power or internet cannot send a message about it. It can now ask for an address every minute while recording
+works, and a service elsewhere tells when that stops. Tested with a server of our own, that it is asked only while something is
+recorded. **Not tested** with healthchecks.io, Uptime Kuma or a real power cut.
+
 ### What other recorders can do
 
 On 23 December 2026 the documents of Frigate, UniFi Protect, Scrypted, Synology, Agent DVR and ZoneMinder were read for

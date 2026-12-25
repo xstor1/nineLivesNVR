@@ -243,45 +243,56 @@ impl Sender {
                 }
             }
         };
-        match answer {
-            Ok(answer) => match answer.status().as_u16() {
-                200..=299 => Ok(()),
-                status => Err(Refused {
-                    text: match status {
-                        401 | 403 => format!("the server refuses the token ({status})"),
-                        404 => "the server does not know this address (404)".into(),
-                        413 => "the message is too large for the server (413)".into(),
-                        429 => "the server got too many messages (429)".into(),
-                        _ => format!("the server answered {status}"),
-                    },
-                    again: match status {
-                        300..=428 => Again::Never,
-                        429 | 502..=504 => Again::Later,
-                        _ => Again::Briefly,
-                    },
-                }),
-            },
-            // The error of the library may contain the address, which is a secret.
-            Err(e) => Err(Refused {
-                again: match e {
-                    // It has got the message and may only be slow with it, such as a
-                    // home automation that speaks before it answers.
-                    ureq::Error::Timeout(ureq::Timeout::RecvResponse | ureq::Timeout::RecvBody) => {
-                        Again::Briefly
-                    }
-                    _ => Again::Later,
+        judged(answer)
+    }
+
+    /// Tells a service that watches from outside that all is well.
+    pub fn alive(&self, url: &Secret) -> Result<(), String> {
+        judged(self.agent.get(url.reveal()).call()).map_err(|r| r.text)
+    }
+}
+
+type Answer = ureq::http::Response<ureq::Body>;
+
+fn judged(answer: Result<Answer, ureq::Error>) -> Result<(), Refused> {
+    match answer {
+        Ok(answer) => match answer.status().as_u16() {
+            200..=299 => Ok(()),
+            status => Err(Refused {
+                text: match status {
+                    401 | 403 => format!("the server refuses the token ({status})"),
+                    404 => "the server does not know this address (404)".into(),
+                    413 => "the message is too large for the server (413)".into(),
+                    429 => "the server got too many messages (429)".into(),
+                    _ => format!("the server answered {status}"),
                 },
-                text: match e {
-                    ureq::Error::HostNotFound => "there is no server with this name",
-                    ureq::Error::Timeout(_) => "the server does not answer",
-                    ureq::Error::Rustls(_) | ureq::Error::Tls(_) => {
-                        "the certificate of the server is not trusted"
-                    }
-                    _ => "the server cannot be reached",
-                }
-                .into(),
+                again: match status {
+                    300..=428 => Again::Never,
+                    429 | 502..=504 => Again::Later,
+                    _ => Again::Briefly,
+                },
             }),
-        }
+        },
+        // The error of the library may contain the address, which is a secret.
+        Err(e) => Err(Refused {
+            again: match e {
+                // It has got the message and may only be slow with it, such as a
+                // home automation that speaks before it answers.
+                ureq::Error::Timeout(ureq::Timeout::RecvResponse | ureq::Timeout::RecvBody) => {
+                    Again::Briefly
+                }
+                _ => Again::Later,
+            },
+            text: match e {
+                ureq::Error::HostNotFound => "there is no server with this name",
+                ureq::Error::Timeout(_) => "the server does not answer",
+                ureq::Error::Rustls(_) | ureq::Error::Tls(_) => {
+                    "the certificate of the server is not trusted"
+                }
+                _ => "the server cannot be reached",
+            }
+            .into(),
+        }),
     }
 }
 
@@ -388,6 +399,22 @@ mod tests {
             picture: Some(vec![0xff, 0xd8, 1, 2]),
             ..crate::trial(&rule)
         }
+    }
+
+    #[test]
+    fn a_sign_of_life_is_only_a_question_for_an_address() {
+        let (port, server) = server(&["200 OK", "404 Not Found"]);
+        let sender = Sender::default();
+        let url = rule(port, "").url;
+        assert_eq!(sender.alive(&url), Ok(()));
+        let error = sender.alive(&url).unwrap_err();
+        assert!(
+            error.contains("404") && !error.contains("hunter2"),
+            "{error}"
+        );
+        let request = String::from_utf8(server.join().unwrap().remove(0)).unwrap();
+        assert!(request.starts_with("GET /hunter2 HTTP/1.1"), "{request}");
+        assert_eq!(sender.fates(), json!({}));
     }
 
     #[test]

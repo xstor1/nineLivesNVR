@@ -10,7 +10,7 @@ const general = (values: General["values"]): General => ({
     mqtt: { topic: "ninelives" },
   },
   messages: [],
-  notices: { sent: {}, mqtt: null },
+  notices: { sent: {}, mqtt: null, alive: { time_ms: null, error: null } },
   users: [],
   detects: true,
   fixed: { recordings: "/r", data: "/d", exports: null, listen: "", https: false },
@@ -49,6 +49,18 @@ test("days are explained", () => {
   assert.match(text("", "", "30"), /with events are overwritten last, for 30 days/);
   assert.match(text("7", "1", "30"), /for 7 days, less if .* with events stay for 30 days\.$/);
   assert.match(text("0", "", "1"), /ten minutes\. Those with events stay for 1 day\./);
+});
+
+test("the address for the sign of life stays unless there is a new one", () => {
+  const none = general({});
+  const empty = { ...formOfGeneral(none), alive: true };
+  assert.match(wrongIn(empty, none) ?? "", /sign of life/);
+  assert.deepEqual(patchOfGeneral({ ...empty, aliveUrl: " https://hc-ping.com/x " }, none), { alive: { enabled: true, url: "https://hc-ping.com/x" } });
+  const g = general({ alive: { host: "hc-ping.com" } });
+  const form = formOfGeneral(g);
+  assert.equal(form.alive, true);
+  assert.equal(wrongIn(form, g), undefined);
+  assert.deepEqual(patchOfGeneral({ ...form, alive: false }, g), { alive: { enabled: false } });
 });
 
 test("the password of MQTT stays unless there is a new one or nobody to log in", () => {

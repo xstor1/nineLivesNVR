@@ -19,6 +19,7 @@
   import { days, many, size } from "./storage.ts";
   import Switch from "./Switch.svelte";
   import { getTheme, setTheme, THEMES } from "./theme.ts";
+  import { clock } from "./time.ts";
 
   interface Props {
     overview: Overview;
@@ -77,7 +78,7 @@
 
   async function save() {
     if (!form || busy) return;
-    problem = wrongIn(form) ?? "";
+    problem = wrongIn(form, general) ?? "";
     if (problem) return;
     busy = true;
     try {
@@ -454,6 +455,38 @@
         {@render amount("Events stay in the list for", "days", "known", "With their picture and description, even when the recording is gone. At least as long as recordings with events.")}
       </section>
     {:else if open === "notifications"}
+      <section class="card">
+        <div class="title">
+          <div>
+            <h2>If this server is gone</h2>
+            <p class="small mute">
+              Without power or internet it cannot tell you anything. So it gives a sign of life every minute while recording works, and a service
+              elsewhere tells you when that stops.
+            </p>
+          </div>
+          <Switch on={form.alive} label="Sign of life" onchange={(on) => form && (form.alive = on)} />
+        </div>
+        {#if form.alive}
+          {const known = $derived(general.values.alive?.host)}
+          <label class="field"
+            >Address<input
+              class="input"
+              autocapitalize="off"
+              autocomplete="off"
+              spellcheck="false"
+              placeholder={known ? `Stays as it is (${known})` : "https://hc-ping.com/…"}
+              bind:value={form.aliveUrl}
+            />
+            <span class="small mute">From a service such as healthchecks.io, or Uptime Kuma on another computer. Let it wait for about five minutes.</span>
+          </label>
+          {#if known && (general.values.alive?.enabled ?? true)}
+            {const sign = $derived(general.notices.alive)}
+            <p class={["small", sign.error ? "red" : "mute"]}>
+              {sign.error ? `No sign of life: ${sign.error}.` : sign.time_ms ? `Last sign of life at ${clock(sign.time_ms)}.` : "The first sign of life follows in a few seconds."}
+            </p>
+          {/if}
+        {/if}
+      </section>
       <section class="card">
         <div class="title">
           <div>

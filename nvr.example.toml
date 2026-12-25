@@ -70,6 +70,11 @@ listen = "127.0.0.1:8080"
 # troubles = true           # also when a camera, the recording or detection fails
 # web = "http://192.168.1.5:8080"               # opened from the message
 
+# A computer without power cannot tell anybody. This address is asked for every
+# minute while recording works, and a service there tells you when that stops.
+# [alive]
+# url = "https://hc-ping.com/your-own-number"
+
 # For Home Assistant and other programs.
 # [mqtt]
 # server = "192.168.1.5:1883"

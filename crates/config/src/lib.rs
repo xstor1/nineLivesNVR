@@ -23,7 +23,7 @@ pub use cameras::{Settings, View, write_private};
 pub use detect::{CameraDetect, Detect, Ignored, Object, Polygon, Zone};
 pub use general::General;
 pub use keep::{Keep, KeepRules, Keeping};
-pub use notify::{Format, Mqtt, Notify, When};
+pub use notify::{Alive, Format, Mqtt, Notify, When};
 pub use watch::Watch;
 
 use general::{Files, laid_over};
@@ -70,6 +70,7 @@ pub struct Config {
     pub describe: Option<Describe>,
     pub recognise: Recognise,
     pub notify: Vec<Notify>,
+    pub alive: Option<Alive>,
     pub mqtt: Option<Mqtt>,
     pub cameras: Arc<[Camera]>,
     pub others: Vec<Other>,
@@ -434,6 +435,7 @@ struct RawConfig {
     recognise: Recognise,
     #[serde(default)]
     notify: Vec<Notify>,
+    alive: Option<Alive>,
     mqtt: Option<Mqtt>,
     #[serde(default)]
     camera: Vec<RawCamera>,
@@ -585,6 +587,9 @@ impl Config {
                 problems.push(format!("message {:?}: the name is used twice", rule.name));
             }
         }
+        if let Some(alive) = &raw.alive {
+            alive.check(&mut problems);
+        }
         if let Some(mqtt) = &raw.mqtt {
             mqtt.check(&mut problems);
         }
@@ -659,6 +664,7 @@ impl Config {
                 describe: raw.describe.filter(|d| d.enabled),
                 recognise: raw.recognise,
                 notify: raw.notify,
+                alive: raw.alive.filter(|a| a.enabled),
                 mqtt: raw.mqtt.filter(|m| m.enabled),
                 cameras: cameras.into(),
                 others,

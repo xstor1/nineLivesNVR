@@ -1,4 +1,4 @@
-//! Whom to tell about events and troubles: `[[notify]]` and `[mqtt]`.
+//! Whom to tell about events and troubles: `[[notify]]`, `[alive]` and `[mqtt]`.
 
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -172,6 +172,26 @@ impl Notify {
             .is_some_and(|w| web_address(w).is_none())
         {
             wrong("web must be the address of the pages, such as \"http://192.168.1.5:8080\"");
+        }
+    }
+}
+
+/// `[alive]`: an address that is asked for every minute while recording works. A
+/// service somewhere else tells when that stops, because a computer without power
+/// cannot tell it itself.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Alive {
+    #[serde(default = "crate::default_true")]
+    pub enabled: bool,
+    /// Whoever knows it can pretend that all is well, so it is a secret.
+    pub url: Secret,
+}
+
+impl Alive {
+    pub(crate) fn check(&self, problems: &mut Vec<String>) {
+        if web_address(self.url.reveal()).is_none() {
+            problems.push("alive: url must be an address such as \"https://hc-ping.com/…\"".into());
         }
     }
 }
