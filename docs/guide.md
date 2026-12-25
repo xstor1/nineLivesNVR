@@ -162,6 +162,11 @@ they have left; after an update those of the last seven days follow little by li
 other cameras. Expect to need your answers, and do not take the order for a proof. A camera on which
 nothing is to be recognised is left out of the comparison from head to foot.
 
+**Save as table** at the top of the events makes a file for a spreadsheet, for an insurance or the management of a house: when, which camera, what,
+names, number plates, zones, the description and a link to the recording. It has all events that fit the filters, not only those on the screen, up to
+the latest 10,000. Columns are divided as spreadsheets in the language of the browser expect it. If all of it lands in one column, choose the other sign,
+comma or semicolon, while importing. On a phone it is the button with the arrow.
+
 ## Descriptions
 
 A small language model describes every event in a sentence or two and gives a second opinion on what was detected. Events

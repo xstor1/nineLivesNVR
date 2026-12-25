@@ -483,6 +483,13 @@ who walks in and out was right each time, five out of five. Another one stands a
 that counts as well; so the guide asks for a gap between zones. Somebody who was lost for a moment between two zones could have them in the
 wrong order before; that is corrected and tested. **Not tested:** real cameras. The 16 of the owner have no zones yet.
 
+### Events as a table
+
+*Save as table* asks for the events that fit the filters, 500 at a time and at most 10,000, and the browser makes a CSV file of them. The server was not
+changed, so filters and limits for single cameras hold as in the list. Text that a spreadsheet would calculate, such as a sign that begins with `=`,
+is made harmless. Tested: the rows, the pages and the limit by unit tests, and the button in Chrome with a simulated server. **Not tested:** opening the
+file in Excel or LibreOffice, and thousands of real events.
+
 ### A code from the phone at the login
 
 See [ADR 0026](adr/0026-code-at-the-login.md). Tests compare the codes with those of the standard and cover that each works once, that five wrong ones lead to a

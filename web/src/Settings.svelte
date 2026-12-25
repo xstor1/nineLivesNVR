@@ -157,6 +157,14 @@
   let theme = $state(getTheme());
   const NAMES = { system: "Auto", light: "Light", dark: "Dark" };
   const MOVING = { auto: "Auto", all: "All", still: "Still" };
+
+  /** On a phone not all parts fit, and the open one may be out of sight. */
+  function showOpen(nav: HTMLElement) {
+    const link = nav.querySelector<HTMLElement>(`a[href="#settings/${open}"]`);
+    if (!link) return;
+    const [bar, own] = [nav.getBoundingClientRect(), link.getBoundingClientRect()];
+    nav.scrollLeft += own.left + own.width / 2 - bar.left - bar.width / 2;
+  }
 </script>
 
 <svelte:window
@@ -181,7 +189,7 @@
 </Header>
 
 {#if !watches}
-<nav class="parts" aria-label="Parts of the settings">
+<nav class="parts" aria-label="Parts of the settings" {@attach showOpen}>
   {#each PARTS as [name, title] (name)}
     <a class={["button", open === name && "main"]} href="#settings/{name}" aria-current={open === name ? "page" : undefined}>{title}</a>
   {/each}

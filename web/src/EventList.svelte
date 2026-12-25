@@ -8,6 +8,7 @@
     type Choice,
     choiceAddress,
     choiceQuery,
+    dateText,
     detectionTrouble,
     eventLink,
     exemplify,
@@ -38,6 +39,7 @@
   import { time } from "./now.svelte.ts";
   import Mistakes from "./Mistakes.svelte";
   import { spotFrom, spotPicture } from "./spot.ts";
+  import { AT_ONCE, collect, MOST, table } from "./table.ts";
   import { clock, moment } from "./time.ts";
   import Trail from "./Trail.svelte";
   import Worth from "./Worth.svelte";
@@ -249,6 +251,29 @@
     next = page.next;
   }
 
+  let saving = $state(false);
+  let saved = $state("");
+  /** Everything that fits the filters, not only what is on the screen. */
+  async function saveTable() {
+    if (saving) return;
+    [saving, saved] = [true, ""];
+    try {
+      const wanted = query;
+      const all = await collect((before) => getEvents(wanted, { before, limit: AT_ONCE }));
+      const titles = new Map(overview.cameras.map((c) => [c.name, c.title]));
+      const text = table(all.events, titles, location.origin + location.pathname);
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(new Blob([text], { type: "text/csv;charset=utf-8" }));
+      link.download = `events-${dateText(now)}.csv`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 10_000);
+      if (all.more) saved = `Only the latest ${MOST.toLocaleString("en")} events are in the table. Choose fewer days for the older ones.`;
+    } catch {
+      saved = "The table could not be made. Try again.";
+    }
+    saving = false;
+  }
+
   function showNew() {
     if (fresh) ({ events, next } = fresh);
     else events = merge(events, waiting);
@@ -335,8 +360,19 @@
       : filtered ? "Filtered, newest first" : "Newest first"}{unseen ? `, ${unseen > 99 ? "more than 99" : unseen} new` : ""}{/snippet}
   {#snippet actions()}
     {#if unseen && !searching}<button class="button" type="button" onclick={allSeen}>Mark all as seen</button>{/if}
+    {#if events.length && !searching}
+      <button
+        class="button table"
+        type="button"
+        disabled={saving}
+        aria-label="Save as table"
+        title="All events that fit the filters, for a spreadsheet"
+        onclick={saveTable}><Icon name="save" /><span>{saving ? "Saving…" : "Save as table"}</span></button
+      >
+    {/if}
   {/snippet}
 </Header>
+<p class={["mute", !saved && "hidden"]} role="status">{saved}</p>
 
 {#if trouble}<p class="card trouble">{trouble}</p>{/if}
 
@@ -715,5 +751,10 @@
   }
   .text.long > .place {
     grid-column: 1 / -1;
+  }
+  @media (max-width: 760px) {
+    .table span {
+      display: none;
+    }
   }
 </style>
