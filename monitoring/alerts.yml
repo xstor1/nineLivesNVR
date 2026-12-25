@@ -9,13 +9,15 @@ groups:
         annotations:
           summary: Ninelives does not answer
           description: Recording may still run, but nobody can tell. Look at the server.
-      - alert: NothingIsRecorded
+      - alert: RecorderSilent
         expr: nvr_recorder_up == 0
         for: 2m
         labels: { severity: critical }
         annotations:
-          summary: The recorder does not run
-          description: No camera is recorded.
+          summary: The recorder does not report
+          description: >-
+            Either it does not run and no camera is recorded, or it cannot write its database, for
+            example because the disk with the data is full. The page System says more.
       - alert: CameraNotRecorded
         expr: nvr_camera_recording == 0 and on (instance) nvr_recorder_up == 1
         for: 2m
@@ -37,14 +39,18 @@ groups:
           summary: "{{ $labels.camera }} loses packets"
           description: Parts of its video are missing. Look at the cable, the wireless link and the switch.
       - alert: NothingIsDetected
-        expr: nvr_analyzer_up == 0
+        # The first part also holds if it starts again and again. The second is for one that never
+        # got to a camera, but not for an installation without detection.
+        expr: >-
+          max by (instance) (nvr_detect_running) == 0
+          or (nvr_analyzer_up == 0 and on (instance) nvr_analyzer_start_time_seconds > 0)
         for: 5m
         labels: { severity: warning }
         annotations:
           summary: The detection does not run
           description: Recording goes on, but there are no events and no messages.
       - alert: CameraNotAnalysed
-        expr: nvr_detect_running == 0 and on (instance) nvr_analyzer_up == 1
+        expr: nvr_detect_running == 0 and on (instance) (max by (instance) (nvr_detect_running) == 1)
         for: 5m
         labels: { severity: warning }
         annotations:
@@ -57,10 +63,22 @@ groups:
           summary: "{{ $labels.camera }} shows something else than usual"
           description: It may be covered or turned.
       - alert: DetectionIsLate
+        # Prometheus 3 writes 1 as 1.0.
         expr: >-
-          histogram_quantile(0.95, sum by (instance, le) (rate(nvr_detection_stored_seconds_bucket[10m]))) > 3
+          1 - sum by (instance) (rate(nvr_detection_stored_seconds_bucket{le=~"1|1.0"}[10m]))
+          / sum by (instance) (rate(nvr_detection_stored_seconds_count[10m])) > 0.05
         for: 10m
         labels: { severity: warning }
         annotations:
           summary: The detection is late
-          description: One of twenty pictures takes longer than three seconds. The computer may have too much to do.
+          description: More than one of twenty pictures takes longer than a second.
+      - alert: DetectionLeavesPicturesOut
+        expr: >-
+          sum by (instance) (rate(nvr_detect_dropped_frames_total[10m]))
+          / (sum by (instance) (rate(nvr_detect_dropped_frames_total[10m]))
+          + sum by (instance) (rate(nvr_detect_frames_total{stage="detected"}[10m]))) > 0.1
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: The detection does not keep up
+          description: It leaves out more than one of ten pictures, so somebody can be missed. The computer has too much to do.

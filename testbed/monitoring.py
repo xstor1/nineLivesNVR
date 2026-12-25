@@ -110,7 +110,7 @@ def main():
             for panel in shown.get("panels", []):
                 for target in panel["targets"]:
                     query = target | {"datasource": {"type": "prometheus", "uid": "try"}, "intervalMs": 1000, "maxDataPoints": 60}
-                    query["expr"] = query["expr"].replace("$camera", ".*")
+                    query["expr"] = query["expr"].replace("$camera", ".*").replace("$instance", "127.0.0.1:18090")
                     answer = ask("/api/ds/query", {"queries": [query], "from": "now-30s", "to": "now"})
                     result = answer.get("results", {}).get(target["refId"], {})
                     values = [v for f in result.get("frames", []) for v in f["data"]["values"][1:]]

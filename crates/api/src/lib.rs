@@ -2999,7 +2999,7 @@ mod tests {
             let text = std::fs::read_to_string(root.join(file)).unwrap();
             let words = text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_');
             for name in words.filter_map(|w| w.strip_prefix(&begins)) {
-                let name = name.trim_end_matches("_bucket");
+                let name = name.trim_end_matches("_bucket").trim_end_matches("_count");
                 assert!(has.contains(&format!("\"{name}\"")), "{name} in {file}");
                 found += 1;
             }

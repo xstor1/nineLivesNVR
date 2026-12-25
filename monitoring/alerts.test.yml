@@ -13,9 +13,10 @@ tests:
       - { series: 'nvr_camera_unusual{instance="home", camera="gate"}', values: "0x60" }
       - { series: 'nvr_camera_write_errors_total{instance="home", camera="gate"}', values: "3x60" }
       - { series: 'nvr_camera_lost_packets_total{instance="home", camera="gate"}', values: "0+5x60" }
-      - { series: 'nvr_detection_stored_seconds_bucket{instance="home", le="0.5"}', values: "0+300x60" }
-      - { series: 'nvr_detection_stored_seconds_bucket{instance="home", le="5"}', values: "0+300x60" }
-      - { series: 'nvr_detection_stored_seconds_bucket{instance="home", le="+Inf"}', values: "0+300x60" }
+      - { series: 'nvr_detection_stored_seconds_bucket{instance="home", le="1.0"}', values: "0+297x60" }
+      - { series: 'nvr_detection_stored_seconds_count{instance="home"}', values: "0+300x60" }
+      - { series: 'nvr_detect_dropped_frames_total{instance="home", camera="gate", reason="late"}', values: "0+3x60" }
+      - { series: 'nvr_detect_frames_total{instance="home", camera="gate", stage="detected"}', values: "0+300x60" }
     promql_expr_test:
       - { expr: 'ALERTS{alertstate="firing"}', eval_time: 60m, exp_samples: [] }
   - name: one of two cameras is gone
@@ -50,18 +51,39 @@ tests:
       - expr: 'count by (alertname) (ALERTS{alertstate="firing"})'
         eval_time: 15m
         exp_samples:
-          - { labels: '{alertname="NothingIsRecorded"}', value: 1 }
+          - { labels: '{alertname="RecorderSilent"}', value: 1 }
           - { labels: '{alertname="NothingIsDetected"}', value: 1 }
   - name: the server is off, or has too much to do
     interval: 1m
     input_series:
       - { series: 'up{job="ninelives", instance="home"}', values: "0x30" }
-      - { series: 'nvr_detection_stored_seconds_bucket{instance="other", le="0.5"}', values: "0+100x30" }
-      - { series: 'nvr_detection_stored_seconds_bucket{instance="other", le="5"}', values: "0+300x30" }
-      - { series: 'nvr_detection_stored_seconds_bucket{instance="other", le="+Inf"}', values: "0+300x30" }
+      - { series: 'nvr_detection_stored_seconds_bucket{instance="other", le="1"}', values: "0+270x30" }
+      - { series: 'nvr_detection_stored_seconds_count{instance="other"}', values: "0+300x30" }
+      - { series: 'nvr_detect_dropped_frames_total{instance="other", camera="gate", reason="late"}', values: "0+600x30" }
+      - { series: 'nvr_detect_frames_total{instance="other", camera="gate", stage="detected"}', values: "0+300x30" }
     promql_expr_test:
       - expr: 'count by (alertname) (ALERTS{alertstate="firing"})'
         eval_time: 25m
         exp_samples:
           - { labels: '{alertname="NinelivesSilent"}', value: 1 }
           - { labels: '{alertname="DetectionIsLate"}', value: 1 }
+          - { labels: '{alertname="DetectionLeavesPicturesOut"}', value: 1 }
+  - name: an installation without detection
+    interval: 1m
+    input_series:
+      - { series: 'nvr_recorder_up{instance="home"}', values: "1x30" }
+      - { series: 'nvr_analyzer_up{instance="home"}', values: "0x30" }
+      - { series: 'nvr_analyzer_start_time_seconds{instance="home"}', values: "0x30" }
+      - { series: 'nvr_camera_recording{instance="home", camera="gate"}', values: "1x30" }
+    promql_expr_test:
+      - { expr: 'ALERTS{alertstate="firing"}', eval_time: 30m, exp_samples: [] }
+  - name: a detection that starts again and again
+    interval: 1m
+    input_series:
+      - { series: 'nvr_analyzer_up{instance="home"}', values: "1 0 1 0 1 0 1 0 1 0 1 0 1 0 1" }
+      - { series: 'nvr_analyzer_start_time_seconds{instance="home"}', values: "100x14" }
+      - { series: 'nvr_detect_running{instance="home", camera="gate"}', values: "0x14" }
+    promql_expr_test:
+      - expr: 'count by (alertname) (ALERTS{alertstate="firing"})'
+        eval_time: 10m
+        exp_samples: [{ labels: '{alertname="NothingIsDetected"}', value: 1 }]
