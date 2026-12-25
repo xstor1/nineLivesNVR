@@ -1,6 +1,7 @@
 /** Areas of a picture and how the configuration writes them. */
 
-import type { Areas, Points } from "./api.ts";
+import type { Areas, Found, Ignored, Mistake, Points } from "./api.ts";
+import { OBJECTS, type ObjectName } from "./events.ts";
 
 export interface Area {
   kind: "zone" | "mask";
@@ -8,11 +9,14 @@ export interface Area {
   points: Points;
   /** Seconds that somebody has to stay in a zone, or empty. */
   stay: string;
+  /** What is ignored here. Everything if there are none. */
+  objects: ObjectName[];
 }
 
-export const fromConfig = ({ zones, masks }: Areas): Area[] => [
-  ...zones.map(({ name, area, stay_s }): Area => ({ kind: "zone", name, points: area, stay: stay_s ? String(stay_s) : "" })),
-  ...masks.map((points): Area => ({ kind: "mask", name: "", points, stay: "" })),
+export const fromConfig = ({ zones, masks, ignore }: Areas): Area[] => [
+  ...zones.map(({ name, area, stay_s }): Area => ({ kind: "zone", name, points: area, stay: stay_s ? String(stay_s) : "", objects: [] })),
+  ...masks.map((points): Area => ({ kind: "mask", name: "", points, stay: "", objects: [] })),
+  ...ignore.map(({ objects, area }): Area => ({ kind: "mask", name: "", points: area, stay: "", objects })),
 ];
 
 /** On the picture and short. A thousandth is finer than anybody can point. */
@@ -39,7 +43,10 @@ export function forConfig(areas: Area[], onlyZones: boolean): Areas {
   return {
     // Without zones the recorder would refuse it.
     only_zones: onlyZones && zones.length > 0,
-    masks: areas.filter((a) => a.kind === "mask").map((m) => points(m.points)),
+    masks: areas.filter((a) => a.kind === "mask" && !a.objects.length).map((m) => points(m.points)),
+    ignore: areas
+      .filter((a) => a.kind === "mask" && a.objects.length)
+      .map(({ objects, points: area }) => ({ objects: [...objects], area: points(area) })),
     zones: zones.map((z) => ({
       name: z.name.trim(),
       area: points(z.points),
@@ -47,3 +54,22 @@ export function forConfig(areas: Area[], onlyZones: boolean): Areas {
     })),
   };
 }
+
+/** For a model a van is a car in one picture and a truck in the next one. */
+const LARGE: ObjectName[] = ["car", "truck", "bus"];
+/** What to call it, in the middle of a sentence. */
+const called = (object: ObjectName): string => (LARGE.includes(object) ? "car or truck" : OBJECTS[object][0].toLowerCase());
+export const never = (object: ObjectName): string => `Never a ${called(object)} here`;
+
+/** Around where the object of an event stood, for what it was taken for by mistake. */
+export function around({ object, area: { x, y, w, h } }: Pick<Found, "object"> & { area: NonNullable<Found["area"]> }, looked: readonly ObjectName[]): Ignored {
+  const [middle, foot] = [x + w / 2, y + h];
+  const [wide, high] = [Math.max(w / 4, 0.02), Math.max(h / 6, 0.02)];
+  const [left, top, right, bottom] = [middle - wide, foot - high, middle + wide, foot + high].map(place) as [number, number, number, number];
+  const same = LARGE.includes(object) ? LARGE.filter((o) => o === object || looked.includes(o)) : [object];
+  return { objects: same, area: [[left, top], [right, top], [right, bottom], [left, bottom]] };
+}
+
+/** One that was put aside comes back only if it goes on. */
+export const isAside = ({ camera, object, last_ms }: Mistake, aside: Record<string, number>, week = 7 * 86_400_000): boolean =>
+  last_ms < (aside[`${camera}/${object}`] ?? 0) + week;

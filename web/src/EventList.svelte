@@ -36,6 +36,7 @@
   import Icon from "./Icon.svelte";
   import { keepList, keptList } from "./listed.svelte.ts";
   import { time } from "./now.svelte.ts";
+  import Mistakes from "./Mistakes.svelte";
   import { spotFrom, spotPicture } from "./spot.ts";
   import { clock, moment } from "./time.ts";
   import Trail from "./Trail.svelte";
@@ -45,8 +46,9 @@
     overview: Overview;
     choice: Choice;
     onseen: () => void;
+    watches: boolean;
   }
-  let { overview, choice, onseen }: Props = $props();
+  let { overview, choice, onseen, watches }: Props = $props();
 
   /** Up to here everything has been seen. */
   const seen = $derived(overview.new?.until_ms ?? Infinity);
@@ -373,6 +375,8 @@
 {/if}
 
 <Filters {overview} {choice} />
+
+{#if overview.analyzer?.describe && !watches && !filtered && !searching}<Mistakes {cameras} />{/if}
 
 {#if loaded !== query && !failed && !searching}
   <p class="hidden" role="status">Loading…</p>

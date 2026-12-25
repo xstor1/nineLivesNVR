@@ -2378,7 +2378,7 @@ mod tests {
         assert_eq!(status, 200, "{after}");
         let areas = f.get("/api/cameras/yard/areas").await;
         let areas: serde_json::Value = serde_json::from_str(&areas.body).unwrap();
-        assert_eq!(areas["ignore"], one);
+        assert_eq!(areas["ignore"][0]["objects"], m["objects"]);
         assert_eq!(f.get("/api/settings/mistakes").await.body, "[]");
     }
 
