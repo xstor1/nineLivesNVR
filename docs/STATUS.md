@@ -49,9 +49,10 @@ After the last changes of the analysis the same test passed again: [report](repo
 
 ### How close a slow disk was to losing video
 
-The recorder at home warned six times within five hours that syncing took about 5.5 s. No video was missing. The disk is busy
-for 16 % of the time, and at four of the six moments nothing else was started on the server by us. Why it pauses is **not
-known**. What nobody could say was whether that was close: each camera may keep 32 MB in memory. The warning and the page
+The recorder at home warned six times within five hours that syncing took about 5.5 s, and once that it took 49 s. In these
+49 s the disk was busy all the time but wrote 1 to 4 MB/s instead of the usual 17, then it caught up. No video was missing.
+At most of these moments nothing else was started on the server by us. The kernel knows of three commands that this disk did
+not answer in time nine days earlier, before this program ran there. Whether the disk is failing is **not known**. What nobody could say was whether that was close: each camera may keep 32 MB in memory. The warning and the page
 *System* now tell how much of that was needed at most, and there is also a warning when it was more than half. Tested with
 invented numbers, **not** with a disk that pauses.
 
