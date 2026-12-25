@@ -241,13 +241,13 @@
     <hr />
     <div class="line">
       <div>
-        <h3>Other programs</h3>
+        <h3>Programs and cameras</h3>
         <span class="small mute"
-          >When a doorbell, an alarm or Home Assistant marks a moment{f.events ? ", on the same cameras and at the same hours" : ""}. Each needs a key, see
-          Accounts.</span
+          >When a doorbell, an alarm or Home Assistant marks a moment{f.events ? ", on the same cameras and at the same hours" : ""}. A program needs a key, see
+          Accounts. What a camera tells itself is chosen in its settings.</span
         >
       </div>
-      <Switch on={f.bookmarks} label="Other programs" onchange={(on) => (f.bookmarks = on)} />
+      <Switch on={f.bookmarks} label="Programs and cameras" onchange={(on) => (f.bookmarks = on)} />
     </div>
     {#if f.bookmarks && !f.events}
       {@render cameras(f)}

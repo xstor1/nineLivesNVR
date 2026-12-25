@@ -9,6 +9,7 @@ mod detect;
 mod general;
 mod keep;
 mod notify;
+mod own_events;
 mod watch;
 
 use std::collections::BTreeSet;
@@ -26,6 +27,7 @@ pub use detect::{CameraDetect, Detect, Ignored, Object, Polygon, Zone};
 pub use general::General;
 pub use keep::{Keep, KeepRules, Keeping};
 pub use notify::{Alive, Format, Mqtt, Notify, When};
+pub use own_events::{OwnEvent, OwnEvents};
 pub use watch::Watch;
 
 use general::{Files, laid_over};
@@ -319,7 +321,7 @@ pub struct Origin {
     pub credentials: Option<(String, Secret)>,
 }
 
-/// Where and how a camera can be told to turn.
+/// Where a camera takes orders and questions, and who asks.
 #[derive(Clone, PartialEq)]
 pub struct Turning {
     pub host: String,
@@ -432,6 +434,8 @@ pub struct Camera {
     pub detect: Option<CameraDetect>,
     /// `None` if it stands still.
     pub turning: Option<Turning>,
+    /// `None` if nobody wants to know what it notices itself.
+    pub own_events: Option<OwnEvents>,
     /// Sound is recorded, too, and can be heard live.
     pub sound: bool,
 }
@@ -527,6 +531,11 @@ struct RawCamera {
     detect: detect::RawCameraDetect,
     /// Port of ONVIF, if the camera can be turned.
     ptz_port: Option<u16>,
+    /// What the camera notices itself and is asked for.
+    #[serde(default)]
+    own_events: BTreeSet<OwnEvent>,
+    /// Port of ONVIF for that. Otherwise the one for turning, or 80.
+    own_events_port: Option<u16>,
     /// Off unless wanted: in many places people may be filmed, but not listened to.
     #[serde(default)]
     sound: bool,
@@ -843,11 +852,19 @@ fn camera(
     let main = open("main", &c.main);
     let sub = c.sub.as_ref().map(|s| open("sub", s));
     let detect = detect.camera(c.detect, who, problems);
-    let turning = c.ptz_port.zip(main.as_ref()).map(|(port, main)| Turning {
-        host: main.url.host_str().unwrap_or_default().to_owned(),
-        port,
-        credentials: main.credentials.clone(),
-    });
+    let asked_at = |port| {
+        main.as_ref().map(|main| Turning {
+            host: main.url.host_str().unwrap_or_default().to_owned(),
+            port,
+            credentials: main.credentials.clone(),
+        })
+    };
+    let turning = c.ptz_port.and_then(asked_at);
+    let events_port = c.own_events_port.or(c.ptz_port).unwrap_or(80);
+    let own_events = Some(c.own_events).filter(|wanted| !wanted.is_empty());
+    let own_events = own_events
+        .zip(asked_at(events_port))
+        .map(|(wanted, at)| OwnEvents { at, wanted });
     // Cameras with one stream use the plain name for it, as the live view does.
     let full = match &sub {
         Some(_) => Camera::full(&c.name),
@@ -866,6 +883,7 @@ fn camera(
         },
         detect: detect.filter(|_| c.sub.is_some()),
         turning,
+        own_events,
         sound: c.sound,
         keep: KeepRules {
             all: c.keep_days,
@@ -1039,6 +1057,30 @@ mod tests {
         .unwrap();
         assert_eq!(c.cameras.len(), 1);
         assert!(problem("[[camera]]\nname='a'\nmain='x'\nenabled=false").contains("main must be"));
+    }
+
+    #[test]
+    fn cameras_are_asked_for_their_own_events_if_somebody_wants_them() {
+        let c = |more: &str| {
+            let text = format!("[[camera]]\nname='a'\nmain='rtsp://u:p@10.0.0.1/s'\n{more}");
+            parse(&text).map(|c| c.cameras[0].own_events.clone())
+        };
+        for none in ["", "own_events=[]", "own_events_port=8000"] {
+            assert_eq!(c(none).unwrap(), None, "{none}");
+        }
+        let port = |more: &str| {
+            let all = c(&format!("own_events=['person','doorbell']\n{more}")).unwrap();
+            let all = all.unwrap();
+            assert_eq!(all.at.host, "10.0.0.1");
+            assert!(all.at.credentials.is_some());
+            let wanted: Vec<_> = all.wanted.into_iter().collect();
+            assert_eq!(wanted, [OwnEvent::Doorbell, OwnEvent::Person]);
+            all.at.port
+        };
+        assert_eq!(port(""), 80);
+        assert_eq!(port("ptz_port=8000"), 8000);
+        assert_eq!(port("ptz_port=8000\nown_events_port=2020"), 2020);
+        assert!(c("own_events=['ghost']").is_err());
     }
 
     #[test]

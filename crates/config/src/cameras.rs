@@ -25,7 +25,7 @@ const HEADER: &str = "\
 const HIDDEN: &str = "[hidden]";
 /// What the web may set. `password_env` is missing on purpose: who logs in must
 /// not be able to send variables of the server somewhere.
-const FIELDS: [&str; 15] = [
+const FIELDS: [&str; 17] = [
     "name",
     "title",
     "group",
@@ -40,6 +40,8 @@ const FIELDS: [&str; 15] = [
     "keep_events_days",
     "detect",
     "ptz_port",
+    "own_events",
+    "own_events_port",
     "sound",
 ];
 /// Parts of an address that are a login, however short.
@@ -103,6 +105,8 @@ pub struct View {
     /// What this camera sets itself; the rest comes from `[detect]`.
     pub detect: Json,
     pub ptz_port: Option<i64>,
+    pub own_events: Option<Json>,
+    pub own_events_port: Option<i64>,
     pub sound: bool,
 }
 
@@ -189,6 +193,8 @@ impl Settings {
                 keep_motion_days: keep("keep_motion_days"),
                 keep_events_days: keep("keep_events_days"),
                 ptz_port: c.get("ptz_port").and_then(Value::as_integer),
+                own_events: keep("own_events"),
+                own_events_port: c.get("own_events_port").and_then(Value::as_integer),
                 sound: c.get("sound").and_then(Value::as_bool).unwrap_or(false),
                 detect: c
                     .get("detect")

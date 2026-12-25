@@ -54,6 +54,15 @@ pub fn text<'a>(node: Node<'a, '_>, name: &str) -> Option<&'a str> {
     child(node, name)?.text()
 }
 
+fn agent(patience: Duration) -> Agent {
+    Agent::config_builder()
+        .timeout_global(Some(patience))
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .build()
+        .into()
+}
+
 pub struct Client {
     agent: Agent,
     base: Url,
@@ -68,18 +77,25 @@ impl Client {
         let mut base = Url::parse("http://camera/").map_err(|_| wrong)?;
         base.set_host(Some(host)).map_err(|_| wrong)?;
         base.set_port(Some(port)).map_err(|()| wrong)?;
-        let agent = Agent::config_builder()
-            .timeout_global(Some(PATIENCE))
-            .http_status_as_error(false)
-            .max_redirects(0)
-            .build()
-            .into();
         Ok(Self {
-            agent,
+            agent: agent(PATIENCE),
             base,
             login,
             ahead: SignedDuration::ZERO,
         })
+    }
+
+    /// The same for questions whose answers take longer.
+    pub fn patient(self, patience: Duration) -> Self {
+        let agent = agent(patience);
+        Self { agent, ..self }
+    }
+
+    /// Where a service is, as other computers would write it.
+    pub fn address(&self, path: &str) -> String {
+        self.base
+            .join(path)
+            .map_or_else(|_| self.base.to_string(), Into::into)
     }
 
     pub fn host(&self) -> &str {
@@ -162,10 +178,21 @@ impl Client {
         question: &str,
         read: impl FnOnce(Node) -> Option<T>,
     ) -> Result<T, String> {
+        self.ask_with(path, "", question, read)
+    }
+
+    /// The same with something more in the header.
+    pub fn ask_with<T>(
+        &self,
+        path: &str,
+        header: &str,
+        question: &str,
+        read: impl FnOnce(Node) -> Option<T>,
+    ) -> Result<T, String> {
         let body = format!(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
-             <s:Envelope xmlns:s=\"http://www.w3.org/2003/05/soap-envelope\">{}\
-             <s:Body>{question}</s:Body></s:Envelope>",
+             <s:Envelope xmlns:s=\"http://www.w3.org/2003/05/soap-envelope\">\
+             <s:Header>{}{header}</s:Header><s:Body>{question}</s:Body></s:Envelope>",
             self.header()?
         );
         let mut answer = self.post(path, &body, None)?;
@@ -219,12 +246,12 @@ fn security(user: &str, password: &str, nonce: [u8; 16], created: &str) -> Strin
     let nonce = BASE64_STANDARD.encode(nonce);
     let user = escape(user);
     format!(
-        "<s:Header><Security s:mustUnderstand=\"1\" xmlns=\"{SECURITY}-wssecurity-secext-1.0.xsd\">\
+        "<Security s:mustUnderstand=\"1\" xmlns=\"{SECURITY}-wssecurity-secext-1.0.xsd\">\
          <UsernameToken><Username>{user}</Username>\
          <Password Type=\"{SECURITY}-username-token-profile-1.0#PasswordDigest\">{proof}</Password>\
          <Nonce EncodingType=\"{SECURITY}-soap-message-security-1.0#Base64Binary\">{nonce}</Nonce>\
          <Created xmlns=\"{SECURITY}-wssecurity-utility-1.0.xsd\">{created}</Created>\
-         </UsernameToken></Security></s:Header>"
+         </UsernameToken></Security>"
     )
 }
 

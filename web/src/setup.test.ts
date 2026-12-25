@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { advice, choose, type CameraSetup, formOf, groupsOf, moved, patchOf, type Seen, shortName } from "./setup.ts";
+import { advice, choose, type CameraSetup, formOf, groupsOf, moved, patchOf, type Seen, shortName, usualPort } from "./setup.ts";
 
 const defaults = { keep_days: 7, keep_motion_days: null, keep_events_days: null, detect: true, objects: ["person", "cat"] as const, min_score: null, fps: 5, motion_threshold: 20, min_size: 0, recognise: true };
 const usual = { ...defaults, objects: [...defaults.objects] };
@@ -19,6 +19,8 @@ const gate: CameraSetup = {
   keep_events_days: null,
   detect: { min_score: 0.7 },
   ptz_port: null,
+  own_events: null,
+  own_events_port: null,
   sound: false,
 };
 
@@ -95,4 +97,14 @@ test("whether a covered camera is told is only sent when it changed", () => {
   assert.deepEqual(patchOf({ ...before, watched: false }, before, false), { detect: { watch_view: false } });
   const off = formOf({ ...gate, detect: { watch_view: false } }, usual);
   assert.deepEqual(patchOf({ ...off, watched: true }, off, false), { detect: { watch_view: null } });
+});
+
+test("what a camera notices itself is asked for", () => {
+  const before = formOf(gate, usual);
+  const now = { ...before, own: ["person", "doorbell"] as typeof before.own, ownPort: "8000" };
+  assert.deepEqual(patchOf(now, before, false), { own_events: ["doorbell", "person"], own_events_port: 8000 });
+  const set = formOf({ ...gate, own_events: ["person", "doorbell"], own_events_port: 8000 }, usual);
+  assert.deepEqual(patchOf({ ...set, own: ["doorbell", "person"] }, set, false), {});
+  assert.deepEqual(patchOf({ ...set, own: [], ownPort: "" }, set, false), { own_events: null, own_events_port: null });
+  assert.deepEqual([usualPort(before), usualPort({ turns: "2020" })], ["80", "2020"]);
 });

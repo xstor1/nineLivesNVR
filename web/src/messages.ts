@@ -53,7 +53,7 @@ export interface RuleForm {
   /** Minutes. */
   pause: string;
   picture: boolean;
-  /** What other programs mark. */
+  /** What other programs mark and what cameras tell themselves. */
   bookmarks: boolean;
   troubles: boolean;
 }
@@ -144,8 +144,8 @@ export function summary(r: Rule, titles: (name: string) => string, many: (o: Obj
   if (r.events ?? true) {
     const what = r.objects?.length ? r.objects.map(many).join(", ") : "Everything that is found";
     line(what, r.zones?.length ? `in ${r.zones.join(", ")}` : cameras, when, hours);
-    if (r.bookmarks) line("Other programs");
-  } else if (r.bookmarks) line("Other programs", cameras, when, hours);
+    if (r.bookmarks) line("Programs and cameras");
+  } else if (r.bookmarks) line("Programs and cameras", cameras, when, hours);
   if (r.troubles) parts.push("Failures");
   return parts.join(" · ");
 }

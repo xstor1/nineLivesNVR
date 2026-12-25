@@ -461,6 +461,15 @@ pub async fn metrics(
             processes.push(("analyze", analyzer.process));
         }
     }
+    let config = app.config();
+    let telling = config.cameras.iter().filter(|c| c.own_events.is_some());
+    let telling: BTreeMap<_, _> = telling
+        .map(|c| (c.name.clone(), app.listeners.of(&c.name).on))
+        .collect();
+    let help = "Whether the camera tells what it notices itself, where that is wanted.";
+    page.cameras(&telling, ("camera_tells", GAUGE, help), |on| {
+        Some(u8::from(*on))
+    });
     page.processes(&processes);
     let kind = [(header::CONTENT_TYPE, "text/plain; version=0.0.4")];
     (kind, page.text).into_response()

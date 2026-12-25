@@ -17,7 +17,7 @@ One binary, `nvr`, and three processes in containers of their own. They meet onl
 |---|---|---|
 | `nvr record` | cameras (`receive`), settings | MP4 files, `recorder.db` |
 | `nvr analyze` | small streams, recordings, settings | `events.db`, `views/`; needs the card |
-| `nvr api` | all databases, recordings | settings, `known.db` (people and plates), exports; serves `web/` and sends messages |
+| `nvr api` | all databases, recordings, what cameras tell by ONVIF | settings, `known.db` (people and plates), exports; serves `web/` and sends messages |
 
 go2rtc runs beside for the live view and for cameras without RTSP. A crash of `analyze` or `api` must not be noticed by
 `record`. So `record` never waits for them, and nothing it needs may depend on the card, the web or the network.

@@ -313,9 +313,12 @@ pub async fn find(
                     "height": s.height, "url": s.url })
             })
             .collect();
+        // Some tell about events, but not which. Then nothing is known.
+        let events = device.offers().unwrap_or_default();
         let turns = device.movable().is_ok();
         Ok(Json(
-            json!({ "port": port, "streams": streams, "turns": turns }),
+            json!({ "port": port, "streams": streams, "turns": turns,
+            "own_events": events }),
         ))
     };
     tokio::task::spawn_blocking(look)

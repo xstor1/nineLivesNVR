@@ -155,6 +155,7 @@ fn watched(cameras: &[Camera]) -> Vec<(Camera, CameraDetect)> {
         title: String::new(),
         groups: Vec::new(),
         keep: config::KeepRules::default(),
+        own_events: None,
         ..c.clone()
     };
     detected.map(|(c, d)| (plain(c), d)).collect()

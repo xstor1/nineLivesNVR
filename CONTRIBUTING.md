@@ -35,7 +35,7 @@ A change that improves one at the cost of an earlier one will not be accepted.
 | `crates/gpu` | decoding, scaling and models on the graphics card; the only place with `unsafe` |
 | `crates/analyze` | motion, detection, following objects |
 | `crates/search`, `crates/recognise` | searching by description; number plates and faces |
-| `crates/notify`, `crates/onvif`, `crates/import` | messages and MQTT; finding and turning cameras; settings of Frigate |
+| `crates/notify`, `crates/onvif`, `crates/import` | messages and MQTT; finding and turning cameras and what they notice themselves; settings of Frigate |
 | `crates/copies` | copies of recordings in another place |
 | `crates/api`, `crates/machine`, `web` | HTTP interface; how busy the computer is; pages in Svelte |
 | `crates/testkit`, `testbed` | [simulated cameras, faults and measurements](testbed/README.md) |

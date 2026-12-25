@@ -33,8 +33,8 @@ test("a rule is told in one line", () => {
   assert.equal(text({ objects: ["person"], cameras: ["gate"], from: "22:00", to: "06:00" }), "People on GATE from 22:00 to 06:00");
   assert.equal(text({ zones: ["Drive"], troubles: true }), "Everything that is found in Drive · Failures");
   assert.equal(text({ events: false, troubles: true }), "Failures");
-  assert.equal(text({ objects: ["person"], bookmarks: true }), "People on all cameras · Other programs");
-  assert.equal(text({ events: false, bookmarks: true, cameras: ["gate"], when: "home" }), "Other programs on GATE when at home");
+  assert.equal(text({ objects: ["person"], bookmarks: true }), "People on all cameras · Programs and cameras");
+  assert.equal(text({ events: false, bookmarks: true, cameras: ["gate"], when: "home" }), "Programs and cameras on GATE when at home");
   assert.equal(text({ when: "away" }), "Everything that is found on all cameras when away");
 });
 

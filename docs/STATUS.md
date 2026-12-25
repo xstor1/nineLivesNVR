@@ -243,6 +243,17 @@ message told that it is over, and *It is right like this* made a new view count 
 and dark and on the width of a phone. **Not tried:** a real camera that somebody covers, a whole day of learning in one piece, snow,
 fog and months. A picture out of focus is not noticed.
 
+### What cameras notice themselves
+
+A doorbell, a wired contact, a person: cameras are asked by ONVIF and what they tell becomes a bookmark, see
+[ADR 0022](adr/0022-events-of-cameras.md). Tests cover the words of several makers, cameras that never say that something ended,
+and a camera that is away for a while.
+
+Tried as a whole with a simulated camera: a webhook got the message 0.3 s after the bell, with a picture. After the camera was away
+for some seconds it was asked again by itself. Neither the recorder nor the analysis started again when this was switched
+on. The page was looked at in Chromium, light and dark and on the width of a phone. **Not tried:** any real camera or doorbell. The names
+of the events come from other open programs and from forums, so some makes may need a correction.
+
 ### A disk that is about to fail
 
 The disk at home had three commands that it did not answer in time, and nobody was told. `nvr api` now reads the lists that

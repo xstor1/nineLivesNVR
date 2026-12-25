@@ -16,6 +16,7 @@ mod metrics;
 mod mode;
 mod notices;
 mod order;
+mod own_events;
 mod people;
 mod picture;
 mod playlist;
@@ -110,6 +111,7 @@ struct App {
     mode: mode::Kept,
     home: home::Home,
     turners: turning::Turners,
+    listeners: own_events::Listeners,
     system: system::System,
 }
 
@@ -417,6 +419,8 @@ struct CameraInfo {
     seen: Seen,
     /// `None` if the camera is not meant to be analysed.
     detect: Option<Detect>,
+    /// `None` if nobody wants to know what the camera notices itself.
+    own_events: Option<own_events::Listening>,
 }
 
 #[derive(Serialize)]
@@ -513,6 +517,7 @@ async fn cameras(
             turns: c.turning.is_some(),
             sound: c.sound,
             seen: seen.get(i).cloned().unwrap_or_default(),
+            own_events: (c.own_events.as_ref()).map(|_| app.listeners.of(&c.name)),
             detect: c.detect.as_ref().filter(|_| analysed).map(|d| {
                 let status = detects.remove(&c.name).unwrap_or_default();
                 Detect {
@@ -772,6 +777,7 @@ fn router(config: Config, place: Place, web: &FilePath) -> Result<(Router, Share
         mode: mode::Kept::new(config.storage.mode_file()),
         home: home::Home::new(config.storage.home_file()),
         turners: turning::Turners::default(),
+        listeners: own_events::Listeners::default(),
         system: system::System::default(),
         config: RwLock::new(Arc::new(config)),
     });
@@ -964,6 +970,7 @@ pub async fn run(config: Config, watch: Watch, place: Place, web: PathBuf) -> Re
     tokio::spawn(notices::stay_alive(app.clone()));
     tokio::spawn(bookmarks::stay_whole(app.clone()));
     tokio::spawn(home::run(app.clone()));
+    tokio::spawn(own_events::run(app.clone()));
     let copied = app.clone();
     // Not one of the threads that are waited for at the end: the other place may be slow.
     std::thread::Builder::new()
@@ -3333,6 +3340,117 @@ mod tests {
             let refused = f.send("GET", path, &key, "").await.status;
             assert_eq!(refused, StatusCode::FORBIDDEN);
         }
+    }
+
+    /// A camera whose bell rings with the second question. It counts who listens.
+    fn doorbell() -> u16 {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let mut asked = 0;
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if let Some(n) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = n.trim().parse().unwrap();
+                    }
+                    if line.trim().is_empty() {
+                        break;
+                    }
+                }
+                let mut question = vec![0; length];
+                reader.read_exact(&mut question).unwrap();
+                let question = String::from_utf8(question).unwrap();
+                let body = if question.contains("<GetCapabilities ") {
+                    "<C><Media><XAddr>http://x/m</XAddr></Media><Events><XAddr>http://x/e</XAddr></Events></C>".into()
+                } else if question.contains("<CreatePullPointSubscription ") {
+                    "<R><SubscriptionReference><Address>http://x/p</Address></SubscriptionReference></R>".into()
+                } else if question.contains("<PullMessages ") {
+                    asked += 1;
+                    let news = |topic: &str| {
+                        format!(
+                            "<NotificationMessage><Topic>tns1:{topic}</Topic><Message><Message UtcTime=\"x\"><Data><SimpleItem Name=\"State\" Value=\"true\"/></Data></Message></Message></NotificationMessage>"
+                        )
+                    };
+                    let news = match asked {
+                        2 => {
+                            news("VideoSource/MotionAlarm")
+                                + &news("RuleEngine/MyRuleDetector/Visitor")
+                        }
+                        _ => String::new(),
+                    };
+                    format!("<PullMessagesResponse>{news}</PullMessagesResponse>")
+                } else {
+                    "<R/>".to_owned()
+                };
+                let xml = format!("<Envelope><Body>{body}</Body></Envelope>");
+                let length = xml.len();
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{xml}"
+                )
+                .unwrap();
+            }
+        });
+        port
+    }
+
+    #[tokio::test]
+    async fn a_bell_of_a_camera_becomes_a_bookmark() {
+        let port = doorbell();
+        let camera = |name: &str, port: u16| {
+            format!(
+                "[[camera]]\nname='{name}'\nmain='rtsp://127.0.0.1/x'\n\
+                 own_events=['doorbell']\nown_events_port={port}\n"
+            )
+        };
+        let f = Fixture::new(&(camera("door", port) + &camera("dead", 1)));
+        let listening = tokio::spawn(own_events::run(f.app.clone()));
+        let mut list = json!(null);
+        for _ in 0..100 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            list = serde_json::from_str(&f.get("/api/bookmarks").await.body).unwrap();
+            // While the file is being made it cannot be read for a moment.
+            if (list["bookmarks"].as_array()).is_some_and(|l| !l.is_empty()) {
+                break;
+            }
+        }
+        // The motion was not wanted.
+        let marks = list["bookmarks"].as_array().unwrap();
+        assert_eq!(marks.len(), 1, "{list}");
+        assert_eq!(marks[0]["camera"], "door");
+        assert_eq!(marks[0]["text"], "Doorbell");
+        assert_eq!(marks[0]["source"], "the camera");
+        // It is told only after it was stored.
+        let mut told = 0;
+        for _ in 0..100 {
+            told += f.app.notices.new_marks().len();
+            if told > 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(told, 1);
+
+        let all: serde_json::Value =
+            serde_json::from_str(&f.get("/api/cameras").await.body).unwrap();
+        let of = |name: &str| {
+            let mut all = all["cameras"].as_array().unwrap().iter();
+            all.find(|c| c["name"] == name).unwrap()["own_events"].clone()
+        };
+        assert_eq!(
+            (&of("door")["on"], &of("door")["last"][0]),
+            (&json!(true), &json!("doorbell"))
+        );
+        assert_eq!(of("dead")["on"], false);
+        assert_eq!(of("dead")["error"], "the camera does not answer");
+        assert_eq!(of("cam"), json!(null));
+        listening.abort();
     }
 
     #[tokio::test]

@@ -43,6 +43,8 @@ is saved. Other cameras are recorded without a gap meanwhile.
   be recorded.
 - **Sound** is switched on for each camera. The camera has to send AAC to have it recorded.
 - **Cameras that turn** show arrows and their saved positions over the live picture if ONVIF was found.
+- **What the camera notices itself**, such as its doorbell, can be marked and told: see
+  [below](#what-cameras-notice-themselves).
 - **Zones and ignored areas** are drawn on the live picture. A zone can ask that somebody stays there for some seconds.
 
 **From Frigate:** Camera setup → Import from Frigate reads its `config.yml` and shows what it found, and what works differently
@@ -289,7 +291,7 @@ curl http://SERVER:8080/api/bookmarks \
 
 The same text again within 30 seconds makes the bookmark longer instead of adding another one.
 
-**Tell your phone.** Switch on *Other programs* in a rule under *Settings → Notifications*, and a doorbell sends *Doorbell at
+**Tell your phone.** Switch on *Programs and cameras* in a rule under *Settings → Notifications*, and a doorbell sends *Doorbell at
 Front gate*. If somebody was seen there within ten seconds, the message has their picture and, if it is known, the name.
 Otherwise the picture shows what the camera saw at that moment. The cameras, the hours, the pause and *when away* of the rule count here, too. What a program reports more than ten minutes late is
 only marked, and what people mark on the page is not sent.
@@ -334,6 +336,26 @@ Accounts*:
 
 If Home Assistant says that the stream does not answer in time, the camera sends a keyframe too rarely. A keyframe every two
 seconds is good; this is set in the camera. The live video there is some seconds late, because Home Assistant cuts it into pieces.
+
+## What cameras notice themselves
+
+Some cameras have a doorbell, an input for a wired contact, or a detection of their own. If they speak ONVIF, they can tell
+Ninelives. Everything they tell becomes a bookmark, so the recording stays as long as one with an event, and it can be sent to
+your phone. No key, no other program and no graphics card is needed.
+
+1. **Camera setup → the camera → What the camera notices itself → Ask what it can tell.** Some cameras want ONVIF switched on
+   in their own settings first, often with a user of its own.
+2. Choose what you want, such as *Doorbell*, and save. Below you see whether the camera is connected and what it told last.
+   Nothing is asked for unless you choose it.
+3. For messages switch on *Programs and cameras* in a rule under *Settings → Notifications*. Such a rule tells about all
+   bookmarks of the cameras it is for, except those that people make on the page. Whoever wants the bell but not every motion
+   chooses only the bell here.
+
+If the same thing happens again within 30 seconds, the bookmark becomes longer. The time is that of the server, not of the
+camera. If the connection breaks, it is tried again after some seconds; what lasted until then is told late, what was over is lost.
+
+Not every camera calls things by the usual names. If something does not arrive that the camera should know, please
+[tell us](https://github.com/xstor1/nineLivesNVR/issues) the make and what its settings call it.
 
 ## Home Assistant and MQTT
 

@@ -54,7 +54,8 @@ All cameras and how they are.
       "height": 2160,
       "oldest_ms": 1764547200000,
       "newest_ms": 1767225595000,
-      "detect": { "state": "running", "error": null, "zones": ["Driveway"], "objects": ["person", "car"], "present": ["person"], "unusual_ms": null }
+      "detect": { "state": "running", "error": null, "zones": ["Driveway"], "objects": ["person", "car"], "present": ["person"], "unusual_ms": null },
+      "own_events": { "on": true, "error": null, "last": ["doorbell", 1767221000000] }
     }
   ]
 }
@@ -67,6 +68,7 @@ All cameras and how they are.
 | `damaged` | parts of the video do not arrive |
 | `oldest_ms`, `newest_ms` | from when to when there are recordings, with gaps perhaps |
 | `detect` | `null` if nothing is looked for there; `present` is what it sees right now, `unusual_ms` since when it may be covered or turned |
+| `own_events` | `null` if nobody wants to know what the camera notices itself; `on` is whether it is connected, `last` what it told last and when, or `null` |
 | `analyzer` | `null` if detection is switched off |
 
 ### `GET /api/cameras/NAME/picture.jpg`

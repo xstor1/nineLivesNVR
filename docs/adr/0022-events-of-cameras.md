@@ -1,0 +1,44 @@
+# 0022: What cameras notice themselves
+
+Status: proposed, 2026-12-25
+
+## Context
+
+A camera with a doorbell knows when somebody rings, and one with a wired contact knows when a door opens. No picture tells that.
+Many cameras also find people and vehicles themselves, which helps where there is no graphics card. Until now another program had to
+listen and mark the moment with a key ([ADR 0019](0019-other-programs.md)).
+
+## Decision
+
+**`nvr api` asks the cameras by ONVIF.** Not `nvr record`: a camera that answers nonsense must not come near the recording. Not
+`nvr analyze`: a bell has to work without a card.
+
+- **Pull points.** The server asks and the camera answers when there is something, or after 10 seconds. The other way,
+  where the camera calls the server, needs an open port and an address that the camera can reach.
+- One thread for each camera, and only for those of which it is wanted. If the camera does not answer, it is asked again after 5
+  seconds, later once a minute.
+- As for everything by ONVIF, only the path of an address that the camera names is used, never another host.
+
+**Everything becomes a bookmark** with the source *the camera*. Keeping, copies, the list, the time bar and messages then work as they
+do already, and nothing is mixed with what the model has found.
+
+**Ten kinds, chosen for each camera, none by default.** Every maker has words of its own for the same thing, so parts of the words
+decide: `Visitor` and `Doorbell` are a doorbell. What is not known is left out. A free list of topics would leave
+this work to the owner.
+
+**Only what begins while somebody listens is news.** After connecting, cameras repeat how everything is. That is remembered and
+compared, also with the time before the connection broke. Some cameras never say that something ended; what they repeat within
+two minutes is the same thing, later it is a new one.
+
+**The clock of the server counts**, because those of cameras are often wrong. The bookmark is late by as much as the camera is.
+
+**Each source has room for 20 000 bookmarks on each camera**, not altogether as before. Otherwise a camera that reports motion all day
+would push out the bell of another one.
+
+## Consequences
+
+- A rule for messages tells about all bookmarks of a camera or none. Whoever chooses motion here gets a message for motion.
+- Cameras can have only a few listeners. One that is stopped hard leaves its place occupied for up to two minutes.
+- What happens and ends while the camera is not connected is lost.
+- **Not tried with a real camera.** The words come from what other open programs know and what people report.
+- Own protocols of makers, such as those of Hikvision, Dahua and Reolink, are not used.

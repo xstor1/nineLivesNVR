@@ -15,10 +15,11 @@ use crate::Result;
 /// So that what lies in a period can be found by the start.
 pub const LONGEST_BOOKMARK_MS: i64 = 86_400_000;
 
-/// Of one source. A program that marks without end must not push out what others marked.
+/// Of one source on one camera. A program that marks without end must not push out what others marked.
 const MOST: u32 = 20_000;
 
-const MIGRATIONS: &[&str] = &["
+const MIGRATIONS: &[&str] = &[
+    "
     CREATE TABLE bookmark (
         id       INTEGER PRIMARY KEY AUTOINCREMENT,
         camera   TEXT    NOT NULL,
@@ -31,7 +32,13 @@ const MIGRATIONS: &[&str] = &["
     CREATE INDEX bookmark_by_camera ON bookmark (camera, start_ms);
     CREATE INDEX bookmark_by_time ON bookmark (start_ms);
     CREATE INDEX bookmark_by_source ON bookmark (source, id);
-"];
+",
+    // Cameras tell themselves, too. One that never stops must not push out the bell of another.
+    "
+    DROP INDEX bookmark_by_source;
+    CREATE INDEX bookmark_by_source ON bookmark (source, camera, id);
+",
+];
 
 const COLUMNS: &str = "id, camera, start_ms, end_ms, text, source";
 
@@ -124,10 +131,10 @@ impl Bookmarks {
             )?;
             let id = tx.last_insert_rowid();
             tx.execute(
-                "DELETE FROM bookmark WHERE source IS ?1 AND id <=
-                    (SELECT id FROM bookmark WHERE source IS ?1
-                     ORDER BY id DESC LIMIT 1 OFFSET ?2)",
-                params![new.source, MOST],
+                "DELETE FROM bookmark WHERE source IS ?1 AND camera = ?2 AND id <=
+                    (SELECT id FROM bookmark WHERE source IS ?1 AND camera = ?2
+                     ORDER BY id DESC LIMIT 1 OFFSET ?3)",
+                params![new.source, new.camera, MOST],
             )?;
             Bookmark { id, ..new.clone() }
         };
@@ -285,6 +292,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut db = Bookmarks::open(&dir.path().join("bookmarks.db")).unwrap();
         let mine = db.add(&at(1, 1, "mine", None), 0).unwrap().0;
+        let elsewhere = Bookmark {
+            camera: "door".into(),
+            ..at(3, 3, "Bell", Some("loud"))
+        };
+        let elsewhere = db.add(&elsewhere, 0).unwrap().0;
         let first = db.add(&at(2, 2, "x", Some("loud")), 0).unwrap().0;
         db.conn
             .execute_batch(&format!(
@@ -298,9 +310,10 @@ mod tests {
         db.add(&at(9_000_000, 9_000_000, "x", Some("loud")), 0)
             .unwrap();
         assert!(db.get(first.id).unwrap().is_none());
+        assert!(db.get(elsewhere.id).unwrap().is_some());
         assert!(db.get(mine.id).unwrap().is_some());
         let sql = "SELECT count(*) FROM bookmark";
         let count: u32 = db.conn.query_row(sql, [], |r| r.get(0)).unwrap();
-        assert_eq!(count, MOST + 1);
+        assert_eq!(count, MOST + 2);
     }
 }

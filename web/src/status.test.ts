@@ -20,6 +20,7 @@ const camera = (title: string, change: Partial<Camera> = {}): Camera => ({
   width: 1920,
   height: 1080,
   detect: null,
+  own_events: null,
   ...change,
 });
 const dead = (title: string) => camera(title, { state: "waiting", error: "no answer" });

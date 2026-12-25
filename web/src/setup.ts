@@ -2,6 +2,7 @@
 
 import type { HomeState, Rehearsal } from "./home.ts";
 import type { Points } from "./api.ts";
+import { OWN_EVENTS, type OwnEvent } from "./own.ts";
 import type { ObjectName } from "./events.ts";
 import type { General, Keep } from "./settings.ts";
 
@@ -36,6 +37,9 @@ export interface CameraSetup {
   keep_events_days: Keep | null;
   detect: DetectSetup;
   ptz_port: number | null;
+  /** What the camera notices itself and is asked for. */
+  own_events: OwnEvent[] | null;
+  own_events_port: number | null;
   sound: boolean;
 }
 export interface Setup {
@@ -72,6 +76,8 @@ export interface Found {
   port: number;
   streams: { name: string; codec: string; width: number; height: number; url: string }[];
   turns: boolean;
+  /** What it can tell about, if it says so. */
+  own_events: OwnEvent[];
 }
 
 /** The largest stream to record, and one that is large enough to see who is there. */
@@ -194,8 +200,14 @@ export interface Form {
   watched: boolean;
   /** Where it takes orders to turn, or empty if it stands still. */
   turns: string;
+  /** What the camera notices itself and is asked for, and where. */
+  own: OwnEvent[];
+  ownPort: string;
   sound: boolean;
 }
+
+/** Where a camera is asked if nothing else is set. */
+export const usualPort = (form: Pick<Form, "turns">): string => form.turns || "80";
 
 export function formOf(c: CameraSetup | undefined, defaults: Setup["defaults"]): Form {
   return {
@@ -218,6 +230,8 @@ export function formOf(c: CameraSetup | undefined, defaults: Setup["defaults"]):
     recognise: c?.detect.recognise ?? true,
     watched: c?.detect.watch_view ?? true,
     turns: String(c?.ptz_port ?? ""),
+    own: [...(c?.own_events ?? [])],
+    ownPort: String(c?.own_events_port ?? ""),
     sound: c?.sound ?? false,
     size: c?.detect.min_size === undefined ? "" : String(Math.round(c.detect.min_size * 1000) / 10),
   };
@@ -255,6 +269,9 @@ export function patchOf(form: Form, before: Form, isNew: boolean): Patch {
     if (value !== before[field]) detect[key] = value ? Number(value.replace(",", ".")) / whole : null;
   }
   if (form.turns !== before.turns) patch.ptz_port = form.turns ? Number(form.turns) : null;
+  const sorted = (own: OwnEvent[]) => (Object.keys(OWN_EVENTS) as OwnEvent[]).filter((e) => own.includes(e));
+  if (!same(sorted(form.own), sorted(before.own))) patch.own_events = form.own.length ? sorted(form.own) : null;
+  if (form.ownPort.trim() !== before.ownPort) patch.own_events_port = form.ownPort.trim() ? Number(form.ownPort) : null;
   if (form.sound !== before.sound) patch.sound = form.sound;
   if (Object.keys(detect).length) patch.detect = detect;
   return patch;

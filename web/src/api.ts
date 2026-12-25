@@ -1,4 +1,5 @@
 import type { ObjectName } from "./events.ts";
+import type { OwnEvent } from "./own.ts";
 import type { Part as Place } from "./motion.ts";
 import type { Range } from "./time.ts";
 import type { By } from "./home.ts";
@@ -35,6 +36,8 @@ export interface Camera {
   newest_ms: number | null;
   width: number;
   height: number;
+  /** What it notices itself. Missing if nobody wants to know. */
+  own_events: { on: boolean; error: string | null; /** What it told last, and when. */ last: [OwnEvent, number] | null } | null;
   /** Missing if the camera is not meant to be analysed. */
   detect: { state: "connecting" | "running" | "waiting"; error: string | null; zones: string[]; /** What is looked for. */ objects: ObjectName[]; /** When there was motion for the last time, 0 for never. */ motion_ms: number; /** What it sees right now. */ present: ObjectName[]; /** Since when it has shown something else than usual, as if covered or turned. */ unusual_ms: number | null } | null;
 }

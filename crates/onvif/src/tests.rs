@@ -14,6 +14,24 @@ const PROFILES: &str = "<trt:GetProfilesResponse>\
     <tt:Encoding>H264</tt:Encoding><tt:Resolution><tt:Width>640</tt:Width><tt:Height>360</tt:Height></tt:Resolution>\
     </tt:VideoEncoderConfiguration></trt:Profiles></trt:GetProfilesResponse>";
 
+/// As different makers write it.
+const NEWS: &str = "<p:NotificationMessage><p:Topic>tns1:RuleEngine/MyRuleDetector/Visitor</p:Topic><p:Message>\
+    <tt:Message UtcTime=\"2020-01-05T01:02:03Z\" PropertyOperation=\"Changed\"><tt:Source><tt:SimpleItem Name=\"Source\" Value=\"0\"/></tt:Source>\
+    <tt:Data><tt:SimpleItem Name=\"State\" Value=\"true\"/></tt:Data></tt:Message></p:Message></p:NotificationMessage>\
+    <p:NotificationMessage><p:Topic>tns1:Device/Trigger/DigitalInput</p:Topic><p:Message>\
+    <tt:Message UtcTime=\"x\" PropertyOperation=\"Initialized\"><tt:Source><tt:SimpleItem Name=\"InputToken\" Value=\"1\"/></tt:Source>\
+    <tt:Data><tt:SimpleItem Name=\"LogicalState\" Value=\"0\"/></tt:Data></tt:Message></p:Message></p:NotificationMessage>\
+    <p:NotificationMessage><p:Topic>tns1:RuleEngine/TPSmartEventDetector/TPSmartEvent</p:Topic><p:Message>\
+    <tt:Message UtcTime=\"x\" PropertyOperation=\"Changed\">\
+    <tt:Data><tt:SimpleItem Name=\"IsVehicle\" Value=\"True\"/><tt:SimpleItem Name=\"IsPet\" Value=\"false\"/></tt:Data></tt:Message></p:Message></p:NotificationMessage>\
+    <p:NotificationMessage><p:Topic>tns1:RuleEngine/LineDetector/Crossed</p:Topic><p:Message>\
+    <tt:Message UtcTime=\"x\"><tt:Data><tt:SimpleItem Name=\"ObjectId\" Value=\"1\"/></tt:Data></tt:Message></p:Message></p:NotificationMessage>\
+    <p:NotificationMessage><p:Topic>tns1:RuleEngine/CellMotionDetector/Motion</p:Topic><p:Message>\
+    <tt:Message UtcTime=\"x\" PropertyOperation=\"Deleted\"><tt:Data><tt:SimpleItem Name=\"IsMotion\" Value=\"true\"/></tt:Data></tt:Message></p:Message></p:NotificationMessage>\
+    <p:NotificationMessage><p:Topic>tns1:Monitoring/ProcessorUsage</p:Topic><p:Message>\
+    <tt:Message UtcTime=\"x\"><tt:Data><tt:SimpleItem Name=\"Value\" Value=\"1\"/></tt:Data></tt:Message></p:Message></p:NotificationMessage>\
+    <p:NotificationMessage/>";
+
 fn answer(question: &str) -> String {
     let has = |name: &str| question.contains(&format!("<{name} "));
     if has("GetSystemDateAndTime") {
@@ -26,7 +44,8 @@ fn answer(question: &str) -> String {
     if has("GetCapabilities") {
         // Another host, as after a move to another network.
         return "<tds:C><tt:Media><tt:XAddr>http://10.0.0.9/onvif/media?x=1</tt:XAddr></tt:Media>\
-            <tt:PTZ><tt:XAddr>http://10.0.0.9/onvif/ptz</tt:XAddr></tt:PTZ></tds:C>"
+            <tt:PTZ><tt:XAddr>http://10.0.0.9/onvif/ptz</tt:XAddr></tt:PTZ>\
+            <tt:Events><tt:XAddr>http://10.0.0.9/onvif/events</tt:XAddr></tt:Events></tds:C>"
             .into();
     }
     if has("GetProfiles") {
@@ -41,6 +60,19 @@ fn answer(question: &str) -> String {
         return format!(
             "<trt:R><trt:MediaUri><tt:Uri>rtsp://x:y@10.0.0.9:554/{name}?a=1&amp;b=2</tt:Uri></trt:MediaUri></trt:R>"
         );
+    }
+    if has("GetEventProperties") {
+        return "<p:R xmlns:w=\"w\"><p:TopicSet><tt:RuleEngine><MyRule><Visitor w:topic=\"true\"/><Dust w:topic=\"true\"/></MyRule>\
+            <Smart w:topic=\"true\"><tt:D><tt:SimpleItemDescription Name=\"IsPerson\"/><tt:SimpleItemDescription Name=\"IsMotion\"/></tt:D></Smart>\
+            </tt:RuleEngine></p:TopicSet></p:R>".into();
+    }
+    if has("CreatePullPointSubscription") {
+        return "<p:R><p:SubscriptionReference xmlns:a=\"urn:axis\"><p:Address>http://10.0.0.9/onvif/pull?id=7</p:Address>\
+            <p:ReferenceParameters><a:Id>&lt;4&gt;</a:Id></p:ReferenceParameters></p:SubscriptionReference></p:R>"
+            .into();
+    }
+    if has("PullMessages") {
+        return format!("<p:PullMessagesResponse>{NEWS}</p:PullMessagesResponse>");
     }
     if has("GetPresets") {
         return "<p:R><p:Preset token=\"1\"><tt:Name>Gate</tt:Name></p:Preset><p:Preset token=\"2\"/></p:R>".into();
@@ -148,6 +180,40 @@ fn a_camera_is_turned() {
     assert_eq!(names, ["Gate", "2"]);
     movable.go_to("<1>").unwrap();
     assert!(last().contains("<PresetToken>&lt;1&gt;</PresetToken>"));
+}
+
+#[test]
+fn a_camera_tells_what_it_notices() {
+    use config::OwnEvent::{Animal, Doorbell, Input, Line, Motion, Person, Vehicle};
+    for digest in [false, true] {
+        let (port, heard) = camera(digest);
+        let device = Device::open("127.0.0.1", port, &eva()).unwrap();
+        let offers = device.offers().unwrap();
+        assert_eq!(offers.into_iter().collect::<Vec<_>>(), [Doorbell, Person]);
+        let mut listener = device.listen().unwrap();
+        let told = listener.news().unwrap();
+        let short: Vec<_> = told.iter().map(|t| (t.what, t.on, t.known)).collect();
+        assert_eq!(
+            short,
+            [
+                (Doorbell, Some(true), false),
+                (Input, Some(false), true),
+                (Vehicle, Some(true), false),
+                (Animal, Some(false), false),
+                (Line, None, false),
+                (Motion, Some(false), false),
+            ]
+        );
+        assert_ne!(told[0].source, told[1].source);
+        let last = || heard.lock().unwrap().last().unwrap().clone();
+        // It is asked where it is, but hears its own words.
+        let asked = last();
+        assert!(asked.starts_with("POST /onvif/pull?id=7 "), "{asked}");
+        assert!(asked.contains(">http://10.0.0.9/onvif/pull?id=7</To>"));
+        assert!(asked.contains("<Id xmlns=\"urn:axis\">&lt;4&gt;</Id>"));
+        drop(listener);
+        assert!(last().contains("<Unsubscribe "));
+    }
 }
 
 #[test]
