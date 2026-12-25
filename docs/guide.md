@@ -214,6 +214,11 @@ not worked for two minutes. So a silent phone means that nothing happened, and n
 message comes when the system reports errors of a disk that this program uses, while everything still works. The page
 *System* shows them for a week. No error is no proof that a disk is well: only its own test (SMART) tells more.
 
+**Who comes in, but not who goes out.** Draw two zones on the same camera, one on each side of the gate, such as *Street* and *Yard*.
+They must not overlap, and a gap between them helps, because at an edge somebody can be on both sides within a second. Then choose the zone *Yard*,
+and *Street* under *Coming from*. The page of events can be limited in the same way. The feet have to be seen on both sides. Who comes
+in and goes out again is both, also within one event, if each side lasts a second. Events from before this version have only the first of the two.
+
 **If somebody covers or turns a camera**, it is recorded as before, but not what you want to see. The detection learns for a day what
 each camera usually shows, by day and by night. After that the same rules tell you, with a picture, when it has shown
 something else for about seven minutes. If you have turned it yourself, press *It is right like this* on its page; otherwise the new

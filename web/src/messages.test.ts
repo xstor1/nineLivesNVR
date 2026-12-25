@@ -39,6 +39,17 @@ test("a rule is told in one line", () => {
   assert.equal(text({ when: "away" }), "Everything that is found on all cameras when away");
 });
 
+test("only who comes in is told", () => {
+  const form = formOfRule({ name: "phone", host: null, token: false, zones: ["Yard"], came_from: ["Street"] });
+  assert.deepEqual(patchOfRule(form, place).came_from, ["Street"]);
+  assert.deepEqual(trialOfRule(form, "UTC")?.came_from, ["Street"]);
+  // Without a zone to go to it means nothing.
+  assert.equal(patchOfRule({ ...form, zones: [] }, place).came_from, null);
+  assert.equal(patchOfRule({ ...form, cameFrom: [] }, place).came_from, null);
+  const text = summary({ name: "a", host: null, token: false, zones: ["Yard"], came_from: ["Street"] }, (n) => n, (o) => o);
+  assert.equal(text, "Everything that is found from Street to Yard");
+});
+
 test("only some bookmarks are told about", () => {
   const form = formOfRule({ name: "phone", host: null, token: false, bookmarks: true, bookmark_texts: ["Doorbell"] });
   assert.deepEqual(patchOfRule(form, place).bookmark_texts, ["Doorbell"]);

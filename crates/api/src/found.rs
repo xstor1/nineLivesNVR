@@ -48,6 +48,8 @@ pub struct Wanted {
     zone: Option<String>,
     /// Any of these, as JSON, because names of zones may contain anything.
     zones: Option<String>,
+    /// Those that were in this one before.
+    came_from: Option<String>,
     /// How long an event lasts at least.
     min_ms: Option<i64>,
     /// Times such as `1000-2000`. An event has to overlap one of them.
@@ -181,6 +183,12 @@ impl Wanted {
                 .map(object)
                 .collect::<Result<_, _>>()?,
             zones,
+            came_from: self
+                .came_from
+                .iter()
+                .filter(|z| !z.is_empty())
+                .cloned()
+                .collect(),
             min_score: self.min_score,
             min_ms: self.min_ms,
             words,

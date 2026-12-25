@@ -876,7 +876,7 @@
             <b>{nameOf(event)}</b>
             <span class="mute digits"
               >{moment(event.start_ms, now)}, {length(event.last_ms - event.start_ms)}{event.zones.length
-                ? `, ${event.zones.join(", ")}`
+                ? `, ${[...new Set(event.zones)].join(", ")}`
                 : ""}{event.recognised.plate ? `, ${event.recognised.plate}` : ""}</span
             >
             {#if event.description}<span class="small words" title={event.description.text}

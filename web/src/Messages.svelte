@@ -2,7 +2,7 @@
   /** Which events and failures are sent to whom. */
   import { getBookmarks, type Overview, thumbnailUrl } from "./api.ts";
   import type { Bookmark } from "./bookmarks.ts";
-  import { eventLink, kindsOf, nameOf, type ObjectName, OBJECTS } from "./events.ts";
+  import { eventLink, kindsOf, nameOf, type ObjectName, OBJECTS, zonesBefore } from "./events.ts";
   import { type Rehearsal, rehearsalText } from "./home.ts";
   import { formOfRule, patchOfRule, type Rule, type RuleForm, secretTopic, summary, trialOfRule, WHEN, wordsToChoose, wrongInRule } from "./messages.ts";
   import { time } from "./now.svelte.ts";
@@ -133,6 +133,10 @@
   {@render cameras(f)}
   {#if zones.length}
     {@render chips("Zones", zones.map((z) => [z, z]), f.zones, (z) => (f.zones = toggled(f.zones, z)), "Anywhere in the picture.")}
+    {const before = $derived([...new Set([...zonesBefore(overview.cameras, f.zones), ...(f.zones.length ? f.cameFrom : [])])])}
+    {#if before.length}
+      {@render chips("Coming from", before.map((z) => [z, z]), f.cameFrom, (z) => (f.cameFrom = toggled(f.cameFrom, z)), "Anywhere. Choose one to be told who comes in, but not who goes out.")}
+    {/if}
   {/if}
 {/snippet}
 

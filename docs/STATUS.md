@@ -470,6 +470,15 @@ and 14.4 % of a thread). Not measured over days.
 Docker three times out of three, in 3 seconds. The 16 real cameras there are in a network of their own behind a router, where such
 a question does not get. **Not tested:** any real camera, and a server with a firewall.
 
+### Who comes in and who goes out
+
+Rules for messages and the page of events can ask for somebody who was in one zone before another. Tried on the reference server with
+three simulated cameras in 4K, whose short films repeat, and with the two halves of the picture as zones. The first try showed that somebody who
+came in and went out again within half a minute counted only as coming in. Now an event keeps the whole way. After that the way of the person
+who walks in and out was right each time, five out of five. Another one stands at the edge between both zones and sways over it for a moment, and
+that counts as well; so the guide asks for a gap between zones. Somebody who was lost for a moment between two zones could have them in the
+wrong order before; that is corrected and tested. **Not tested:** real cameras. The 16 of the owner have no zones yet.
+
 ### Everything in one message a day
 
 A rule can send a summary of the day at a chosen time. Tried on the reference server with four simulated cameras: it came 5 seconds

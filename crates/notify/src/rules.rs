@@ -111,7 +111,7 @@ fn wants(rule: &Notify, event: &Event) -> bool {
     }
     any(&rule.cameras, &event.camera)
         && any(&rule.objects, &event.object)
-        && (rule.zones.is_empty() || event.zones.iter().any(|z| rule.zones.contains(z)))
+        && event.passed(&rule.came_from, &rule.zones)
 }
 
 /// Which of these events, the oldest first, would have been told. Whether
@@ -493,7 +493,13 @@ fn name_of(event: &Event) -> String {
 fn about(rule: &Notify, event: &Event, config: &Config) -> Message {
     let camera = camera_title(config, &event.camera);
     let time = rule.time_of_day(event.start_ms);
-    let mut seen = match event.zones.as_slice() {
+    let mut zones: Vec<&str> = Vec::new();
+    for zone in &event.zones {
+        if !zones.contains(&zone.as_str()) {
+            zones.push(zone);
+        }
+    }
+    let mut seen = match zones.as_slice() {
         [] => format!("Seen at {time}."),
         zones => format!("Seen at {time} in {}.", zones.join(", ")),
     };
@@ -694,6 +700,23 @@ mod tests {
         put(&mut f.db, inside);
         let messages = f.look(T0 + 2000);
         assert_eq!(messages[0].text, "Seen at 21:30 in Drive.");
+    }
+
+    #[test]
+    fn coming_in_is_told_and_going_out_is_not() {
+        let rule = "zones = [\"Drive\"]\ncame_from = [\"Street\"]";
+        let went = |id, zones: &[&str]| Event {
+            zones: zones.iter().map(|z| (*z).to_owned()).collect(),
+            ..event(id, T0)
+        };
+        let mut f = Fixture::new(rule, false);
+        for zones in [&["Street"][..], &["Drive"], &["Drive", "Street"]] {
+            put(&mut f.db, went(1, zones));
+            assert_eq!(f.look(T0 + 1000), [], "{zones:?}");
+        }
+        put(&mut f.db, went(2, &["Street", "Steps", "Drive", "Street"]));
+        let messages = f.look(T0 + 2000);
+        assert_eq!(messages[0].text, "Seen at 21:30 in Street, Steps, Drive.");
     }
 
     #[test]

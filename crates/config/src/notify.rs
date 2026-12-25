@@ -53,6 +53,9 @@ pub struct Notify {
     pub objects: Vec<Object>,
     #[serde(default)]
     pub zones: Vec<String>,
+    /// Only who was in one of these zones before, so that coming in is not going out.
+    #[serde(default)]
+    pub came_from: Vec<String>,
     /// Events only while people are at home or away, as switched on the page.
     #[serde(default)]
     pub when: When,

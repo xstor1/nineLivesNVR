@@ -67,6 +67,8 @@ export interface Choice {
   objects: ObjectName[];
   cameras: string[];
   zone?: string;
+  /** Another zone where it was before. */
+  from?: string;
   /** Any time of the first day to show. */
   day?: number;
   /** The last day, if there are more. */
@@ -131,6 +133,7 @@ export function parseChoice(address: string): Choice {
     objects: list("object").filter(isObject),
     cameras: list("camera"),
     zone: values.get("zone") || undefined,
+    from: (values.get("zone") && values.get("from")) || undefined,
     day: day ?? until,
     until: until === day ? undefined : until,
     hours: parseHours(values.get("hours") ?? ""),
@@ -153,7 +156,7 @@ export function dateText(ms: number): string {
 }
 
 export function choiceAddress(choice: Choice): string {
-  const { objects, cameras, zone, day, until, hours, during, long, text: question, like, unlike, spot, sure, person, plate } = choice;
+  const { objects, cameras, zone, from, day, until, hours, during, long, text: question, like, unlike, spot, sure, person, plate } = choice;
   const values = new URLSearchParams();
   if (question) values.set("text", question);
   if (spot) values.set("spot", spot);
@@ -162,6 +165,7 @@ export function choiceAddress(choice: Choice): string {
   if (objects.length) values.set("object", objects.join(","));
   if (cameras.length) values.set("camera", cameras.join(","));
   if (zone) values.set("zone", zone);
+  if (zone && from) values.set("from", from);
   if (day !== undefined) values.set("day", dateText(day));
   if (day !== undefined && until !== undefined) values.set("until", dateText(until));
   if (hours) values.set("hours", hours.map(hoursText).join("-"));
@@ -251,7 +255,7 @@ export function cutTo({ day, until, hours }: Choice): number | undefined {
 
 /** The same choice as the server understands it. */
 export function choiceQuery(choice: Choice, now: number): string {
-  const { objects, cameras, zone, long, text, like, unlike, spot, sure, person, plate } = choice;
+  const { objects, cameras, zone, from, long, text, like, unlike, spot, sure, person, plate } = choice;
   const values = new URLSearchParams();
   if (text) values.set("text", text);
   else if (isCompared(choice)) {
@@ -262,6 +266,7 @@ export function choiceQuery(choice: Choice, now: number): string {
   if (objects.length) values.set("object", objects.join(","));
   if (cameras.length) values.set("camera", cameras.join(","));
   if (zone) values.set("zone", zone);
+  if (zone && from) values.set("came_from", from);
   const times = periods(choice, now);
   if (times.length) values.set("periods", times.map((t) => t.join("-")).join(","));
   if (long) values.set("min_ms", String(long * SECOND));
@@ -269,6 +274,12 @@ export function choiceQuery(choice: Choice, now: number): string {
   if (person) values.set("person", person);
   if (plate) values.set("plate", plate);
   return values.toString().replaceAll("%2C", ",").replaceAll("%40", "@");
+}
+
+/** From which zones somebody can have come into the chosen ones: those of the same cameras. */
+export function zonesBefore(cameras: { detect?: { zones: string[] } | null }[], chosen: string[]): string[] {
+  const same = cameras.map((c) => c.detect?.zones ?? []).filter((zones) => zones.some((z) => chosen.includes(z)));
+  return [...new Set(same.flat())].filter((z) => !chosen.includes(z)).sort((a, b) => a.localeCompare(b));
 }
 
 /** The night that ended this morning, or the one before if this one has only begun. */

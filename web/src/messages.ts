@@ -24,6 +24,8 @@ export interface Rule {
   cameras?: string[];
   objects?: ObjectName[];
   zones?: string[];
+  /** Zones where it was before. */
+  came_from?: string[];
   when?: When;
   from?: string;
   to?: string;
@@ -49,6 +51,7 @@ export interface RuleForm {
   cameras: string[];
   objects: ObjectName[];
   zones: string[];
+  cameFrom: string[];
   when: When;
   hours: boolean;
   from: string;
@@ -81,6 +84,7 @@ export const formOfRule = (r?: Rule): RuleForm => ({
   cameras: r?.cameras ?? [],
   objects: r ? (r.objects ?? []) : ["person"],
   zones: r?.zones ?? [],
+  cameFrom: r?.came_from ?? [],
   when: r?.when ?? "always",
   hours: Boolean(r?.from && r.to),
   from: r?.from ?? "22:00",
@@ -115,6 +119,7 @@ export function patchOfRule(form: RuleForm, place: { web: string; timezone: stri
     cameras: form.cameras,
     objects: form.objects,
     zones: form.zones,
+    came_from: form.zones.length && form.cameFrom.length ? form.cameFrom : null,
     when: form.when === "always" ? null : form.when,
     from: form.hours ? form.from : null,
     to: form.hours ? form.to : null,
@@ -141,6 +146,7 @@ export function trialOfRule(form: RuleForm, timezone: string): Patch | undefined
     cameras: form.cameras,
     objects: form.objects,
     zones: form.zones,
+    ...(form.zones.length ? { came_from: form.cameFrom } : {}),
     ...(form.hours ? { from: form.from, to: form.to } : {}),
     timezone,
     checked: form.checked,
@@ -173,7 +179,7 @@ export function summary(r: Rule, titles: (name: string) => string, many: (o: Obj
   const line = (...words: string[]) => parts.push(words.filter(Boolean).join(" "));
   if (r.events ?? true) {
     const what = r.objects?.length ? r.objects.map(many).join(", ") : "Everything that is found";
-    line(what, r.zones?.length ? `in ${r.zones.join(", ")}` : cameras, when, hours);
+    line(what, r.zones?.length ? [r.came_from?.length ? `from ${r.came_from.join(", ")} to` : "in", r.zones.join(", ")].join(" ") : cameras, when, hours);
     if (r.bookmarks) line(marks);
   } else if (r.bookmarks) line(marks, cameras, when, hours);
   if (r.daily) {

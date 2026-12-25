@@ -1843,6 +1843,8 @@ mod tests {
         assert_eq!(ids(&around).await.0, [2, 1]);
         assert_eq!(ids("zones=%5B%22a,b%22,%22yard%22%5D").await.0, [3, 2, 1]);
         assert_eq!(ids("zones=%5B%22a,b%22%5D").await.0, [0; 0]);
+        assert_eq!(ids("zone=yard&came_from=").await.0, [3, 2, 1]);
+        assert_eq!(ids("zone=yard&came_from=street").await.0, [0; 0]);
         assert_eq!(ids("min_ms=500").await.0, [3, 2, 1]);
         assert_eq!(ids("min_ms=501").await.0, [0; 0]);
 

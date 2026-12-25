@@ -83,6 +83,11 @@ const SIGHTS: u32 = 5;
 const SIGHT_MS: i64 = 2_000;
 /// How often a running event is saved without another reason.
 const SAVE_MS: i64 = 5_000;
+/// Out of a zone and in again counts once it was so long on either side. At the edge
+/// the feet go to and fro with every picture.
+const TURNED_MS: i64 = 1_000;
+/// Longer ways are cut off.
+const WAY: usize = 32;
 
 /// When a picture was taken.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -268,6 +273,14 @@ struct Place {
     seen_ms: i64,
 }
 
+#[derive(Clone, Copy, Default)]
+struct Presence {
+    inside: bool,
+    since_ms: i64,
+    /// This stay is in the list of zones already.
+    counted: bool,
+}
+
 struct Track {
     motion: Motion,
     /// Sum of scores for each class.
@@ -286,9 +299,10 @@ struct Track {
     had_event: bool,
     best: Point,
     thumbnail_quality: f32,
+    /// One that it has left and entered again is in here again.
     zones: Vec<String>,
-    /// Since when it has been in the zones where it has to stay for a while.
-    entered: Vec<(String, i64)>,
+    /// For each zone of the settings.
+    presence: Vec<Presence>,
     history: VecDeque<Point>,
     open: Option<Open>,
     /// Its event that ended because it stood still.
@@ -316,7 +330,7 @@ impl Track {
             best: point,
             thumbnail_quality: 0.0,
             zones: Vec::new(),
-            entered: Vec::new(),
+            presence: Vec::new(),
             history: VecDeque::new(),
             open: None,
             rested: None,
@@ -368,22 +382,26 @@ impl Track {
             self.best = point;
         }
         let (x, y) = foot(&d.area);
-        for zone in &settings.zones {
-            if self.zones.contains(&zone.name) {
+        self.presence
+            .resize(settings.zones.len(), Presence::default());
+        for (zone, p) in settings.zones.iter().zip(&mut self.presence) {
+            let inside = zone.area.contains(x, y);
+            if inside != p.inside {
+                (p.inside, p.since_ms) = (inside, at.mono_ms);
+            }
+            let long = at.mono_ms - p.since_ms;
+            if !inside {
+                p.counted &= long < TURNED_MS;
                 continue;
             }
-            let entered = self.entered.iter().position(|(name, _)| *name == zone.name);
-            if !zone.area.contains(x, y) {
-                if let Some(i) = entered {
-                    self.entered.swap_remove(i);
-                }
+            let again = self.zones.contains(&zone.name);
+            let enough = long as f32 >= zone.stay_s * 1000.0 && (!again || long >= TURNED_MS);
+            if p.counted || !enough {
                 continue;
             }
-            let since = entered.map_or(at.mono_ms, |i| self.entered[i].1);
-            if (at.mono_ms - since) as f32 >= zone.stay_s * 1000.0 {
+            p.counted = true;
+            if self.zones.last() != Some(&zone.name) && self.zones.len() < WAY {
                 self.zones.push(zone.name.clone());
-            } else if entered.is_none() {
-                self.entered.push((zone.name.clone(), since));
             }
         }
         if self.open.is_none() {
@@ -401,6 +419,9 @@ impl Track {
         self.thumbnail_quality = 0.0;
         self.best.score = 0.0;
         self.zones.clear();
+        for p in &mut self.presence {
+            p.counted = false;
+        }
     }
 
     /// Whether an event should begin now.
@@ -766,8 +787,10 @@ fn resume(track: &mut Track, left: Left, at: Taken, result: &mut Update) {
     if left.best.score > track.best.score {
         track.best = left.best;
     }
-    for zone in left.zones {
-        if !track.zones.contains(&zone) {
+    // In the order in which they were entered, because that tells the direction.
+    let since = std::mem::replace(&mut track.zones, left.zones);
+    for zone in since {
+        if track.zones.last() != Some(&zone) && track.zones.len() < WAY {
             track.zones.push(zone);
         }
     }
@@ -1353,6 +1376,59 @@ mod tests {
         // Elsewhere it is somebody else.
         stand(&mut b, 0.7, 20);
         assert_eq!(b.events.len(), 2);
+    }
+
+    #[test]
+    fn zones_stay_in_the_order_in_which_they_were_entered() {
+        let side = |name: &str, x: f32| Zone {
+            name: name.into(),
+            area: Polygon(vec![[x, 0.0], [x + 0.2, 0.0], [x + 0.2, 1.0], [x, 1.0]]),
+            stay_s: 0.0,
+        };
+        let mut b = Bench::new(CameraDetect {
+            // The settings have them the other way round.
+            zones: vec![side("yard", 0.25), side("street", 0.05)],
+            ..settings()
+        });
+        let walk = |b: &mut Bench, from: f32| {
+            for i in 0..15 {
+                b.step(&[see(Object::Person, 0.8, from + i as f32 * 0.005, 0.4)]);
+            }
+        };
+        walk(&mut b, 0.12);
+        assert_eq!(b.events[&1].zones, ["street"]);
+        // Behind the post of the gate nobody sees anything for a while.
+        b.quiet(15);
+        assert!(b.events[&1].end_ms.is_some());
+        walk(&mut b, 0.21);
+        assert_eq!(b.events.len(), 1);
+        assert_eq!(b.events[&1].zones, ["street", "yard"]);
+    }
+
+    #[test]
+    fn who_comes_in_and_goes_out_again_was_in_the_first_zone_twice() {
+        let side = |name: &str, from: f32, to: f32| Zone {
+            name: name.into(),
+            area: Polygon(vec![[from, 0.0], [to, 0.0], [to, 1.0], [from, 1.0]]),
+            stay_s: 0.0,
+        };
+        let mut b = Bench::new(CameraDetect {
+            zones: vec![
+                side("yard", 0.5, 1.0),
+                side("street", 0.0, 0.5),
+                // Around both, so nobody leaves it.
+                side("all", 0.0, 1.0),
+            ],
+            ..settings()
+        });
+        let mut at = |feet: f32| b.step(&[see(Object::Person, 0.8, feet - 0.05, 0.4)]);
+        (0..20).for_each(|i| at(0.2 + i as f32 * 0.03)); // to 0.77
+        (0..20).for_each(|i| at(0.77 - i as f32 * 0.03)); // and back
+        // At the edge between them it goes nowhere.
+        (0..12).for_each(|i| at(0.2 + i as f32 * 0.025)); // to 0.475
+        (0..20).for_each(|i| at(if i % 2 == 0 { 0.49 } else { 0.51 }));
+        assert_eq!(b.events.len(), 1);
+        assert_eq!(b.events[&1].zones, ["street", "all", "yard", "street"]);
     }
 
     #[test]

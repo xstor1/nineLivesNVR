@@ -187,6 +187,7 @@ async fn seen(app: &Shared, config: &Config, due: &Due, day: &mut Day) {
         cameras: day.cameras.iter().map(|c| c.0.clone()).collect(),
         objects: due.rule.objects.clone(),
         zones: due.rule.zones.clone(),
+        came_from: due.rule.came_from.clone(),
         hide_doubtful: due.rule.checked,
         limit: MOST_EVENTS,
         ..Filter::default()

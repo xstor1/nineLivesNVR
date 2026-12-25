@@ -137,6 +137,7 @@ What was seen, the latest first.
 | | |
 |---|---|
 | `end_ms` | `null` while it goes on. An event that has ended can go on again if the same object comes back |
+| `zones` | in the order in which they were entered; one that was left and entered again is there again |
 | `best_ms`, `area` | when and where it was seen best; parts of the picture from 0 to 1, from the top left |
 | `description` | from the language model, `null` without one or before it is written; `confirmed` is `false` if the model does not see the object |
 | `recognised` | whose face and which number plate, if that is switched on |
@@ -147,6 +148,7 @@ Everything in the address is optional, and an event has to fit all of it:
 |---|---|
 | `camera`, `object` | one or more, with commas between them |
 | `zone` | the name of a zone |
+| `came_from` | another zone where it was before; with `zone=Yard&came_from=Street` only who came in |
 | `from`, `to` | events that go on in this time |
 | `min_score` | from 0 to 1 |
 | `min_ms` | how long it lasts at least |
