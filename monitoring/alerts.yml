@@ -1,0 +1,66 @@
+# What is worth knowing. Tried by `testbed/monitoring.py`.
+groups:
+  - name: ninelives
+    rules:
+      - alert: NinelivesSilent
+        expr: up{job="ninelives"} == 0
+        for: 3m
+        labels: { severity: warning }
+        annotations:
+          summary: Ninelives does not answer
+          description: Recording may still run, but nobody can tell. Look at the server.
+      - alert: NothingIsRecorded
+        expr: nvr_recorder_up == 0
+        for: 2m
+        labels: { severity: critical }
+        annotations:
+          summary: The recorder does not run
+          description: No camera is recorded.
+      - alert: CameraNotRecorded
+        expr: nvr_camera_recording == 0 and on (instance) nvr_recorder_up == 1
+        for: 2m
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $labels.camera }} is not recorded"
+          description: The page System of Ninelives says why.
+      - alert: WritingFails
+        expr: increase(nvr_camera_write_errors_total[10m]) > 0
+        labels: { severity: critical }
+        annotations:
+          summary: "Video of {{ $labels.camera }} cannot be written"
+          description: The disk may be full or broken.
+      - alert: PacketsAreLost
+        expr: increase(nvr_camera_lost_packets_total[30m]) > 1000
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.camera }} loses packets"
+          description: Parts of its video are missing. Look at the cable, the wireless link and the switch.
+      - alert: NothingIsDetected
+        expr: nvr_analyzer_up == 0
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: The detection does not run
+          description: Recording goes on, but there are no events and no messages.
+      - alert: CameraNotAnalysed
+        expr: nvr_detect_running == 0 and on (instance) nvr_analyzer_up == 1
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "Nothing is detected at {{ $labels.camera }}"
+          description: This says nothing about its recording.
+      - alert: CameraCoveredOrTurned
+        expr: nvr_camera_unusual == 1
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.camera }} shows something else than usual"
+          description: It may be covered or turned.
+      - alert: DetectionIsLate
+        expr: >-
+          histogram_quantile(0.95, sum by (instance, le) (rate(nvr_detection_stored_seconds_bucket[10m]))) > 3
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: The detection is late
+          description: One of twenty pictures takes longer than three seconds. The computer may have too much to do.

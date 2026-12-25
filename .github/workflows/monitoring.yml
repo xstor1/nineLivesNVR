@@ -1,0 +1,20 @@
+# Whether Prometheus and Grafana understand the files that people take from here.
+name: Monitoring
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - monitoring/**
+      - crates/api/src/metrics.rs
+      - testbed/monitoring.py
+      - .github/workflows/monitoring.yml
+permissions:
+  contents: read
+jobs:
+  overview:
+    name: Overview in Grafana
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: testbed/monitoring.py

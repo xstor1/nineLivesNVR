@@ -1,0 +1,12 @@
+# For Prometheus. With a login in Ninelives, make a key that may read in
+# Settings > Accounts > Keys for other programs and put it into the file named below.
+global:
+  scrape_interval: 15s
+rule_files:
+  - alerts.yml
+scrape_configs:
+  - job_name: ninelives
+    static_configs:
+      - targets: ["SERVER:8080"]
+    # authorization:
+    #   credentials_file: /etc/prometheus/ninelives-key

@@ -2984,6 +2984,29 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_overview_asks_only_for_what_there_is() {
+        let root = FilePath::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let has = include_str!("metrics.rs");
+        let begins = format!("{}_", config::APP_NAME);
+        let mut found = 0;
+        for file in [
+            "monitoring/grafana.json",
+            "monitoring/alerts.yml",
+            "monitoring/alerts.test.yml",
+            "testbed/monitoring.py",
+        ] {
+            let text = std::fs::read_to_string(root.join(file)).unwrap();
+            let words = text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_');
+            for name in words.filter_map(|w| w.strip_prefix(&begins)) {
+                let name = name.trim_end_matches("_bucket");
+                assert!(has.contains(&format!("\"{name}\"")), "{name} in {file}");
+                found += 1;
+            }
+        }
+        assert!(found > 50, "{found}");
+    }
+
     #[tokio::test]
     async fn tells_what_the_recordings_take() {
         let f = Fixture::new("keep_days=30\nmax_gb=2");
