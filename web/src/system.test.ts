@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { advice, byChance, ceiling, count, facts, highest, lines, megabits, percent, rate, sharing, skipped, speed } from "./system.ts";
+import { advice, byChance, ceiling, count, facts, highest, lines, megabits, percent, rate, sharing, skipped, speed, waiting } from "./system.ts";
 
 test("numbers are short and what is not known is a dash", () => {
   assert.deepEqual([0, 0.004, 0.126, 1, null, undefined].map(percent), ["0 %", "<1 %", "13 %", "100 %", "–", "–"]);
@@ -66,4 +66,12 @@ test("if most cameras lose together it is not about one of them", () => {
   const all = ["A", "B", "C", "D"].map((t) => losing(t, [3, 4, 5, 6]));
   assert.equal(advice([...all, losing("E", [])]).length, 1);
   assert.match(advice(all)[0] ?? "", /^Most cameras .* this computer/);
+});
+
+test("it is said how close the disk was to losing video", () => {
+  const now = new Date(2026, 11, 25, 12).getTime();
+  const text = (fullest: number) => waiting({ since_ms: now - 36e5, fullest, at_ms: now - 6e4 }, now);
+  assert.match(text(0), /hardly anything had to wait\.$/);
+  assert.match(text(0.14), /at most 14 % of it was needed, [^.]*\.$/);
+  assert.match(text(0.8), /80 % .* video gets lost/);
 });

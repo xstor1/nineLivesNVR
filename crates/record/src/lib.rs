@@ -34,6 +34,8 @@ use crate::shared::{Shared, lock};
 
 const COMMIT_EVERY: Duration = Duration::from_secs(1);
 const SYNC_EVERY: Duration = Duration::from_secs(5);
+/// So much of what a camera may keep in memory is worth a warning.
+const NEARLY_FULL: f64 = 0.5;
 /// A disk that came back is seen only by a process that starts anew.
 const UNWRITTEN_MAX: Duration = Duration::from_secs(300);
 /// Rebuilding the index again and again would only wear out a broken disk.
@@ -432,8 +434,17 @@ fn sync_loop(shared: &Shared) {
                 warn!("cannot sync a segment: {e}");
             }
         }
-        if started.elapsed() > SYNC_EVERY {
-            warn!("the disk is slow, syncing took {:?}", started.elapsed());
+        let took = started.elapsed().as_secs_f64();
+        // A disk that pauses is no harm as long as the pictures can wait.
+        let fullest = lock(&shared.cameras)
+            .iter()
+            .map(|c| c.take_fullest())
+            .fold(0.0, f64::max);
+        if took > SYNC_EVERY.as_secs_f64() || fullest >= NEARLY_FULL {
+            warn!(
+                "the disk is slow, syncing took {took:.1} s and the buffer was {:.0} % full",
+                fullest * 100.0
+            );
         }
         next = Instant::now() + SYNC_EVERY;
     }

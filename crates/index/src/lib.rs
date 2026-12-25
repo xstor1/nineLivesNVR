@@ -162,6 +162,10 @@ pub struct CameraStatus {
     pub connections: u64,
     /// Received but not yet written.
     pub queued_bytes: u64,
+    /// The largest share of its buffer that waited for the disk, and when. With all
+    /// of it the camera is not read any more, and loses video a little later.
+    pub fullest: f64,
+    pub fullest_ms: i64,
     pub write_errors: u64,
 }
 

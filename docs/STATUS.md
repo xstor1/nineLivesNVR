@@ -47,6 +47,15 @@ pieces: private memory fell from 1.68 to 1.34 GB.
 After the last changes of the analysis the same test passed again: [report](reports/2026-12-23-nvr-detect-final.md),
 95 % stored within 0.25 s, 0.11 % dropped, 679 MB of graphics memory, 1.8 GB of memory and 0.98 threads for both.
 
+### How close a slow disk was to losing video
+
+The recorder at home warned six times within five hours that syncing took about 5.5 s, and once that it took 49 s. In these
+49 s the disk was busy all the time but wrote 1 to 4 MB/s instead of the usual 17, then it caught up. No video was missing.
+At most of these moments nothing else was started on the server by us. The kernel knows of three commands that this disk did
+not answer in time nine days earlier, before this program ran there. Whether the disk is failing is **not known**. What nobody could say was whether that was close: each camera may keep 32 MB in memory. The warning and the page
+*System* now tell how much of that was needed at most, and there is also a warning when it was more than half. Tested with
+invented numbers, **not** with a disk that pauses.
+
 ### Four hours without a hand
 
 The final version ran for 4.2 hours on the reference server with four simulated cameras (3840×2160, 15 pictures/s),

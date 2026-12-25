@@ -4,7 +4,7 @@
   import Chart from "./Chart.svelte";
   import Header from "./Header.svelte";
   import Losses from "./Losses.svelte";
-  import { bytes, ceiling, count, facts, megabits, percent, rate, skipped, speed } from "./system.ts";
+  import { bytes, ceiling, count, facts, megabits, percent, rate, skipped, speed, waiting } from "./system.ts";
 
   const WINDOWS = [
     [60, "1 hour"],
@@ -182,6 +182,11 @@
       </table>
     </div>
     <p class="small mute">Skipped are pictures that detection had no time for. Recording is not affected by it.</p>
+    {#if system.buffer}
+      <p class={["small", system.buffer.fullest < 0.5 ? "mute" : "red"]}>
+        While the disk is busy, video waits in memory. {waiting(system.buffer, Date.now())}
+      </p>
+    {/if}
   </section>
 
   <Losses />
