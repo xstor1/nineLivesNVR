@@ -421,6 +421,11 @@ Measured with 13 simulated cameras, each switched off twice for 10 to 20 s, from
 
 **Not tested** with real cameras that start again.
 
+The connection of that evening did not have to end at all. One packet had a ruined header, and the program can read what
+follows it. Such a packet now costs the picture it belonged to, as other nonsense did before. A report of the camera that
+cannot be read costs nothing; before, it ended the connection as well. Tried with a simulated camera that sends the same
+error. How long the gap would have been that evening is not known, because the camera also sent other nonsense then.
+
 ## Results of M2
 
 Measured on the reference machine below with 16 simulated cameras, beside a running production Frigate.
