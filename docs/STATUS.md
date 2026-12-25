@@ -251,7 +251,11 @@ and a camera that is away for a while.
 
 Tried as a whole with a simulated camera: a webhook got the message 0.3 s after the bell, with a picture. After the camera was away
 for some seconds it was asked again by itself. Neither the recorder nor the analysis started again when this was switched
-on. The page was looked at in Chromium, light and dark and on the width of a phone. **Not tried:** any real camera or doorbell. The names
+on. The page was looked at in Chromium, light and dark and on the width of a phone.
+
+The 16 real cameras of the reference server were asked once. All answered by ONVIF and said that they have events, and all refused
+the login that is used for their streams. So a login for ONVIF can now be entered apart, and a camera that refuses it is left alone for
+an hour, because some lock out the whole server. **Not tried:** hearing an event from any real camera or doorbell. The names
 of the events come from other open programs and from forums, so some makes may need a correction.
 
 ### A disk that is about to fail

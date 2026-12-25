@@ -15,7 +15,8 @@ use url::Url;
 use crate::{DEVICE, Login};
 
 pub const DEVICE_PATH: &str = "/onvif/device_service";
-const REFUSED: &str = "the camera refused the login, check username and password";
+pub const REFUSED: &str = "the camera refused the login; many cameras keep users of their own for \
+     ONVIF, which are made in their settings";
 /// Basic authentication over HTTP shows the password to the whole network.
 const BARE: &str = "the camera wants the password without protection, which is not done here; \
      allow Digest authentication in its settings";

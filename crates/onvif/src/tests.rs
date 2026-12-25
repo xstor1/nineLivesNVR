@@ -222,8 +222,9 @@ fn wrong_logins_are_explained() {
     let adam: Login = Some(("adam".into(), Secret::new("hunter2")));
     for login in [adam, None] {
         let problem = Device::open("127.0.0.1", port, &login).err().unwrap();
-        assert!(problem.contains("login"), "{problem}");
+        assert!(is_refusal(&problem), "{problem}");
     }
     let nobody = Device::open("127.0.0.1", 1, &eva()).err().unwrap();
+    assert!(!is_refusal(&nobody));
     assert!(nobody.contains("does not answer"), "{nobody}");
 }

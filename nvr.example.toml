@@ -108,6 +108,8 @@ password = "change me"      # or password_env = "GATE_PASSWORD"
 # vehicle, animal, motion, line, area, sound, input, covered.
 # own_events = ["doorbell", "input"]
 # own_events_port = 8000    # port of ONVIF; otherwise ptz_port or 80
+# onvif_username = "nvr"    # if the camera keeps users of their own for ONVIF
+# onvif_password = "change me"
 # keep_days = 30            # or "auto"; also keep_events_days and keep_motion_days
 
 # Detection on this camera only. Areas are lists of points [x, y], measured from

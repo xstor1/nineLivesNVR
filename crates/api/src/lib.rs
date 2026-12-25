@@ -3342,11 +3342,13 @@ mod tests {
         }
     }
 
-    /// A camera whose bell rings with the second question. It counts who listens.
-    fn doorbell() -> u16 {
+    /// A camera whose bell rings with the second question, and who has asked it.
+    fn doorbell() -> (u16, Arc<Mutex<Vec<String>>>) {
         use std::io::{BufRead, BufReader, Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
+        let users = Arc::new(Mutex::new(Vec::new()));
+        let known = users.clone();
         std::thread::spawn(move || {
             let mut asked = 0;
             for stream in listener.incoming() {
@@ -3366,6 +3368,10 @@ mod tests {
                 let mut question = vec![0; length];
                 reader.read_exact(&mut question).unwrap();
                 let question = String::from_utf8(question).unwrap();
+                if let Some((_, user)) = question.split_once("<Username>") {
+                    let user = user.split('<').next().unwrap();
+                    known.lock().unwrap().push(user.to_owned());
+                }
                 let body = if question.contains("<GetCapabilities ") {
                     "<C><Media><XAddr>http://x/m</XAddr></Media><Events><XAddr>http://x/e</XAddr></Events></C>".into()
                 } else if question.contains("<CreatePullPointSubscription ") {
@@ -3397,12 +3403,43 @@ mod tests {
                 .unwrap();
             }
         });
-        port
+        (port, users)
+    }
+
+    #[tokio::test]
+    async fn a_camera_is_asked_with_the_login_that_is_meant() {
+        let (port, users) = doorbell();
+        let f = Fixture::new(
+            "[[camera]]\nname='door'\nmain='rtsp://eva:hunter2@127.0.0.1/x'\n\
+             onvif_username='bell'\nonvif_password='ding'\n",
+        );
+        for (user, onvif) in [("eva", false), ("bell", true)] {
+            users.lock().unwrap().clear();
+            let host = format!("127.0.0.1:{port}");
+            let ask_for = json!({ "host": host, "username": user, "name": "door", "onvif": onvif });
+            let (status, found) = ask(&f, "POST", "/api/settings/find", ask_for).await;
+            assert_eq!(
+                (status, &found["port"]),
+                (200.try_into().unwrap(), &json!(port))
+            );
+            let users = users.lock().unwrap();
+            assert!(
+                !users.is_empty() && users.iter().all(|u| u == user),
+                "{users:?}"
+            );
+        }
+        // Neither password goes to another device.
+        for onvif in [false, true] {
+            let ask_for =
+                json!({ "host": "10.6.6.6", "username": "x", "name": "door", "onvif": onvif });
+            let (status, _) = ask(&f, "POST", "/api/settings/find", ask_for).await;
+            assert_eq!(status, 400);
+        }
     }
 
     #[tokio::test]
     async fn a_bell_of_a_camera_becomes_a_bookmark() {
-        let port = doorbell();
+        let (port, _) = doorbell();
         let camera = |name: &str, port: u16| {
             format!(
                 "[[camera]]\nname='{name}'\nmain='rtsp://127.0.0.1/x'\n\

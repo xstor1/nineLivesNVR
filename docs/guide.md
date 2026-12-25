@@ -344,7 +344,9 @@ Ninelives. Everything they tell becomes a bookmark, so the recording stays as lo
 your phone. No key, no other program and no graphics card is needed.
 
 1. **Camera setup → the camera → What the camera notices itself → Ask what it can tell.** Some cameras want ONVIF switched on
-   in their own settings first, often with a user of its own.
+   in their own settings first. If the camera refuses the login, it probably keeps users of their own for ONVIF: make one in the
+   settings of the camera and enter it under *Another login for ONVIF*. Do not try many passwords in a row, because some cameras
+   then lock out the whole server for a while, the recording included.
 2. Choose what you want, such as *Doorbell*, and save. Below you see whether the camera is connected and what it told last.
    Nothing is asked for unless you choose it.
 3. For messages switch on *Programs and cameras* in a rule under *Settings → Notifications*. Such a rule tells about all

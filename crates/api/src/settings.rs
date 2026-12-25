@@ -267,6 +267,9 @@ pub struct Search {
     password: Option<config::Secret>,
     /// A known camera whose password is used if none is given.
     name: Option<String>,
+    /// The login is one that the camera keeps for ONVIF only.
+    #[serde(default)]
+    onvif: bool,
 }
 
 /// Asks a camera for its streams and whether it can be turned.
@@ -291,9 +294,18 @@ pub async fn find(
                 let mut patch = Patch::new();
                 patch.insert("main".into(), json!(format!("rtsp://{host}/")));
                 patch.insert("sub".into(), Value::Null);
-                patch.insert("username".into(), json!(user));
+                let (used, unused) = if given.onvif {
+                    ("onvif_username", None)
+                } else {
+                    ("username", Some("onvif_username"))
+                };
+                patch.insert(used.into(), json!(user));
+                if let Some(unused) = unused {
+                    patch.insert(unused.into(), Value::Null);
+                }
+                patch.insert("ptz_port".into(), json!(80));
                 let camera = Settings::open(&path)?.preview(Some(&name), patch)?;
-                camera.main.credentials
+                camera.turning.and_then(|t| t.credentials)
             }
             (Some(user), None, None) => Some((user, config::Secret::new(""))),
             (None, _, _) => None,

@@ -27,6 +27,10 @@ const PACE: Duration = Duration::from_millis(500);
 /// Somebody may ring as soon as the camera is back.
 const FIRST_WAIT: Duration = Duration::from_secs(5);
 const LONGEST_WAIT: Duration = Duration::from_secs(60);
+/// Many cameras lock out a computer that tries a wrong login some times, and then it
+/// cannot record either. A change of the settings is tried at once.
+const REFUSED_WAIT: Duration = Duration::from_secs(3600);
+const LONGEST_REFUSED_WAIT: Duration = Duration::from_secs(8 * 3600);
 /// Some cameras repeat that something goes on, others never say that it ended. After
 /// this time it is something new.
 const FORGOTTEN_MS: i64 = 120_000;
@@ -130,6 +134,34 @@ impl Drop for Thread {
     }
 }
 
+/// How long to leave a camera alone that did not answer as it should.
+struct Patience {
+    next: Duration,
+    refused: Duration,
+}
+
+impl Patience {
+    const NEW: Self = Self {
+        next: FIRST_WAIT,
+        refused: REFUSED_WAIT,
+    };
+
+    /// After it had worked for some time.
+    fn after(&mut self, problem: &str, worked: Duration) -> Duration {
+        if worked > LONGEST_WAIT {
+            *self = Self::NEW;
+        }
+        let (wait, longest) = if onvif::is_refusal(problem) {
+            (&mut self.refused, LONGEST_REFUSED_WAIT)
+        } else {
+            (&mut self.next, LONGEST_WAIT)
+        };
+        let now = *wait;
+        *wait = (now * 2).min(longest);
+        now
+    }
+}
+
 struct Ear {
     app: Shared,
     camera: String,
@@ -160,7 +192,7 @@ impl Ear {
     }
 
     fn run(mut self) {
-        let mut wait = FIRST_WAIT;
+        let mut patience = Patience::NEW;
         while !self.stopped() {
             let begun = Instant::now();
             let Err(problem) = self.listen() else { return };
@@ -171,12 +203,9 @@ impl Ear {
             if was.as_ref() != Some(&problem) {
                 warn!(camera = %self.camera, "it does not tell what it notices: {problem}");
             }
+            let wait = patience.after(&problem, begun.elapsed());
             self.state(|s| (s.on, s.error) = (false, Some(problem)));
-            if begun.elapsed() > LONGEST_WAIT {
-                wait = FIRST_WAIT;
-            }
             self.wait(wait);
-            wait = (wait * 2).min(LONGEST_WAIT);
         }
     }
 
@@ -339,5 +368,40 @@ mod tests {
             m.hear(&[told(true, false, source)], 1000);
         }
         assert!(m.0.len() <= MOST_SOURCES);
+    }
+
+    #[test]
+    fn a_camera_that_refuses_the_login_is_left_alone() {
+        let refused = Device::open("127.0.0.1", refusing(), &None).err().unwrap();
+        let mut p = Patience::NEW;
+        let mut after =
+            |problem: &str, worked: u64| p.after(problem, Duration::from_secs(worked)).as_secs();
+        // Some cameras lock out after five wrong ones, for the recording as well.
+        assert_eq!([after(&refused, 0), after(&refused, 0)], [3600, 7200]);
+        let away = "the camera does not answer";
+        assert_eq!([after(away, 0), after(away, 0)], [5, 10]);
+        for _ in 0..9 {
+            after(away, 0);
+            after(&refused, 0);
+        }
+        assert_eq!([after(away, 0), after(&refused, 0)], [60, 8 * 3600]);
+        assert_eq!(after(away, 100), 5);
+    }
+
+    /// A camera that lets nobody in.
+    fn refusing() -> u16 {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let _ = stream.read(&mut [0; 4096]);
+                let no =
+                    b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                stream.write_all(no).unwrap();
+            }
+        });
+        port
     }
 }

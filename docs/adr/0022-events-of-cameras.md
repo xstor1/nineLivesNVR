@@ -17,6 +17,10 @@ listen and mark the moment with a key ([ADR 0019](0019-other-programs.md)).
   where the camera calls the server, needs an open port and an address that the camera can reach.
 - One thread for each camera, and only for those of which it is wanted. If the camera does not answer, it is asked again after 5
   seconds, later once a minute.
+- **After a refused login the camera is left alone for an hour, later for eight.** Many cameras lock out a computer after some
+  wrong logins, and that would stop the recording. A change of the settings is tried at once.
+- **ONVIF can have a login of its own** (`onvif_username`, `onvif_password`), which counts for turning, too. As with the other
+  password, it has to be entered again if the address leads to another device.
 - As for everything by ONVIF, only the path of an address that the camera names is used, never another host.
 
 **Everything becomes a bookmark** with the source *the camera*. Keeping, copies, the list, the time bar and messages then work as they
@@ -40,5 +44,6 @@ would push out the bell of another one.
 - A rule for messages tells about all bookmarks of a camera or none. Whoever chooses motion here gets a message for motion.
 - Cameras can have only a few listeners. One that is stopped hard leaves its place occupied for up to two minutes.
 - What happens and ends while the camera is not connected is lost.
-- **Not tried with a real camera.** The words come from what other open programs know and what people report.
+- **Nothing was heard from a real camera yet.** The 16 cameras of the owner were asked once: all answer by ONVIF and say that they
+  have events, and all refuse the login that is used for their streams. This is why there is a login of its own. The words come from what other open programs know and what people report.
 - Own protocols of makers, such as those of Hikvision, Dahua and Reolink, are not used.

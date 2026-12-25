@@ -40,6 +40,9 @@ export interface CameraSetup {
   /** What the camera notices itself and is asked for. */
   own_events: OwnEvent[] | null;
   own_events_port: number | null;
+  /** Many cameras keep users of their own for ONVIF. */
+  onvif_username: string | null;
+  has_onvif_password: boolean;
   sound: boolean;
 }
 export interface Setup {
@@ -141,8 +144,12 @@ export const removeCamera = (name: string) => send<Setup>("DELETE", `cameras/${n
 export const arrangeCameras = (names: string[]) => send<Setup>("PUT", "order", names);
 export const saveGroups = (groups: Group[]) => send<Setup>("PUT", "groups", groups);
 export const tryCamera = (camera: Patch, name?: string) => send<Trial>("POST", "try", { name, camera }, 40);
-export const findStreams = (host: string, username: string, password: string, name?: string) =>
-  send<Found>("POST", "find", { host, username, password: password || undefined, name }, 40);
+/** With the login for ONVIF if there is one, otherwise with that of the streams. */
+export function findStreams(host: string, form: Pick<Form, "username" | "password" | "onvifUser" | "onvifPassword">, name?: string): Promise<Found> {
+  const onvif = form.onvifUser.trim() !== "";
+  const [username, password] = onvif ? [form.onvifUser, form.onvifPassword] : [form.username, form.password];
+  return send<Found>("POST", "find", { host, username: username.trim(), password: password || undefined, name, onvif }, 40);
+}
 export const readFrigate = (text: string, variables: Record<string, string>) =>
   send<Candidates>("POST", "frigate", { text, variables });
 export const takeFrigate = (text: string, variables: Record<string, string>, take: string[]) =>
@@ -203,6 +210,8 @@ export interface Form {
   /** What the camera notices itself and is asked for, and where. */
   own: OwnEvent[];
   ownPort: string;
+  onvifUser: string;
+  onvifPassword: string;
   sound: boolean;
 }
 
@@ -232,6 +241,8 @@ export function formOf(c: CameraSetup | undefined, defaults: Setup["defaults"]):
     turns: String(c?.ptz_port ?? ""),
     own: [...(c?.own_events ?? [])],
     ownPort: String(c?.own_events_port ?? ""),
+    onvifUser: c?.onvif_username ?? "",
+    onvifPassword: "",
     sound: c?.sound ?? false,
     size: c?.detect.min_size === undefined ? "" : String(Math.round(c.detect.min_size * 1000) / 10),
   };
@@ -272,6 +283,8 @@ export function patchOf(form: Form, before: Form, isNew: boolean): Patch {
   const sorted = (own: OwnEvent[]) => (Object.keys(OWN_EVENTS) as OwnEvent[]).filter((e) => own.includes(e));
   if (!same(sorted(form.own), sorted(before.own))) patch.own_events = form.own.length ? sorted(form.own) : null;
   if (form.ownPort.trim() !== before.ownPort) patch.own_events_port = form.ownPort.trim() ? Number(form.ownPort) : null;
+  text("onvif_username", form.onvifUser, before.onvifUser);
+  if (form.onvifPassword && form.onvifUser.trim()) patch.onvif_password = form.onvifPassword;
   if (form.sound !== before.sound) patch.sound = form.sound;
   if (Object.keys(detect).length) patch.detect = detect;
   return patch;

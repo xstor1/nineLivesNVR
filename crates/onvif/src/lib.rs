@@ -26,6 +26,12 @@ const PTZ: &str = "http://www.onvif.org/ver20/ptz/wsdl";
 
 pub type Login = Option<(String, Secret)>;
 
+/// Whether this problem is a wrong login. Whoever goes on trying is locked out by many
+/// cameras, and that would stop the recording as well.
+pub fn is_refusal(problem: &str) -> bool {
+    problem == soap::REFUSED
+}
+
 /// A camera that answered.
 pub struct Device {
     client: Client,

@@ -21,6 +21,8 @@ const gate: CameraSetup = {
   ptz_port: null,
   own_events: null,
   own_events_port: null,
+  onvif_username: null,
+  has_onvif_password: false,
   sound: false,
 };
 
@@ -106,5 +108,8 @@ test("what a camera notices itself is asked for", () => {
   const set = formOf({ ...gate, own_events: ["person", "doorbell"], own_events_port: 8000 }, usual);
   assert.deepEqual(patchOf({ ...set, own: ["doorbell", "person"] }, set, false), {});
   assert.deepEqual(patchOf({ ...set, own: [], ownPort: "" }, set, false), { own_events: null, own_events_port: null });
+  const login = patchOf({ ...before, onvifUser: " nvr ", onvifPassword: "x" }, before, false);
+  assert.deepEqual(login, { onvif_username: "nvr", onvif_password: "x" });
+  assert.deepEqual(patchOf({ ...before, onvifPassword: "x" }, before, false), {});
   assert.deepEqual([usualPort(before), usualPort({ turns: "2020" })], ["80", "2020"]);
 });

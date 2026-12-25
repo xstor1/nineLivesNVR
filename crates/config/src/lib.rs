@@ -534,6 +534,9 @@ struct RawCamera {
     /// What the camera notices itself and is asked for.
     #[serde(default)]
     own_events: BTreeSet<OwnEvent>,
+    /// Many cameras keep users of their own for ONVIF. Otherwise it is that of the streams.
+    onvif_username: Option<String>,
+    onvif_password: Option<Secret>,
     /// Port of ONVIF for that. Otherwise the one for turning, or 80.
     own_events_port: Option<u16>,
     /// Off unless wanted: in many places people may be filmed, but not listened to.
@@ -844,6 +847,11 @@ fn camera(
     let credentials = c
         .username
         .map(|u| (u, password.unwrap_or_else(|| Secret::new(""))));
+    if c.onvif_password.is_some() && c.onvif_username.is_none() {
+        problems.push(format!("{who}: onvif_password needs onvif_username"));
+    }
+    let onvif_password = c.onvif_password.unwrap_or_else(|| Secret::new(""));
+    let onvif = c.onvif_username.map(|u| (u, onvif_password));
     let mut open = |field: &str, address: &Secret| {
         stream(address, credentials.clone(), c.transport)
             .map_err(|e| problems.push(format!("{who}: {field} {e}")))
@@ -856,7 +864,7 @@ fn camera(
         main.as_ref().map(|main| Turning {
             host: main.url.host_str().unwrap_or_default().to_owned(),
             port,
-            credentials: main.credentials.clone(),
+            credentials: onvif.clone().or_else(|| main.credentials.clone()),
         })
     };
     let turning = c.ptz_port.and_then(asked_at);
@@ -1081,6 +1089,15 @@ mod tests {
         assert_eq!(port("ptz_port=8000"), 8000);
         assert_eq!(port("ptz_port=8000\nown_events_port=2020"), 2020);
         assert!(c("own_events=['ghost']").is_err());
+        let login = |more: &str| {
+            let all = c(&format!("own_events=['doorbell']\n{more}")).unwrap();
+            let (user, password) = all.unwrap().at.credentials.unwrap();
+            (user, password.reveal().to_owned())
+        };
+        assert_eq!(login(""), ("u".into(), "p".into()));
+        let own = "onvif_username='o'\nonvif_password='q'";
+        assert_eq!(login(own), ("o".into(), "q".into()));
+        assert!(c("onvif_password='secret'").is_err_and(|e| !e.to_string().contains("secret")));
     }
 
     #[test]

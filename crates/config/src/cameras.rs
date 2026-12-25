@@ -25,7 +25,7 @@ const HEADER: &str = "\
 const HIDDEN: &str = "[hidden]";
 /// What the web may set. `password_env` is missing on purpose: who logs in must
 /// not be able to send variables of the server somewhere.
-const FIELDS: [&str; 17] = [
+const FIELDS: [&str; 19] = [
     "name",
     "title",
     "group",
@@ -42,6 +42,8 @@ const FIELDS: [&str; 17] = [
     "ptz_port",
     "own_events",
     "own_events_port",
+    "onvif_username",
+    "onvif_password",
     "sound",
 ];
 /// Parts of an address that are a login, however short.
@@ -107,6 +109,8 @@ pub struct View {
     pub ptz_port: Option<i64>,
     pub own_events: Option<Json>,
     pub own_events_port: Option<i64>,
+    pub onvif_username: Option<String>,
+    pub has_onvif_password: bool,
     pub sound: bool,
 }
 
@@ -195,6 +199,8 @@ impl Settings {
                 ptz_port: c.get("ptz_port").and_then(Value::as_integer),
                 own_events: keep("own_events"),
                 own_events_port: c.get("own_events_port").and_then(Value::as_integer),
+                onvif_username: text("onvif_username"),
+                has_onvif_password: c.contains_key("onvif_password"),
                 sound: c.get("sound").and_then(Value::as_bool).unwrap_or(false),
                 detect: c
                     .get("detect")
@@ -269,7 +275,15 @@ impl Settings {
                 "the short name cannot change, because the recordings are stored under it",
             ));
         }
-        for field in ["title", "group", "sub", "username", "password"] {
+        for field in [
+            "title",
+            "group",
+            "sub",
+            "username",
+            "password",
+            "onvif_username",
+            "onvif_password",
+        ] {
             // An empty field of a form means that there is nothing.
             if patch
                 .get(field)
@@ -304,6 +318,10 @@ impl Settings {
             camera.remove("password");
             camera.remove("password_env");
         }
+        if patch.get("onvif_username").is_some_and(Json::is_null) {
+            camera.remove("onvif_password");
+        }
+        let own_onvif_password = patch.contains_key("onvif_password");
         let addresses =
             ["main", "sub"].map(|f| patch.get(f).and_then(Json::as_str).map(str::to_owned));
         merge(&mut camera, patch)?;
@@ -333,13 +351,16 @@ impl Settings {
             .iter()
             .any(|f| old.contains_key(*f) && camera.get(*f) == old.get(*f));
         let known = hosts(&old);
-        if kept
-            && !own_password
-            && login.is_none()
-            && hosts(&camera).iter().any(|h| !known.contains(h))
-        {
+        let elsewhere = hosts(&camera).iter().any(|h| !known.contains(h));
+        if kept && !own_password && login.is_none() && elsewhere {
             return Err(wrong(
                 "enter the password again, because the address leads to another device",
+            ));
+        }
+        let kept = old.contains_key("onvif_password") && camera.contains_key("onvif_password");
+        if kept && !own_onvif_password && elsewhere {
+            return Err(wrong(
+                "enter the password for ONVIF again, because the address leads to another device",
             ));
         }
         Ok((place, camera))
@@ -786,6 +807,20 @@ mod tests {
         let moved = change(json!({"main": "rtsp://me:n%23w@10.6.6.6/main", "sub": null})).unwrap();
         assert_eq!(moved["password"].as_str(), Some("n#w"));
         assert_eq!(moved["main"].as_str(), Some("rtsp://10.6.6.6/main"));
+        // The one for ONVIF is another one and has to be entered as well.
+        let (_dir, path) = start(&GATE.replace(
+            "name='gate'\n",
+            "name='gate'\nonvif_username='o'\nonvif_password='q'\n",
+        ));
+        let settings = Settings::open(&path).unwrap();
+        let view = &settings.views()[0];
+        assert!(view.has_onvif_password && view.onvif_username.as_deref() == Some("o"));
+        let onvif = |value| settings.changed(Some("gate"), patch(value)).map(|(_, c)| c);
+        let elsewhere = json!({"main": "rtsp://10.6.6.6/main", "sub": null, "password": "new"});
+        let error = onvif(elsewhere).unwrap_err().to_string();
+        assert!(error.contains("for ONVIF again"), "{error}");
+        let none = onvif(json!({"onvif_username": ""})).unwrap();
+        assert!(!none.contains_key("onvif_password") && none.contains_key("password"));
         // Nor does a hidden part of the address travel.
         let bare = change(json!({"username": ""})).unwrap();
         assert!(!bare.contains_key("password") && !bare.contains_key("username"));

@@ -109,7 +109,7 @@
     finding = true;
     [found, findProblem] = [undefined, ""];
     try {
-      found = await findStreams(host, form.username.trim(), form.password, name);
+      found = await findStreams(host, form, name);
       const { main, sub } = choose(found.streams);
       if (main) [form.main, form.sub] = [main, sub];
       form.turns = found.turns ? String(found.port) : "";
@@ -129,7 +129,7 @@
     asking = true;
     askProblem = "";
     try {
-      found = await findStreams(hostOf(form.main), form.username.trim(), form.password, name);
+      found = await findStreams(hostOf(form.main), form, name);
       takePort(found.port);
     } catch (e) {
       askProblem = sentence(e);
@@ -302,6 +302,27 @@
           {:else}Most cameras tell their streams themselves (ONVIF). Some want it switched on in their own settings first.{/if}
         </span>
       </div>
+      <details open={Boolean(before?.onvifUser) || /ONVIF/.test(findProblem + askProblem)}>
+        <summary>Another login for ONVIF</summary>
+        <div class="fine">
+          <p class="small mute whole">
+            Many cameras keep the users for ONVIF apart from the others. Make one in the settings of the camera and enter it here. It is used for finding
+            streams, for turning and for what the camera notices itself.
+          </p>
+          <label class="field"
+            >User for ONVIF<input class="input" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="As above" bind:value={form.onvifUser} /></label
+          >
+          <label class="field"
+            >Password for ONVIF<input
+              class="input"
+              type="password"
+              autocomplete="new-password"
+              placeholder={camera?.has_onvif_password ? "Unchanged" : ""}
+              bind:value={form.onvifPassword}
+            /></label
+          >
+        </div>
+      </details>
       <label class="field"
         >Main stream
         <input class="input" placeholder="rtsp://192.168.1.20/stream1" autocomplete="off" autocapitalize="off" spellcheck="false" bind:value={form.main} />
@@ -601,6 +622,9 @@
     grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
     gap: 16px 24px;
     padding-top: 14px;
+  }
+  .whole {
+    grid-column: 1 / -1;
   }
   summary {
     font-weight: 500;
