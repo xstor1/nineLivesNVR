@@ -119,6 +119,10 @@ struct App {
     /// Preparing clips reads all over the disk that the recorder writes to.
     clips: Arc<Semaphore>,
     pace: clip::Pace,
+    /// Of what is read by links.
+    shared_pace: clip::Pace,
+    /// How many videos are read by links at once.
+    watching: Arc<Semaphore>,
     exports: exports::Exports,
     copies: Arc<copies::State>,
     backup: backup::State,
@@ -499,6 +503,18 @@ async fn log_in(
     connection: Connection,
     Json(given): Json<Credentials>,
 ) -> Result<Response, Failure> {
+    // Goes on without the sender. Otherwise who hangs up early could try codes without
+    // a line in the log.
+    let work = tokio::spawn(check_login(app, connection, given));
+    work.await.unwrap_or(Err(INTERNAL))
+}
+
+async fn check_login(
+    app: Shared,
+    connection: Connection,
+    given: Credentials,
+) -> Result<Response, Failure> {
+    const WRONG: Failure = Failure(StatusCode::UNAUTHORIZED, "wrong name or password");
     let name = given.name.clone();
     let proof = app.logins.proof(&name);
     let note = |kind, what: &str| {
@@ -510,10 +526,10 @@ async fn log_in(
         app.note(entry);
     };
     match check_password(&app, &connection, given.name, given.password, given.code).await {
-        Checked::Right => note(Deed::Login, ""),
+        Checked::Right => {}
         Checked::Wrong => {
             note(Deed::Refused, "");
-            return Err(Failure(StatusCode::UNAUTHORIZED, "wrong name or password"));
+            return Err(WRONG);
         }
         Checked::NeedsCode => {
             let entry = login_entry(&app, &connection, &name, Deed::Refused, "no code");
@@ -533,9 +549,15 @@ async fn log_in(
             return Err(Failure(StatusCode::TOO_MANY_REQUESTS, "too many attempts"));
         }
     }
-    let open = tokio::task::spawn_blocking(move || app.logins.open_as(&name, proof.as_ref()));
-    let cookie = open.await.ok().and_then(Result::ok);
-    let cookie = cookie.ok_or(INTERNAL)?;
+    let (logins, who) = (app.clone(), name.clone());
+    let open = move || logins.logins.open_as(&who, proof.as_ref());
+    let cookie = tokio::task::spawn_blocking(open).await;
+    // The password was changed while it was checked.
+    let Some(cookie) = cookie.ok().and_then(Result::ok) else {
+        note(Deed::Refused, "");
+        return Err(WRONG);
+    };
+    note(Deed::Login, "");
     Ok(([(header::SET_COOKIE, cookie)], StatusCode::NO_CONTENT).into_response())
 }
 
@@ -918,6 +940,8 @@ fn router(config: Config, place: Place, web: &FilePath) -> Result<(Router, Share
         questions: Arc::new(Semaphore::new(2)),
         clips: Arc::new(Semaphore::new(1)),
         pace: clip::Pace::default(),
+        shared_pace: clip::Pace::new(clip::SHARED_SPEED),
+        watching: Arc::new(Semaphore::new(links::MOST_WATCHING)),
         exports: exports::Exports::new(config.storage.exports.clone()),
         notices: notices::Notices::default(),
         copies: Arc::default(),
@@ -1631,7 +1655,7 @@ mod tests {
         index.save([&second]).unwrap();
         // Nothing is copied before this is over.
         let later = tokio::time::Instant::now() + Duration::from_secs(2);
-        f.app.pace.next(later);
+        f.app.pace.hold(later).await;
 
         let json = [("content-type", "application/json")];
         let body = json!({ "camera": "cam", "from": T0, "to": T0 + 20_000 });
@@ -3915,7 +3939,7 @@ mod tests {
         let f = with_exports();
         let app = f.app.clone();
         std::thread::spawn(move || log::run(&app));
-        let kept = json!({ "camera": "cam", "title": "Gate", "name": "Parcel", "start_ms": T0, "end_ms": T0 + 9000 });
+        let kept = json!({ "camera": "cam", "title": "Gate", "start_ms": T0, "end_ms": T0 + 9000 });
         let file = |name: &str| f.dir.path().join("exports").join(name);
         std::fs::write(file("1-cam.json"), kept.to_string()).unwrap();
         std::fs::write(file("1-cam.mp4"), "video").unwrap();
@@ -3953,8 +3977,8 @@ mod tests {
             [
                 json!([null, "watched", "", "", ["cam"], null]),
                 json!([null, "saved", "", "", ["cam"], from]),
-                json!([null, "watched", "export", "Parcel", ["cam"], null]),
-                json!([null, "saved", "export", "Parcel", ["cam"], null]),
+                json!([null, "watched", "export", "", ["cam"], null]),
+                json!([null, "saved", "export", "", ["cam"], null]),
                 json!([null, "changed", "PUT mode", "paused", [], null]),
                 json!([null, "changed", "PUT mode", "resumed", [], null]),
                 json!([null, "changed", "PUT mode", "away", [], null]),
@@ -4012,6 +4036,102 @@ mod tests {
                 json!(["eva", "refused", "", "", [], null]),
             ]
         );
+    }
+
+    /// Asks and hangs up before there is an answer.
+    async fn hang_up(f: &Fixture, uri: &str, headers: &[(&str, &str)], body: String) {
+        let method = if body.is_empty() { "GET" } else { "POST" };
+        let asked = f.send(method, uri, headers, body);
+        let early = tokio::time::timeout(Duration::from_millis(5), asked).await;
+        assert!(early.is_err(), "too late for this test");
+    }
+
+    #[tokio::test]
+    async fn who_hangs_up_early_is_noted_all_the_same() {
+        use base64::Engine;
+        let key = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP";
+        let f = Fixture::new(&format!("{}\ncode_key='{key}'", with_user()));
+        let app = f.app.clone();
+        std::thread::spawn(move || log::run(&app));
+        let kind = [("content-type", "application/json")];
+        let given = json!({ "name": "eva", "password": "pw", "code": "1" }).to_string();
+        hang_up(&f, "/api/login", &kind, given).await;
+        let first = json!(["eva", "refused", "code", "", [], null]);
+        assert_eq!(noted(&f, 1).await, std::slice::from_ref(&first));
+        let both = base64::prelude::BASE64_STANDARD.encode("eva:pw");
+        let sent = [("authorization", format!("Basic {both}"))];
+        let sent = [(sent[0].0, sent[0].1.as_str())];
+        hang_up(&f, "/metrics", &sent, String::new()).await;
+        let second = json!(["eva", "refused", "no code", "", [], null]);
+        assert_eq!(noted(&f, 2).await, [first, second]);
+    }
+
+    #[tokio::test]
+    async fn no_login_is_noted_if_the_password_was_changed_meanwhile() {
+        let f = Fixture::new(&with_user());
+        let app = f.app.clone();
+        std::thread::spawn(move || log::run(&app));
+        let turn = f.app.login_queue.clone().acquire_owned().await.unwrap();
+        let kind = [("content-type", "application/json")];
+        let given = json!({ "name": "eva", "password": "pw" }).to_string();
+        let change = async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            // Also the same password counts as another one, because it is mixed anew.
+            let mut users = f.app.config().api.user.clone();
+            users[0].password_hash = config::Secret::new(hash_password("pw").unwrap());
+            f.app.logins.set_users(users, None);
+            drop(turn);
+        };
+        let (answer, ()) = tokio::join!(f.send("POST", "/api/login", &kind, given), change);
+        assert_eq!(answer.status, 401);
+        assert_eq!(
+            noted(&f, 1).await,
+            [json!(["eva", "refused", "", "", [], null])]
+        );
+    }
+
+    #[tokio::test]
+    async fn links_do_not_hold_up_the_others() {
+        let f = with_exports();
+        let kept = json!({ "camera": "cam", "title": "Gate", "start_ms": T0, "end_ms": T0 + 9000 });
+        let file = |ending| f.dir.path().join(format!("exports/1-cam.{ending}"));
+        let video: Vec<u8> = (0..300_000_u32).map(|i| b'a' + (i % 23) as u8).collect();
+        std::fs::write(file("json"), kept.to_string()).unwrap();
+        std::fs::write(file("mp4"), &video).unwrap();
+        let token = f.app.links.for_test("1-cam");
+        let (own, shared) = (
+            "/api/exports/1-cam/video.mp4".to_owned(),
+            format!("/api/shared/{token}/video.mp4"),
+        );
+        let far = tokio::time::Instant::now() + Duration::from_secs(600);
+        let soon = Duration::from_millis(300);
+        for (held, waits, goes) in [
+            (&f.app.shared_pace, &shared, &own),
+            (&f.app.pace, &own, &shared),
+        ] {
+            held.hold(far).await;
+            let answer = f.get(goes).await;
+            assert_eq!(answer.body.as_bytes(), video, "{goes}");
+            assert_eq!(answer.headers[header::CONTENT_LENGTH], "300000");
+            let part = f
+                .send("GET", goes, &[("range", "bytes=70000-199999")], "")
+                .await;
+            assert_eq!(part.status, StatusCode::PARTIAL_CONTENT);
+            assert_eq!(part.headers[header::CONTENT_LENGTH], "130000");
+            assert_eq!(part.body.as_bytes(), &video[70_000..200_000]);
+            let late = tokio::time::timeout(soon, f.get(waits)).await;
+            assert!(late.is_err(), "{waits}");
+            held.hold(tokio::time::Instant::now()).await;
+        }
+        // Only so many at once, and a place is free again when somebody leaves.
+        let all = f.app.watching.clone();
+        let most = u32::try_from(links::MOST_WATCHING).unwrap();
+        assert_eq!(all.available_permits(), links::MOST_WATCHING);
+        let places = all.acquire_many_owned(most).await.unwrap();
+        assert_eq!(f.get(&shared).await.status, 503);
+        assert_eq!(f.get(&own).await.status, 200);
+        drop(places);
+        assert_eq!(f.get(&shared).await.status, 200);
     }
 
     #[tokio::test]

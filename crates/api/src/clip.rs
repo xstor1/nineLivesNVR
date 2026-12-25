@@ -3,7 +3,7 @@
 use std::fs::File;
 use std::io::{self, Write};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::{Body, Bytes};
@@ -13,6 +13,7 @@ use axum::response::{IntoResponse, Response};
 use futures::stream;
 use index::{Index, Segment};
 use media::{Clip, Source};
+use tokio::sync::Mutex;
 use tokio::time::Instant;
 use tracing::warn;
 
@@ -26,23 +27,44 @@ const PIECE: usize = 256 << 10;
 /// disk, and sixteen cameras with 4K need 15 MB/s of it.
 const SPEED: u64 = 40_000_000;
 
+/// The same for everything that is read by links, on top of that. Nobody has to log in
+/// for it, so it must not hold up the others.
+pub const SHARED_SPEED: u64 = 20_000_000;
+
 /// Spreads the reading of all clips evenly over time.
-#[derive(Clone, Default)]
-pub struct Pace(Arc<Mutex<Option<Instant>>>);
+#[derive(Clone)]
+pub struct Pace {
+    speed: u64,
+    free: Arc<Mutex<Option<Instant>>>,
+}
+
+impl Default for Pace {
+    fn default() -> Self {
+        Self::new(SPEED)
+    }
+}
 
 impl Pace {
-    /// When the next piece may be read.
-    pub fn next(&self, now: Instant) -> Instant {
-        self.take(now, PIECE)
+    pub fn new(speed: u64) -> Self {
+        let free = Arc::default();
+        Self { speed, free }
     }
 
-    /// The same for a piece of another size.
-    pub fn take(&self, now: Instant, bytes: usize) -> Instant {
-        let mut free = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let start = free.map_or(now, |free| free.max(now));
-        let takes = Duration::from_nanos(bytes as u64 * 1_000_000_000 / SPEED);
-        *free = Some(start + takes);
-        start
+    /// Waits until so much may be read. Who leaves meanwhile takes nothing from the
+    /// others, because the time counts only when it is their turn.
+    pub async fn turn(&self, bytes: usize) {
+        /// Timers are late by a millisecond or two, which would make everything slower.
+        const LATE: Duration = Duration::from_millis(20);
+        let mut free = self.free.lock().await;
+        let now = Instant::now();
+        let start = free.map_or(now, |free| free.max(now - LATE));
+        tokio::time::sleep_until(start).await;
+        *free = Some(start + Duration::from_nanos(bytes as u64 * 1_000_000_000 / self.speed));
+    }
+
+    #[cfg(test)]
+    pub async fn hold(&self, until: Instant) {
+        *self.free.lock().await = Some(until);
     }
 }
 
@@ -163,7 +185,7 @@ pub async fn copy(
         if sync {
             waiting = 0;
         }
-        tokio::time::sleep_until(pace.next(Instant::now())).await;
+        pace.turn(PIECE).await;
         let step = move || {
             file.write_all(&bytes)?;
             if sync {
@@ -190,7 +212,7 @@ fn body(clip: Clip, pace: Pace) -> Body {
     };
     let header = stream::iter([Ok(Bytes::from(clip.header))]);
     let video = stream::try_unfold((copying, pace), async |(mut copying, pace)| {
-        tokio::time::sleep_until(pace.next(Instant::now())).await;
+        pace.turn(PIECE).await;
         let read = move || {
             copying
                 .next()
@@ -208,21 +230,35 @@ fn body(clip: Clip, pace: Pace) -> Body {
 mod tests {
     use super::*;
 
-    #[test]
-    fn all_downloads_share_one_speed() {
-        let (one, now) = (Pace::default(), Instant::now());
+    #[tokio::test]
+    async fn all_downloads_share_one_speed() {
+        let one = Pace::default();
         let other = one.clone();
-        let mut last = now;
-        for _ in 0..200 {
-            one.next(now);
-            last = other.next(now);
+        let begun = Instant::now();
+        for _ in 0..50 {
+            one.turn(PIECE).await;
+            other.turn(PIECE).await;
         }
-        let bytes = 399.0 * PIECE as f64;
-        let speed = bytes / (last - now).as_secs_f64();
-        assert!((speed / SPEED as f64 - 1.0).abs() < 0.01, "{speed}");
+        let speed = 100.0 * PIECE as f64 / begun.elapsed().as_secs_f64();
+        assert!(speed < 1.06 * SPEED as f64, "{speed}");
         // Time that nobody used is not made up for by a burst.
-        let later = last + Duration::from_secs(60);
-        assert_eq!(one.next(later), later);
-        assert!(one.next(later) > later);
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        let begun = Instant::now();
+        for _ in 0..50 {
+            one.turn(PIECE).await;
+        }
+        assert!(begun.elapsed() > Duration::from_millis(280));
+    }
+
+    #[tokio::test]
+    async fn who_gives_up_takes_nothing_from_the_others() {
+        use futures::FutureExt;
+        let pace = Pace::default();
+        pace.hold(Instant::now() + Duration::from_millis(200)).await;
+        for _ in 0..10_000 {
+            assert!(pace.turn(PIECE).now_or_never().is_none());
+        }
+        let turn = tokio::time::timeout(Duration::from_secs(5), pace.turn(PIECE));
+        assert!(turn.await.is_ok());
     }
 }

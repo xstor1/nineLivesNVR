@@ -39,6 +39,6 @@ Only people who may change everything see it. Keys for programs do not.
 
 - It is no proof. Whoever can write to the files of the server can change it.
 - Not in it: how long somebody watched live, only when it began. Changes of files by hand. What cameras or phones do by themselves.
-  A change whose sender hung up before the answer.
+  A change whose sender hung up before the answer. Attempts to log in are noted also then.
 - Behind a reverse proxy, the address is the one of the proxy.
 - It is not in the [copy beside the recordings](0023-settings-beside-recordings.md): it belongs to the old installation and is not needed to go on.

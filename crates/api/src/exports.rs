@@ -29,12 +29,11 @@ use media::Clip;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
-use tokio::time::Instant;
 use tower::ServiceExt;
 use tower_http::services::ServeFile;
 use tracing::{info, warn};
 
-use crate::clip::Stopped;
+use crate::clip::{Pace, Stopped};
 use crate::log::Told;
 use crate::login::Sight;
 use crate::{
@@ -634,18 +633,30 @@ pub async fn video(
     Path(id): Path<String>,
     request: Request,
 ) -> Result<Response, Failure> {
-    let directory = app.exports.directory()?;
-    check_id(&id)?;
-    tell_which(&app, &told, &id).await;
-    let whole = serve(directory.join(format!("{id}.mp4")), request).await;
-    // Mostly from the disk of the recorder, and with a link anybody may ask.
     let pace = app.pace.clone();
+    send(&app, &told, &id, request, pace, ()).await
+}
+
+/// Mostly this is read from the disk of the recorder, so not faster than the pace. What
+/// is held is let go with the last byte, or when nobody wants more.
+pub async fn send(
+    app: &Shared,
+    told: &Told,
+    id: &str,
+    request: Request,
+    pace: Pace,
+    held: impl Send + 'static,
+) -> Result<Response, Failure> {
+    let directory = app.exports.directory()?;
+    check_id(id)?;
+    tell_which(app, told, id).await;
+    let whole = serve(directory.join(format!("{id}.mp4")), request).await;
     Ok(whole.map(|body| {
         let pieces = body.into_data_stream().then(move |piece| {
-            let bytes = piece.as_ref().map_or(0, Bytes::len);
-            let turn = pace.take(Instant::now(), bytes);
+            let _ = &held;
+            let pace = pace.clone();
             async move {
-                tokio::time::sleep_until(turn).await;
+                pace.turn(piece.as_ref().map_or(0, Bytes::len)).await;
                 piece
             }
         });
