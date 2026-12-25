@@ -62,7 +62,7 @@ repository, so anybody can repeat it.
 | | |
 |---|---|
 | Other hardware for detection | the largest difference; nothing is planned before NVIDIA works for weeks |
-| Integration for Home Assistant | sensors, the last picture, what happened in words and the bell of a camera come over MQTT, and live video with its *Generic Camera*; no recordings there and no switches |
+| Integration for Home Assistant | sensors, the last picture, what happened in words and the bell of a camera come over MQTT, a ready-made automation sends messages with a picture, and live video comes with its *Generic Camera*; no recordings there and no switches |
 | Talking through the camera, WebRTC | |
 | [Recognising sounds](https://docs.frigate.video/configuration/audio_detectors) and transcription | sound is only recorded |
 | [Following with a camera that turns](https://docs.frigate.video/configuration/autotracking) | turning by hand and saved positions exist |

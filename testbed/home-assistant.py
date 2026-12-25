@@ -331,7 +331,7 @@ def main():
 
             automate("gate", cameras=["Front gate"], address="http://nvr.home:8080/")
             light = {"action": "rest_command.nvr_bookmark", "data": {"camera": "{{ event.camera }}", "text": "Light for {{ title }}"}}
-            automate("attic", cameras=["attic"], zones=["Yard"], take_back=True, actions=[light])
+            automate("yard", cameras=["attic"], zones=["Yard"], take_back=True, actions=[light])
 
             def push(count):
                 wait(lambda: len(pushed) >= count, 20)

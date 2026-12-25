@@ -61,7 +61,8 @@ blueprint:
       name: Take back false alarms
       description: >-
         If the language model sees something else than the detection, the message disappears from
-        the phone. The model can be wrong as well, so this is off.
+        the phone. The model can be wrong as well, so this is off. An iPhone may keep the message if
+        the app was not used for a while.
       default: false
       selector:
         boolean:
