@@ -243,6 +243,10 @@ impl Storage {
     pub fn copies_db(&self) -> PathBuf {
         self.data.join("copies.db")
     }
+    /// With which somebody without a login may watch an export.
+    pub fn links_file(&self) -> PathBuf {
+        self.data.join("links.json")
+    }
     /// With which other programs may ask.
     pub fn keys_file(&self) -> PathBuf {
         self.data.join("keys.json")

@@ -70,11 +70,13 @@ export const CHANGES: Record<string, string> = {
   "DELETE bookmarks/{id}": "Deleted the bookmark @ of #",
   "PUT mode": "Switched to @",
   "POST exports": "Exported @ from #",
+  "POST exports/{id}/link": "Made a link to the export @ of #",
+  "DELETE exports/{id}/link": "Ended the link to the export @ of #",
   "PATCH exports/{id}": "Renamed an export of # to @",
   "DELETE exports/{id}": "Deleted the export @ of #",
 };
 
-export const whoOf = (e: Entry): string => e.who ?? (e.kind === "refused" ? "Unknown name" : "Somebody");
+export const whoOf = (e: Entry): string => e.who ?? (e.kind === "refused" ? "Unknown name" : e.what === "link" ? "With a link" : "Somebody");
 
 function list(names: string[]): string {
   if (names.length > 4) return `${names.slice(0, 3).join(", ")} and ${names.length - 3} more`;

@@ -69,6 +69,9 @@ test("a typed time is understood", () => {
 test("an old time says its day", () => {
   const now = at(12, 22, 14, 32);
   assert.equal(moment(at(12, 22, 13, 20), now), "13:20");
+  assert.equal(moment(at(12, 22, 23, 59), now), "23:59");
+  assert.equal(moment(at(12, 23, 0, 0), now), "tomorrow 00:00");
+  assert.equal(moment(at(12, 29, 8, 0), now), "December 29, 08:00");
   assert.equal(moment(at(12, 21, 23, 59), now), "yesterday 23:59");
   assert.equal(moment(at(12, 19, 8, 0), now), "December 19, 08:00");
   assert.equal(moment(new Date(2025, 11, 31, 8).getTime(), now), "December 31, 2025, 08:00");

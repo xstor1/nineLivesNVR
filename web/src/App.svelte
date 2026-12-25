@@ -21,6 +21,7 @@
   import { runClock, setServerTime, time } from "./now.svelte.ts";
   import { summary } from "./status.ts";
   import Settings from "./Settings.svelte";
+  import Shared from "./Shared.svelte";
   import Setup from "./Setup.svelte";
   import SetupCamera from "./SetupCamera.svelte";
   import SetupFrigate from "./SetupFrigate.svelte";
@@ -167,7 +168,9 @@
   {/if}
 {/snippet}
 
-{#if session && !inside}
+{#if route[0] === "watch"}
+  <Shared token={route[1] ?? ""} />
+{:else if session && !inside}
   <Login app={session.app} onsuccess={entered} />
 {:else if session && overview}
   <Finder {overview} pages={pagesOf(overview, session.watches, session.limited)} camera={camera?.name} />

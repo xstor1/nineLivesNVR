@@ -53,6 +53,7 @@ repository, so anybody can repeat it.
 | [Rights for single cameras](https://docs.frigate.video/configuration/authentication) | roles with lists of cameras | a list of cameras for each person who only watches |
 | [Events from other programs](https://docs.frigate.video/integrations/api/create-event-events-camera-name-label-create-post) | with a login that may change everything | with a key for each program, which only adds bookmarks unless it may read as well |
 | What cameras notice themselves (doorbell, wired contact) | not found in its documentation; another program can pass it on | asked for by ONVIF, becomes a bookmark and a message |
+| One video for somebody without a login | a button copies the address of an export, [which asks for a login](https://github.com/blakeblackshear/frigate/issues/13103) | a link to one export that ends after some days |
 | Copies of recordings in another place | none; [scripts of others](https://github.com/blakeblackshear/frigate/discussions/4315) | those with events and bookmarks, seconds after they were made, by WebDAV |
 | Licence | MIT | Apache-2.0 |
 

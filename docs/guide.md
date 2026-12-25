@@ -62,6 +62,10 @@ many days the disk is enough. A 4K camera needs about 80 GB a day.
 A part of a recording can be downloaded, or kept under *Exports*, where nothing deletes it. Both also work as a
 time-lapse.
 
+*Share* beside an export makes a link for somebody without a login, such as a neighbour or the police. They see this one video, can
+download it, and nothing else. It works for 1, 7 or 30 days, and *End the link* stops it before. It is shown only once. At home it usually works only
+in your own network or over your VPN, because nothing here opens your router. For somebody outside, download the video and send it.
+
 If recordings have a disk of their own and it is missing, recording stops with a message instead of filling the system
 disk.
 

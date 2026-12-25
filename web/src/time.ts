@@ -72,6 +72,8 @@ export function fullDay(ms: number): string {
 /** "13:20" today, otherwise with the day. */
 export function moment(ms: number, now: number): string {
   const time = clock(ms, false);
+  if (ms >= startOfDay(now, 2)) return `${dayName(ms, now)}, ${time}`;
+  if (ms >= startOfDay(now, 1)) return `tomorrow ${time}`;
   if (ms >= startOfDay(now)) return time;
   if (ms >= startOfDay(now, -1)) return `yesterday ${time}`;
   return `${dayName(ms, now)}, ${time}`;

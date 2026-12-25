@@ -37,6 +37,7 @@ test("an entry is one sentence", () => {
   assert.equal(told({ what: "POST people", about: "$& #1" }), "Added the person $& #1");
   assert.equal(told({ what: "POST something/new", about: "x" }), "Changed something: POST something/new x");
   assert.equal(whoOf(entry({ who: null, kind: "refused" })), "Unknown name");
+  assert.equal(whoOf(entry({ who: null, kind: "saved", what: "link" })), "With a link");
 });
 
 test("it is told when, how often and from where", () => {

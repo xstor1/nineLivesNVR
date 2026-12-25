@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Export } from "./api.ts";
-import { detailsOf, find, isWaiting, isYoung, nameOfFile, progress, titleOf } from "./exports.ts";
+import { detailsOf, find, isWaiting, isYoung, nameOfFile, progress, reaches, titleOf } from "./exports.ts";
 
 const NOW = new Date(2026, 11, 22, 14, 32).getTime();
 const one = (change: Partial<Export> = {}): Export => ({
@@ -19,6 +19,7 @@ const one = (change: Partial<Export> = {}): Export => ({
   speed: null,
   missing_ms: 0,
   damaged_ms: 0,
+  link_until_ms: null,
   ...change,
 });
 
@@ -55,4 +56,11 @@ test("only a recording that still exists can be opened", () => {
   assert.equal(isYoung(one(), null), false);
   assert.equal(isYoung(one(), NOW), false);
   assert.equal(isYoung(one(), one().start_ms - 1), true);
+});
+
+test("a link says who can use it", () => {
+  for (const host of ["localhost", "127.0.0.1", "[::1]"]) assert.match(reaches(host), /only on this computer/, host);
+  for (const host of ["192.168.0.10", "10.1.2.3", "172.16.0.1", "172.31.9.9", "kamery", "nvr.local", "[fd00::1]"])
+    assert.match(reaches(host), /only in your network/, host);
+  for (const host of ["cameras.example.com", "172.32.0.1", "192.169.0.1", "81.2.3.4"]) assert.match(reaches(host), /everybody/, host);
 });

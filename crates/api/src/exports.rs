@@ -35,7 +35,9 @@ use tracing::{info, warn};
 use crate::clip::Stopped;
 use crate::log::Told;
 use crate::login::Sight;
-use crate::{DAY_MS, Failure, NOT_FOUND, Period, Shared, check_camera, clip, now_ms, playlist};
+use crate::{
+    DAY_MS, Failure, NOT_FOUND, Period, Shared, check_camera, clip, links, now_ms, playlist,
+};
 
 pub const LONGEST_PICTURE: usize = 512 << 10;
 const LONGEST_NAME: usize = 100;
@@ -254,7 +256,7 @@ fn failed(e: &io::Error) -> Failure {
     NOT_SAVED
 }
 
-async fn tell_which(app: &Shared, told: &Told, id: &str) {
+pub async fn tell_which(app: &Shared, told: &Told, id: &str) {
     let kept = if let Some(job) = app.exports.job(id) {
         Some(job.kept.clone())
     } else if let Ok(directory) = app.exports.directory() {
@@ -267,6 +269,33 @@ async fn tell_which(app: &Shared, told: &Told, id: &str) {
         told.about(kept.name.as_deref().unwrap_or_default());
         told.camera(&kept.camera);
     }
+}
+
+/// What somebody with a link is told about a finished one, which is less than people
+/// with a login know.
+pub async fn shared(app: &Shared, id: &str) -> Option<Value> {
+    check_id(id).ok()?;
+    let (directory, id) = (app.exports.directory().ok()?, id.to_owned());
+    let read = move || {
+        let video = std::fs::metadata(directory.join(format!("{id}.mp4")))?;
+        let all = describe(&directory, &id, &read(&directory, &id)?, video.len());
+        let mut told = json!({});
+        for name in [
+            "title",
+            "name",
+            "start_ms",
+            "end_ms",
+            "speed",
+            "missing_ms",
+            "damaged_ms",
+            "bytes",
+            "picture",
+        ] {
+            told[name] = all[name].clone();
+        }
+        Ok(told)
+    };
+    blocking(read).await.ok()
 }
 
 /// Of which camera an export is, also of one that is not finished.
@@ -307,6 +336,10 @@ pub async fn list(
         NOT_SAVED
     })?;
     found.retain(|f| f["camera"].as_str().is_some_and(|c| sight.sees(c)));
+    for export in &mut found {
+        let link = export["id"].as_str().and_then(|id| app.links.until(id));
+        export["link_until_ms"] = json!(link);
+    }
     found.sort_by_key(|f| std::cmp::Reverse(f["start_ms"].as_i64()));
     Ok(Json(json!({ "exports": found })))
 }
@@ -572,6 +605,7 @@ pub async fn delete(
     let directory = app.exports.directory()?;
     check_id(&id)?;
     tell_which(&app, &told, &id).await;
+    links::forget(&app, &id).await;
     if let Some(job) = app.exports.job(&id) {
         job.cancelled.store(true, Ordering::Relaxed);
         if locked(&job.error).is_none() {
