@@ -17,10 +17,11 @@ const RESUMES_MS: i64 = 600_000;
 pub enum What {
     Began,
     Ended,
-    /// It was taken for this before. The detection or the language model knows better now.
-    Changed(Object),
-    /// It has come into zones: those from this place on in the list of the event.
-    Entered(usize),
+    /// It was taken for something else before. The detection or the language model knows
+    /// better now.
+    Changed,
+    /// It has come into another zone.
+    Entered,
     /// The same object is back, so it was not the end.
     Resumed,
     /// The language model has seen it, which may change its kind.
@@ -33,6 +34,16 @@ pub enum What {
 pub struct News {
     pub what: What,
     pub event: Event,
+    /// What was told about it already, so that everybody can see whether this is the first
+    /// time that it matters to them.
+    pub earlier: Vec<Earlier>,
+}
+
+/// What an event was at some time.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct Earlier {
+    pub object: Object,
+    pub zones: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -43,6 +54,8 @@ pub(crate) struct Followed {
     /// What was said before the event went on, and since when it does. It is about
     /// what was there then, and now it can be somebody else.
     earlier: Option<(i64, Description)>,
+    /// Each kind and way it had, once.
+    told: Vec<Earlier>,
 }
 
 impl Followed {
@@ -51,6 +64,23 @@ impl Followed {
             event,
             done: BTreeSet::new(),
             earlier: None,
+            told: Vec::new(),
+        }
+    }
+
+    fn tell(&mut self, what: What) -> News {
+        let (event, earlier) = (self.event.clone(), self.told.clone());
+        let now = Earlier {
+            object: event.object,
+            zones: event.zones.clone(),
+        };
+        if !earlier.contains(&now) {
+            self.told.push(now);
+        }
+        News {
+            what,
+            event,
+            earlier,
         }
     }
 
@@ -113,10 +143,8 @@ impl Follower {
             let described =
                 event.description.is_some() && known.event.description != event.description;
             let recognised = known.event.recognised != event.recognised;
-            let zones = known.event.zones.len();
-            // Another list, not a longer one, is no news about where it went.
-            let entered = event.zones.len() > zones && event.zones.starts_with(&known.event.zones);
-            let was = known.event.object;
+            let entered = event.zones.len() > known.event.zones.len();
+            let changed = known.event.object != event.object;
             known.event = event.clone();
             if resumed {
                 known.earlier = None;
@@ -128,15 +156,14 @@ impl Follower {
             }
             for (is, what) in [
                 (resumed, What::Resumed),
-                (was != event.object, What::Changed(was)),
-                (entered, What::Entered(zones)),
+                (changed, What::Changed),
+                (entered, What::Entered),
                 (recognised, What::Recognised),
                 (ended, What::Ended),
                 (described, What::Described),
             ] {
                 if is {
-                    let event = event.clone();
-                    news.push(News { what, event });
+                    news.push(known.tell(what));
                 }
             }
         }
@@ -144,17 +171,13 @@ impl Follower {
         for event in events.since(last, MOST)? {
             last = event.id;
             let event = named(event);
-            news.push(News {
-                what: What::Began,
-                event: event.clone(),
-            });
-            if event.end_ms.is_some() {
-                news.push(News {
-                    what: What::Ended,
-                    event: event.clone(),
-                });
+            let (id, ended) = (event.id, event.end_ms.is_some());
+            let mut followed = Followed::new(event);
+            news.push(followed.tell(What::Began));
+            if ended {
+                news.push(followed.tell(What::Ended));
             }
-            self.open.insert(event.id, Followed::new(event));
+            self.open.insert(id, followed);
         }
         self.last = Some(last);
         if let Some(e) = nameless.as_ref().filter(|_| self.nameless != nameless) {
@@ -254,10 +277,10 @@ pub(crate) mod tests {
             ..event(2, T0)
         };
         put(&mut db, walks(&["Street"]));
-        assert_eq!(look(&db, T0 + 2100), (vec![(2, What::Entered(0))], 1));
+        assert_eq!(look(&db, T0 + 2100), (vec![(2, What::Entered)], 1));
         assert_eq!(look(&db, T0 + 2200), (vec![], 1));
         put(&mut db, walks(&["Street", "Yard", "Door"]));
-        assert_eq!(look(&db, T0 + 2300), (vec![(2, What::Entered(1))], 1));
+        assert_eq!(look(&db, T0 + 2300), (vec![(2, What::Entered)], 1));
         let ended = Event {
             end_ms: Some(T0 + 3000),
             ..walks(&["Street", "Yard", "Door"])
@@ -269,7 +292,7 @@ pub(crate) mod tests {
             confirmed: true,
         };
         db.described(2, Some(&seen), Some(Object::Cat)).unwrap();
-        let news = vec![(2, What::Changed(Object::Person)), (2, What::Described)];
+        let news = vec![(2, What::Changed), (2, What::Described)];
         assert_eq!(look(&db, T0 + 6000), (news, 0));
         assert_eq!(look(&db, T0 + 100_000), (vec![], 0));
         // The cat is back.
@@ -287,6 +310,43 @@ pub(crate) mod tests {
         assert_eq!(look(&db, T0 + 601_000), (vec![(2, What::Ended)], 0));
         assert_eq!(look(&db, T0 + 1_300_000), (vec![], 0));
         assert!(follower.open.is_empty());
+    }
+
+    /// Whoever waits for a kind in a zone has to find exactly one message that is the first.
+    #[test]
+    fn it_can_be_seen_what_is_told_for_the_first_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = Events::open(&dir.path().join("events.db")).unwrap();
+        let mut follower = Follower::default();
+        follower.look(T0, &db, None).unwrap();
+        let fits = |object, zones: &[String], zone: Option<&str>| {
+            object == Object::Person && zone.is_none_or(|z| zones.iter().any(|x| x == z))
+        };
+        let mut first = |object, zones: &[&str], ended: bool| {
+            let event = Event {
+                object,
+                zones: zones.iter().map(|&z| z.into()).collect(),
+                end_ms: ended.then_some(T0 + 500),
+                ..event(1, T0)
+            };
+            put(&mut db, event);
+            let news = follower.look(T0 + 1000, &db, None).unwrap();
+            [None, Some("Yard")].map(|zone| {
+                let new = |n: &&News| {
+                    fits(n.event.object, &n.event.zones, zone)
+                        && !n.earlier.iter().any(|e| fits(e.object, &e.zones, zone))
+                };
+                news.iter().filter(new).count()
+            })
+        };
+        assert_eq!(first(Object::Dog, &[], false), [0, 0]);
+        assert_eq!(first(Object::Person, &["Street"], false), [1, 0]);
+        assert_eq!(first(Object::Dog, &["Street", "Yard"], false), [0, 0]);
+        // Two changes at once are not two reasons.
+        assert_eq!(first(Object::Person, &["Street", "Yard"], true), [0, 1]);
+        assert_eq!(first(Object::Dog, &["Street", "Yard"], false), [0, 0]);
+        let way = ["Street", "Yard", "Door"];
+        assert_eq!(first(Object::Person, &way, false), [0, 0]);
     }
 
     #[test]

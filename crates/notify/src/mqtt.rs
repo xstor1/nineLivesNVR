@@ -356,27 +356,23 @@ fn gone(
     gone
 }
 
-fn told(config: &Config, News { what, event }: &News) -> Value {
+fn told(config: &Config, news: &News) -> Value {
+    let event = &news.event;
     let camera = config.cameras.iter().find(|c| c.name == event.camera);
-    let mut told = json!({
-        "type": match what {
+    json!({
+        "type": match news.what {
             What::Began => "new",
             What::Ended => "end",
             What::Resumed => "resumed",
-            What::Entered(_) => "entered",
-            What::Changed(_) => "changed",
+            What::Entered => "entered",
+            What::Changed => "changed",
             What::Described => "described",
             What::Recognised => "recognised",
         },
         "camera_title": camera.map(|c| &c.title),
         "event": event,
-    });
-    match *what {
-        What::Entered(from) => told["entered"] = json!(event.zones.get(from..)),
-        What::Changed(was) => told["was"] = json!(was),
-        _ => {}
-    }
-    told
+        "earlier": news.earlier,
+    })
 }
 
 /// What is told about a marked moment: to all, and as an event of the camera if it was the
@@ -826,23 +822,23 @@ mod tests {
     }
 
     #[test]
-    fn it_is_told_which_zones_are_new() {
+    fn it_is_told_what_was_known_earlier() {
         let mut event = crate::follow::tests::event(1, 1_798_061_400_000);
         event.zones = vec!["Street".into(), "Yard".into()];
-        let mut news = News {
-            what: What::Entered(1),
+        let news = News {
+            what: What::Entered,
             event,
+            earlier: vec![crate::follow::Earlier {
+                object: config::Object::Dog,
+                zones: vec!["Street".into()],
+            }],
         };
-        let entered = super::told(&config(1883), &news);
-        assert_eq!(entered["type"], "entered");
-        assert_eq!(entered["entered"], json!(["Yard"]));
-        assert_eq!(entered["event"]["zones"], json!(["Street", "Yard"]));
-        news.what = What::Changed(config::Object::Dog);
-        let changed = super::told(&config(1883), &news);
+        let told = super::told(&config(1883), &news);
+        assert_eq!(told["type"], "entered");
         assert_eq!(
-            (&changed["type"], &changed["was"]),
-            (&json!("changed"), &json!("dog"))
+            told["earlier"],
+            json!([{ "object": "dog", "zones": ["Street"] }])
         );
-        assert!(changed.get("entered").is_none());
+        assert_eq!(told["event"]["zones"], json!(["Street", "Yard"]));
     }
 }

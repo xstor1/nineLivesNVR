@@ -453,8 +453,9 @@ For other programs, below the topic you have chosen:
 | `CAMERA/last` | JSON: `text` (the description, or the kind of object until there is one), `event_id`, `picture` (whether `CAMERA/picture` is of this event), `object`, `start_ms`, `zones`, `person`, `plate` |
 
 An event is `{ "type": "…", "camera_title": "…", "event": { "id": 7, "camera": "gate", "object": "person", … } }`. The types
-are `new`, `end`, `resumed` (somebody came back within ten minutes and the same event goes on), `entered` (it came into a zone; `entered` beside
-`event` has the new ones), `changed` (it was taken for something else before, see `was`), `described` and `recognised`. Nothing can be switched over MQTT. It is tried with Home Assistant
+are `new`, `end`, `resumed` (somebody came back within ten minutes and the same event goes on), `entered` (it came into a
+zone), `changed` (it was taken for something else before), `described` and `recognised`. Beside it, `earlier` lists the kinds and zones that were told of this event already, so a
+program that waits for a person in a zone can see whether this is the first message that fits. Nothing can be switched over MQTT. It is tried with Home Assistant
 2026.12.3 whenever this part of the program changes, with invented events and without real cameras.
 
 **Encrypted:** without it, everybody in the network could read along, the password as well. Your broker has to offer it, usually at port 8883; for
