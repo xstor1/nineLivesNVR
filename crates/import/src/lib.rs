@@ -402,6 +402,22 @@ fn detect(all: &Value, c: &Value, has_sub: bool, notes: &mut Vec<String>) -> Val
     if !masks.is_empty() {
         result.insert("masks".into(), json!(masks));
     }
+    let mut ignore = Vec::new();
+    for object in &known {
+        let (areas, good) = polygons(at(c, &["objects", "filters", *object, "mask"]), size);
+        whole &= good;
+        // It was drawn for what Frigate calls a car.
+        let objects = if *object == "car" {
+            vec!["car", "truck"]
+        } else {
+            vec![*object]
+        };
+        let new = areas.into_iter();
+        ignore.extend(new.map(|area| json!({ "objects": objects, "area": area })));
+    }
+    if !ignore.is_empty() {
+        result.insert("ignore".into(), ignore.into());
+    }
     let mut zones = Vec::new();
     for (name, zone) in at(c, &["zones"])
         .and_then(Value::as_object)
@@ -486,7 +502,7 @@ cameras:
         - { path: 'rtsp://127.0.0.1:8554/gate_sub', roles: [detect, audio] }
     objects:
       mask: 0,0,640,0,640,48
-      filters: { person: { threshold: 0.8 } }
+      filters: { person: { threshold: 0.8 }, cat: { mask: '0.5,0.5,1,0.5,1,1' } }
     motion: { mask: ['0.1,0.1,0.2,0.1,0.2,0.2'] }
     zones:
       drive: { coordinates: '0.2,0.5,0.8,0.5,1,1,0,1' }
@@ -565,6 +581,7 @@ cameras:
             "detect": {
                 "objects": ["person", "cat"],
                 "masks": [[[0.0, 0.0], [1.0, 0.0], [1.0, 0.1]]],
+                "ignore": [{ "objects": ["cat"], "area": [[0.5, 0.5], [1.0, 0.5], [1.0, 1.0]] }],
                 "zones": [
                     { "name": "drive", "area": [[0.2, 0.5], [0.8, 0.5], [1.0, 1.0], [0.0, 1.0]] },
                     { "name": "Old one", "area": [[0.0, 0.0], [0.5, 0.0], [0.5, 0.5]], "stay_s": 4.0 },

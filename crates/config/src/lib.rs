@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 
 pub use cameras::{Settings, View, write_private};
-pub use detect::{CameraDetect, Detect, Object, Polygon, Zone};
+pub use detect::{CameraDetect, Detect, Ignored, Object, Polygon, Zone};
 pub use general::General;
 pub use keep::{Keep, KeepRules, Keeping};
 pub use notify::{Format, Mqtt, Notify, When};
@@ -1130,5 +1130,7 @@ mod tests {
         let detect = config.cameras[0].detect.as_ref().unwrap();
         assert_eq!(detect.objects[&Object::Dog], Some(0.7));
         assert_eq!((detect.masks.len(), detect.zones.len()), (1, 1));
+        assert!(detect.ignores(Object::Car, 0.2, 0.8));
+        assert!(!detect.ignores(Object::Dog, 0.2, 0.8));
     }
 }
