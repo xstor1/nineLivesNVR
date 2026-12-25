@@ -57,6 +57,7 @@ jobs:
       # On main an update would fetch what was merged in the meantime.
       - run: git switch --detach
       - run: shellcheck install.sh
+      - run: shellcheck testbed/restore.sh && testbed/restore.sh
       - name: Keep images in ${{ matrix.store }}
         run: |
           echo '{"features":{"containerd-snapshotter":${{ matrix.store == 'containerd' }}}}' | sudo tee /etc/docker/daemon.json
