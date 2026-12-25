@@ -435,9 +435,13 @@ But a camera that was removed stayed there for good. This is corrected, also if 
 New are the last event in words and whether somebody is at home. The events are invented. **Not tested:** Home Assistant with
 real cameras, for days, or in an older version.
 
-It can now show live video, too. Home Assistant takes the address, plays a test picture that go2rtc makes, and records it.
+It can now show live video, too. Home Assistant takes the address, plays a test picture that go2rtc makes, and records it,
+in H.264 and in H.265 with sound.
 `ffmpeg` read both streams of a simulated 4K camera. Ten programs at once with the large stream needed 1 % of a processor and
-12 MB in `nvr api`, and 9 % in go2rtc. **Not tested:** real cameras, H.265, sound, and other programs than these two.
+12 MB in `nvr api`, and 9 % in go2rtc. **Not tested:** real cameras and other programs than these two.
+
+[docs/api.md](api.md) describes what other programs can ask for. A test compares its examples with the answers, and looks
+whether an address is missing.
 
 ### A second review
 

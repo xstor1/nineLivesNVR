@@ -64,6 +64,10 @@ streams:
   attic: >-
     exec:ffmpeg -hide_banner -v error -re -f lavfi -i testsrc=size=640x360:rate=10
     -c:v libx264 -preset ultrafast -pix_fmt yuv420p -g 20 -rtsp_transport tcp -f rtsp {output}
+  attic.main: >-
+    exec:ffmpeg -hide_banner -v error -re -f lavfi -i testsrc=size=1280x720:rate=10
+    -f lavfi -i sine=frequency=440:sample_rate=16000 -c:v libx265 -preset ultrafast -x265-params keyint=20:log-level=none
+    -pix_fmt yuv420p -c:a aac -rtsp_transport tcp -f rtsp {output}
 """
 NVR = "http://127.0.0.1:18080"
 # Stands for the phone.
@@ -164,11 +168,11 @@ def add_broker(token):
     assert step["type"] == "create_entry", step
 
 
-def add_camera(token, key):
+def add_camera(token, key, query=""):
     """The integration "Generic Camera", as docs/guide.md tells. Returns the last step."""
     flows = "/api/config/config_entries/flow"
     step = ask(flows, {"handler": "generic"}, token)
-    fields = {"still_image_url": f"{NVR}/api/cameras/attic/picture.jpg", "stream_source": f"{NVR}/api/cameras/attic/live.mp4"}
+    fields = {"still_image_url": f"{NVR}/api/cameras/attic/picture.jpg", "stream_source": f"{NVR}/api/cameras/attic/live.mp4{query}"}
     fields |= {"username": "nvr", "password": key}
     more = {"framerate": 2, "verify_ssl": True, "authentication": "basic"}
     # Where these belong differs from version to version.
@@ -197,7 +201,7 @@ def main():
         )
         settings += PHONE
         threading.Thread(target=http.server.HTTPServer(("127.0.0.1", 18081), Phone).serve_forever, daemon=True).start()
-        cameras = CAMERA.format("gate", "Front gate") + CAMERA.format("attic", "Attic")
+        cameras = CAMERA.format("gate", "Front gate") + CAMERA.format("attic", "Attic") + "sound = true\n"
         (work / "nvr.toml").write_text(settings + cameras)
         events = str(work / "data/events.db")
 
@@ -282,14 +286,26 @@ def main():
             camera = wait(lambda: next((s for s in states() if s.startswith("camera.")), None), 10)
             check("and shows what it sees", camera and ask(f"/api/camera_proxy/{camera}", token=token) == SCENE, camera)
 
-            film = {"entity_id": camera, "filename": "/config/www/live.mp4", "duration": 6}
-            ask("/api/services/camera/record", film, token)
-            probe = "ffprobe -v error -count_frames -select_streams v -show_entries stream=codec_name,width,nb_read_frames -of csv=p=0"
+            probe = "ffprobe -v error -count_frames -show_entries stream=codec_name,width,nb_read_frames -of csv=p=0"
             probe = ["docker", "run", "--rm", "-v", f"{work}/home/www:/www:ro", "--entrypoint", *probe.split()[:1], IMAGES["go2rtc"], *probe.split()[1:]]
-            film = lambda: subprocess.run([*probe, "/www/live.mp4"], capture_output=True, text=True, check=False).stdout.strip()
-            seen = wait(film, 40) or ""
-            right = seen.startswith("h264,640,") and int(seen.split(",")[2]) > 30
+
+            def film(camera, name):
+                """What Home Assistant records of the live video: codec, width and pictures of each track."""
+                order = {"entity_id": camera, "filename": f"/config/www/{name}", "duration": 6}
+                ask("/api/services/camera/record", order, token)
+                look = lambda: subprocess.run([*probe, f"/www/{name}"], capture_output=True, text=True, check=False).stdout
+                return [line.strip(",").split(",") for line in (wait(look, 40) or "").split()]
+
+            seen = film(camera, "small.mp4")
+            right = seen and seen[0][:2] == ["h264", "640"] and int(seen[0][2]) > 30
             check("it plays the live video and can record it", right, seen)
+            step = add_camera(token, key, "?full=true")
+            check("Home Assistant takes the large stream", step.get("type") == "create_entry", step)
+            large = wait(lambda: next((s for s in states() if s.startswith("camera.") and s != camera), None), 10)
+            seen = large and film(large, "large.mp4")
+            right = seen and seen[0][:2] == ["hevc", "1280"] and int(seen[0][2]) > 30
+            check("it plays H.265 as well", right, seen)
+            check("with sound", seen and seen[-1][0] == "aac" and int(seen[-1][-1]) > 30, seen)
 
             def of(camera):
                 return [name for name in states() if camera in name]

@@ -289,7 +289,7 @@ Otherwise the picture shows what the camera saw at that moment. The cameras, the
 only marked, and what people mark on the page is not sent.
 
 A key only adds bookmarks. If you choose *Read as well*, it also reads what a person sees who may only watch, for example
-`GET /api/bookmarks?camera=gate`, `GET /api/events` or `/metrics`. It never changes settings or deletes anything. Send it over
+`GET /api/bookmarks?camera=gate`, `GET /api/events` or `/metrics`; [all of it is described here](api.md). It never changes settings or deletes anything. Send it over
 your own network or over HTTPS only.
 
 In **Home Assistant**, put `nvr_key: "Bearer nvr_…"` into `secrets.yaml` and this into `configuration.yaml`:
