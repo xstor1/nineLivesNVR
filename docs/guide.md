@@ -77,6 +77,8 @@ space left.
 
 **To see copies**, open them there: they are ordinary MP4 files of a few seconds, by camera, day and hour. The hours are in UTC.
 **To have them back**, copy the directories of the cameras into the directory for recordings while the program is stopped.
+They are as old as they were, so on a full disk they are the first to be deleted again. Leave more space free before, or
+look at them where they are.
 
 Whoever has the computer also has the password for the copies and could delete them, so a place that keeps deleted files for a
 while is better. The copies are not encrypted.

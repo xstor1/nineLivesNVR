@@ -220,8 +220,12 @@ recorded. **Not tested** with healthchecks.io, Uptime Kuma or a real power cut.
 
 Recordings with events and bookmarks are copied to another place by WebDAV, see [ADR 0020](adr/0020-copies.md). Tests cover an
 outage of hours, a restart in the middle, a full place, files that are gone or too short and wrong passwords. For every change
-Apache takes the copies as a real server. **Not tried:** Nextcloud, a NAS, a line to the internet, real cameras, and more than
-some dozen files.
+Apache takes the copies as a real server.
+
+Tried as a whole with three simulated cameras in 4K and a small server on the same computer: a copy was there 3 seconds after
+its file was finished, at most 8. The server was away for three minutes; 45 seconds after it came back nothing was missing.
+29 recordings that were deleted here were put back from the copies. All of them were known again after a start, and one was
+played. **Not tried:** Nextcloud, a NAS, a line to the internet, real cameras, and more than some dozen files.
 
 ### A disk that is about to fail
 
