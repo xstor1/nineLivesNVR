@@ -833,6 +833,7 @@ pub async fn run(config: Config, watch: Watch, place: Place, web: PathBuf) -> Re
     tokio::spawn(system::watch(app.clone()));
     tokio::spawn(settings::follow(app.clone(), watch));
     tokio::spawn(notices::run(app.clone()));
+    tokio::spawn(notices::stay_alive(app.clone()));
     tokio::spawn(home::run(app.clone()));
     let router = router.into_make_service_with_connect_info::<SocketAddr>();
     let listener = tokio::net::TcpListener::bind(address)
@@ -944,6 +945,73 @@ mod tests {
     fn with_user() -> String {
         let hash = hash_password("pw").unwrap();
         format!("[[api.user]]\nname='eva'\npassword_hash='{hash}'")
+    }
+
+    #[tokio::test]
+    async fn a_sign_of_life_is_sent_only_while_something_is_recorded() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        listener.set_nonblocking(true).unwrap();
+        let f = Fixture::new(&format!("[alive]\nurl='http://127.0.0.1:{port}/hunter2'"));
+        let alive = f.app.config().alive.clone().unwrap();
+        let mut index = Index::open(&f.app.config().storage.recorder_db()).unwrap();
+        let mut save = |heartbeat_ms, error: Option<&str>, state| {
+            let recorder = index::RecorderStatus {
+                heartbeat_ms,
+                error: error.map(str::to_owned),
+                ..Default::default()
+            };
+            let camera = index::CameraStatus {
+                state,
+                ..Default::default()
+            };
+            index.save_status(&recorder, &[("cam".to_owned(), camera)])
+        };
+        let reason = async || {
+            notices::tell_alive(&f.app, alive.clone()).await;
+            f.app.notices.state()["alive"].clone()
+        };
+        use index::State::{Recording, Waiting};
+        assert!(
+            reason().await["error"]
+                .as_str()
+                .unwrap()
+                .contains("does not run")
+        );
+        save(now_ms(), Some("the disk is full"), Recording).unwrap();
+        assert!(
+            reason().await["error"]
+                .as_str()
+                .unwrap()
+                .contains("problem")
+        );
+        save(now_ms(), None, Waiting).unwrap();
+        assert!(
+            reason().await["error"]
+                .as_str()
+                .unwrap()
+                .contains("no camera")
+        );
+        assert!(
+            listener.accept().is_err(),
+            "nobody was told that all is well"
+        );
+
+        listener.set_nonblocking(false).unwrap();
+        let asked = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0; 1000];
+            let length = stream.read(&mut request).unwrap();
+            let answer = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
+            stream.write_all(answer).unwrap();
+            String::from_utf8_lossy(&request[..length]).into_owned()
+        });
+        save(now_ms(), None, Recording).unwrap();
+        let state = reason().await;
+        assert_eq!(state["error"], serde_json::Value::Null, "{state}");
+        assert!(state["time_ms"].is_i64());
+        assert!(asked.join().unwrap().starts_with("GET /hunter2"));
     }
 
     #[tokio::test]

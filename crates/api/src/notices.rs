@@ -24,6 +24,14 @@ pub struct Notices {
     sender: Sender,
     /// `None` without a broker, else why there is no connection.
     mqtt: Mutex<Option<Option<String>>>,
+    alive: Mutex<Alive>,
+}
+
+/// What became of the last sign of life for a service outside.
+#[derive(Default)]
+struct Alive {
+    sent_ms: Option<i64>,
+    error: Option<String>,
 }
 
 impl Notices {
@@ -33,7 +41,9 @@ impl Notices {
         let mqtt = mqtt
             .as_ref()
             .map(|e| json!({ "connected": e.is_none(), "error": e }));
-        json!({ "sent": self.sender.fates(), "mqtt": mqtt })
+        let alive = self.alive.lock().unwrap_or_else(PoisonError::into_inner);
+        let alive = json!({ "time_ms": alive.sent_ms, "error": alive.error });
+        json!({ "sent": self.sender.fates(), "mqtt": mqtt, "alive": alive })
     }
 }
 
@@ -142,6 +152,77 @@ pub async fn detection(app: &Shared, config: &config::Config) -> Option<notify::
     }
     // If nobody can read it, nobody can be told about events either.
     Some(app.events.query(|db| db.status()).await.unwrap_or_default())
+}
+
+const ALIVE_EVERY: Duration = Duration::from_secs(60);
+
+/// Tells a service outside every minute that recordings are made. If the computer
+/// has no power or no network, only somebody else can tell.
+pub async fn stay_alive(app: Shared) {
+    let mut last: Option<(config::Alive, tokio::time::Instant)> = None;
+    let mut every = tokio::time::interval(Duration::from_secs(5));
+    every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        every.tick().await;
+        let Some(alive) = app.config().alive.clone() else {
+            last = None;
+            *(app.notices.alive.lock()).unwrap_or_else(PoisonError::into_inner) = Alive::default();
+            continue;
+        };
+        // Another address is tried at once, so that the page can tell about it.
+        let due = |(known, at): &(_, tokio::time::Instant)| {
+            *known != alive || at.elapsed() >= ALIVE_EVERY
+        };
+        if !last.as_ref().is_none_or(due) {
+            continue;
+        }
+        last = Some((alive.clone(), tokio::time::Instant::now()));
+        tell_alive(&app, alive).await;
+    }
+}
+
+pub async fn tell_alive(app: &Shared, alive: config::Alive) {
+    let result = match why_not_well(app).await {
+        Some(reason) => Err(reason),
+        None => {
+            let sender = app.notices.sender.clone();
+            tokio::task::spawn_blocking(move || sender.alive(&alive.url))
+                .await
+                .unwrap_or_else(|_| Err("it could not be sent".into()))
+        }
+    };
+    let mut state = (app.notices.alive.lock()).unwrap_or_else(PoisonError::into_inner);
+    if result.is_ok() {
+        state.sent_ms = Some(now_ms());
+    }
+    state.error = result.err();
+}
+
+/// Why nobody should be told that all is well. One camera of many is no reason:
+/// about that this computer can tell itself.
+async fn why_not_well(app: &Shared) -> Option<String> {
+    let names: Vec<_> = app
+        .config()
+        .cameras
+        .iter()
+        .map(|c| c.name.clone())
+        .collect();
+    let state = app.index.query(move |index| {
+        let mut recorded = names.is_empty();
+        for name in &names {
+            let status = index.camera_status(name)?.unwrap_or_default();
+            recorded |= status.state == index::State::Recording;
+        }
+        Ok((index.recorder_status()?.unwrap_or_default(), recorded))
+    });
+    let (recorder, recorded) = state.await.unwrap_or_default();
+    if now_ms() - recorder.heartbeat_ms >= HEARTBEAT_MS {
+        return Some("not sent, because the recorder does not run".into());
+    }
+    if recorder.error.is_some() {
+        return Some("not sent, because the recorder has a problem".into());
+    }
+    (!recorded).then(|| "not sent, because no camera is being recorded".into())
 }
 
 fn look(

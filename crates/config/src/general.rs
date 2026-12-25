@@ -20,7 +20,7 @@ const HEADER: &str = "\
 # nvr.toml do not count.
 ";
 
-const MANAGED: [(&str, &[&str]); 6] = [
+const MANAGED: [(&str, &[&str]); 7] = [
     (
         "storage",
         &[
@@ -49,6 +49,7 @@ const MANAGED: [(&str, &[&str]); 6] = [
     ("search", &["enabled"]),
     ("describe", &["enabled", "server", "model"]),
     ("recognise", &["plates", "faces"]),
+    ("alive", &["enabled", "url"]),
     (
         "mqtt",
         &[
@@ -133,10 +134,9 @@ pub(crate) fn laid_over(main: &str, settings: &str) -> Result<RawConfig, Problem
             }
         }
     }
-    // Without a server there is nobody to ask.
-    let asked = |d: &Value| d.get("server").is_some();
-    for section in ["describe", "mqtt"] {
-        if !all.get(section).is_some_and(asked) {
+    // Without an address there is nobody to ask.
+    for (section, address) in [("describe", "server"), ("mqtt", "server"), ("alive", "url")] {
+        if !all.get(section).is_some_and(|s| s.get(address).is_some()) {
             all.remove(section);
         }
     }
@@ -172,6 +172,13 @@ impl General {
             && mqtt.contains_key("password")
         {
             mqtt.insert("password".into(), true.into());
+        }
+        if let Some(Value::Table(alive)) = values.get_mut("alive")
+            && let Some(url) = alive.remove("url")
+        {
+            let url = url.as_str().and_then(web_address);
+            let host = url.as_ref().and_then(|u| u.host_str()).unwrap_or_default();
+            alive.insert("host".into(), host.into());
         }
         serde_json::to_value(values).unwrap_or_default()
     }
@@ -587,5 +594,27 @@ mod tests {
         let moved = json!({ "mqtt": { "server": "evil.example" } });
         let error = general.change(patch(moved)).unwrap_err();
         assert!(error.to_string().contains("password of MQTT again"));
+
+        let mut general = General::open(&path).unwrap();
+        assert!(general.save().unwrap().alive.is_none());
+        let alive = json!({ "alive": { "url": "https://hc-ping.com/hunter6" } });
+        general.change(patch(alive)).unwrap();
+        assert!(general.save().unwrap().alive.is_some());
+        assert_eq!(general.values()["alive"], json!({ "host": "hc-ping.com" }));
+        let off = json!({ "alive": { "enabled": false } });
+        general.change(patch(off)).unwrap();
+        assert!(general.save().unwrap().alive.is_none());
+        let bad = json!({ "alive": { "enabled": true, "url": "hc-ping.com/hunter6" } });
+        general.change(patch(bad)).unwrap();
+        let problems = general.save().map(|_| ()).unwrap_err().to_string();
+        assert!(problems.contains("alive: url must be"), "{problems}");
+        assert!(!problems.contains("hunter"), "{problems}");
+        general
+            .change(patch(json!({ "alive": { "url": null } })))
+            .unwrap();
+        assert!(
+            general.save().unwrap().alive.is_none(),
+            "without an address"
+        );
     }
 }

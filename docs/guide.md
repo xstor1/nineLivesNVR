@@ -160,6 +160,13 @@ again for an hour.
 Each rule has its own objects, cameras, zones and hours, and can tell you when a camera, the recording or the detection has
 not worked for two minutes. So a silent phone means that nothing happened, and not that nobody was looking.
 
+**If the server itself is gone.** Without power or internet nothing at home can send a message. Switch on *If this server is
+gone* at the same place and enter an address of a service that waits for a sign of life, such as
+[healthchecks.io](https://healthchecks.io), or [Uptime Kuma](https://github.com/louislam/uptime-kuma) (type *Push*) on a
+computer somewhere else. It is asked for every minute as long as the recorder runs without a problem and records at least one
+camera. Let the service expect it every minute and wait for five more before it tells you: an update or a new start takes less.
+The service learns that this address was asked for and from where, nothing else.
+
 **At home and away.** A rule can be for *When away* only, so that the garden tells you about people while nobody is there and
 stays silent while children play in it. Then the menu shows *At home* or *Away* at the bottom, on a phone under *More*;
 press it to switch. What began before you pressed *Away* is left out, so you may still walk past the cameras. It is the same
