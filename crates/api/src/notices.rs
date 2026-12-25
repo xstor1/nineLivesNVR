@@ -128,6 +128,7 @@ pub async fn run(app: Shared) {
                 if let Some((at_ms, _)) = &failing {
                     memory.1.a_disk_failed(*at_ms, begun_ms);
                 }
+                memory.1.copies_fail(app.copies.trouble(now_ms()));
                 memory.1.troubles(
                     now_ms(),
                     &config,

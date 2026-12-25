@@ -114,6 +114,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "config",
+ "copies",
  "events",
  "futures",
  "getrandom 0.4.4",
@@ -430,6 +431,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "633458d4ef8c78b72454de2d54fd6ab2e60f9e02be22f3c6104cdc8a4e0fceb9"
 dependencies = [
  "unicode-segmentation",
+]
+
+[[package]]
+name = "copies"
+version = "0.2.0"
+dependencies = [
+ "base64 0.22.1",
+ "config",
+ "events",
+ "index",
+ "rusqlite",
+ "serde_json",
+ "tempfile",
+ "tracing",
+ "ureq",
 ]
 
 [[package]]

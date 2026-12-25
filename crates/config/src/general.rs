@@ -20,7 +20,7 @@ const HEADER: &str = "\
 # nvr.toml do not count.
 ";
 
-const MANAGED: [(&str, &[&str]); 7] = [
+const MANAGED: [(&str, &[&str]); 8] = [
     (
         "storage",
         &[
@@ -59,6 +59,17 @@ const MANAGED: [(&str, &[&str]); 7] = [
             "password",
             "topic",
             "discovery",
+        ],
+    ),
+    (
+        "copies",
+        &[
+            "enabled",
+            "url",
+            "username",
+            "password",
+            "keep_days",
+            "max_mbit",
         ],
     ),
 ];
@@ -135,7 +146,12 @@ pub(crate) fn laid_over(main: &str, settings: &str) -> Result<RawConfig, Problem
         }
     }
     // Without an address there is nobody to ask.
-    for (section, address) in [("describe", "server"), ("mqtt", "server"), ("alive", "url")] {
+    for (section, address) in [
+        ("describe", "server"),
+        ("mqtt", "server"),
+        ("alive", "url"),
+        ("copies", "url"),
+    ] {
         if !all.get(section).is_some_and(|s| s.get(address).is_some()) {
             all.remove(section);
         }
@@ -168,10 +184,12 @@ impl General {
     /// That there is a password is all that anybody learns about it.
     pub fn values(&self) -> Json {
         let mut values = managed(&self.table);
-        if let Some(Value::Table(mqtt)) = values.get_mut("mqtt")
-            && mqtt.contains_key("password")
-        {
-            mqtt.insert("password".into(), true.into());
+        for section in ["mqtt", "copies"] {
+            if let Some(Value::Table(section)) = values.get_mut(section)
+                && section.contains_key("password")
+            {
+                section.insert("password".into(), true.into());
+            }
         }
         if let Some(Value::Table(alive)) = values.get_mut("alive")
             && let Some(url) = alive.remove("url")
@@ -194,17 +212,29 @@ impl General {
                 return Err(wrong(format!("there is no setting {key:?} in {section:?}")));
             }
         }
-        let server = |t: &Table| Some(t.get("mqtt")?.get("server")?.as_str()?.to_owned());
-        let old = server(&self.table);
-        let given = |key: &str| patch.get("mqtt").is_some_and(|m| m.get(key).is_some());
-        let named = given("password");
+        // Whom a password is for.
+        let places = |t: &Table| {
+            let text = |section: &str, key: &str| t.get(section)?.get(key)?.as_str();
+            let copies = text("copies", "url").and_then(web_address);
+            [
+                text("mqtt", "server").map(str::to_owned),
+                copies.map(|u| u.origin().ascii_serialization()),
+            ]
+        };
+        let old = places(&self.table);
+        let named =
+            ["mqtt", "copies"].map(|s| patch.get(s).is_some_and(|p| p.get("password").is_some()));
         merge(&mut self.table, patch)?;
-        let has = |t: &Table| Some(t.get("mqtt")?.get("password").is_some());
-        // Or anybody with a login could have it sent to a computer of their own.
-        if old.is_some() && server(&self.table) != old && !named && has(&self.table) == Some(true) {
-            return Err(wrong(
-                "enter the password of MQTT again, because the server is another one",
-            ));
+        let new = places(&self.table);
+        let all = [("mqtt", "MQTT"), ("copies", "the copies")].into_iter();
+        for ((((section, title), old), new), named) in all.zip(old).zip(new).zip(named) {
+            let has = self.table.get(section).and_then(|s| s.get("password"));
+            // Or anybody with a login could have it sent to a computer of their own.
+            if old.is_some() && new != old && !named && has.is_some() {
+                return Err(wrong(format!(
+                    "enter the password of {title} again, because the server is another one"
+                )));
+            }
         }
         Ok(())
     }
@@ -374,6 +404,14 @@ impl General {
                 "password": null,
                 "topic": default_topic(),
                 "discovery": true,
+            },
+            "copies": {
+                "enabled": true,
+                "url": null,
+                "username": null,
+                "password": null,
+                "keep_days": crate::copies::default_keep_days(),
+                "max_mbit": crate::copies::default_max_mbit(),
             },
         })
     }
@@ -594,6 +632,19 @@ mod tests {
         let moved = json!({ "mqtt": { "server": "evil.example" } });
         let error = general.change(patch(moved)).unwrap_err();
         assert!(error.to_string().contains("password of MQTT again"));
+
+        let mut general = General::open(&path).unwrap();
+        let copies = json!({ "copies": { "url": "https://nas/dav", "username": "me", "password": "hunter7" } });
+        general.change(patch(copies)).unwrap();
+        assert!(general.save().unwrap().copies.is_some());
+        assert_eq!(general.values()["copies"]["password"], true);
+        // Another folder there is no other server, but without encryption it is.
+        let folder = json!({ "copies": { "url": "https://nas/dav/cameras" } });
+        general.change(patch(folder)).unwrap();
+        general.save().unwrap();
+        let open = json!({ "copies": { "url": "http://nas/dav/cameras" } });
+        let error = general.change(patch(open)).unwrap_err();
+        assert!(error.to_string().contains("password of the copies again"));
 
         let mut general = General::open(&path).unwrap();
         assert!(general.save().unwrap().alive.is_none());

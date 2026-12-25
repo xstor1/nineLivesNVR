@@ -15,7 +15,7 @@
   import { SETTINGS as PARTS } from "./pages.ts";
   import { choosePreviews, previews } from "./previews.svelte.ts";
   import { PREVIEWS } from "./previews.ts";
-  import { formOfGeneral, type General, type GeneralForm, meaning, patchOfGeneral, wrongIn } from "./settings.ts";
+  import { copied, formOfGeneral, type General, type GeneralForm, meaning, patchOfGeneral, wrongIn } from "./settings.ts";
   import { getGeneral, removePerson, saveGeneral, sentence, setPerson } from "./setup.ts";
   import { days, many, size } from "./storage.ts";
   import Switch from "./Switch.svelte";
@@ -67,12 +67,12 @@
     return () => void (menu.unsaved = nothing);
   });
 
-  // Whether messages arrive and the broker answers can change at any time.
+  // Whether messages arrive, the broker answers and copies are made can change at any time.
   $effect(() => {
-    if (open !== "notifications") return;
+    if (open !== "notifications" && open !== "recordings") return;
     const timer = setInterval(async () => {
       const now = document.hidden ? undefined : await getGeneral().catch(() => undefined);
-      if (now && general) general = { ...general, notices: now.notices };
+      if (now && general) general = { ...general, notices: now.notices, copies: now.copies };
     }, 4000);
     return () => clearInterval(timer);
   });
@@ -163,7 +163,7 @@
   }}
 />
 
-{#snippet amount(label: string, unit: string, field: "before" | "after" | "free" | "most" | "fps" | "threshold" | "size" | "known", hint: string, placeholder = "")}
+{#snippet amount(label: string, unit: string, field: "before" | "after" | "free" | "most" | "fps" | "threshold" | "size" | "known" | "copiesKeep" | "copiesSpeed", hint: string, placeholder = "")}
   {#if form}
     <label class="field">
       {label}
@@ -385,6 +385,53 @@
           {@render amount("Always leave free", "GB", "free", "Below this, the least important recordings are deleted.")}
           {@render amount("Recordings may take", "GB", "most", "Useful if the disk is shared with something else.", "All")}
         </div>
+      </section>
+      <section class="card">
+        <div class="title">
+          <div>
+            <h2>Copies in another place</h2>
+            <p class="small mute">
+              If somebody takes this server away or its disk breaks, recordings with events and bookmarks are still there. Each is copied some
+              seconds after it was made.
+            </p>
+          </div>
+          <Switch on={form.copies} label="Copies in another place" onchange={(on) => form && (form.copies = on)} />
+        </div>
+        {#if form.copies}
+          <label class="field"
+            >Address<input
+              class="input"
+              autocapitalize="off"
+              autocomplete="off"
+              spellcheck="false"
+              placeholder="https://nas.example/dav/cameras"
+              bind:value={form.copiesUrl}
+            />
+            <span class="small mute">A folder that can be reached by WebDAV, for example of Nextcloud or a NAS. Use https:// outside of your own network.</span>
+          </label>
+          <div class="two">
+            <label class="field"
+              >Name<input class="input" autocapitalize="off" autocomplete="off" spellcheck="false" bind:value={form.copiesUser} /></label
+            >
+            <label class="field"
+              >Password<input
+                class="input"
+                type="password"
+                autocomplete="off"
+                placeholder={general.values.copies?.password ? "Stays as it is" : ""}
+                bind:value={form.copiesPassword}
+              /></label
+            >
+            {@render amount("Copies stay for", "days", "copiesKeep", "Older ones are deleted there. If the place is full, the oldest go first.")}
+            {@render amount("No faster than", "Mbit/s", "copiesSpeed", "Leaves room for others on your line to the internet.")}
+          </div>
+          {#if !general.detects}
+            <p class="small red">Nothing is detected on any camera, so only bookmarks are copied.</p>
+          {/if}
+          {#if general.copies}
+            <p class={["small", general.copies.error ? "red" : "mute"]}>{copied(general.copies, Date.now())}</p>
+          {/if}
+        {/if}
       </section>
     {:else if open === "detection"}
       <section class="card">

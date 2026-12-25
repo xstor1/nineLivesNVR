@@ -36,6 +36,7 @@ A change that improves one at the cost of an earlier one will not be accepted.
 | `crates/analyze` | motion, detection, following objects |
 | `crates/search`, `crates/recognise` | searching by description; number plates and faces |
 | `crates/notify`, `crates/onvif`, `crates/import` | messages and MQTT; finding and turning cameras; settings of Frigate |
+| `crates/copies` | copies of recordings in another place |
 | `crates/api`, `crates/machine`, `web` | HTTP interface; how busy the computer is; pages in Svelte |
 | `crates/testkit`, `testbed` | [simulated cameras, faults and measurements](testbed/README.md) |
 | `models` | export of models and measuring of their accuracy; the only Python |

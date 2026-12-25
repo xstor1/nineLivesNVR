@@ -103,6 +103,7 @@ struct App {
     clips: Arc<Semaphore>,
     pace: clip::Pace,
     exports: exports::Exports,
+    copies: Arc<copies::State>,
     notices: notices::Notices,
     summaries: summary::Summaries,
     seen: seen::Seen,
@@ -722,6 +723,7 @@ fn router(config: Config, place: Place, web: &FilePath) -> Result<(Router, Share
         pace: clip::Pace::default(),
         exports: exports::Exports::new(config.storage.exports.clone()),
         notices: notices::Notices::default(),
+        copies: Arc::default(),
         summaries: summary::Summaries::default(),
         seen: seen::Seen::new(config.storage.seen_file()),
         mode: mode::Kept::new(config.storage.mode_file()),
@@ -916,6 +918,11 @@ pub async fn run(config: Config, watch: Watch, place: Place, web: PathBuf) -> Re
     tokio::spawn(notices::run(app.clone()));
     tokio::spawn(notices::stay_alive(app.clone()));
     tokio::spawn(home::run(app.clone()));
+    let copied = app.clone();
+    // Not one of the threads that are waited for at the end: the other place may be slow.
+    std::thread::Builder::new()
+        .name("copies".into())
+        .spawn(move || copies::run(|| copied.config(), &copied.copies, now_ms))?;
     let router = router.into_make_service_with_connect_info::<SocketAddr>();
     let listener = tokio::net::TcpListener::bind(address)
         .await
