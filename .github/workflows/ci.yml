@@ -165,7 +165,7 @@ jobs:
             -d "{\"camera\":\"gate\",\"start_ms\":$(date +%s)000,\"text\":\"Before\"}"
           copy=/tmp/videos/recordings/.backup
           # Small files follow within a minute. The databases wait for the next day.
-          rm $copy/complete
+          rm -f $copy/complete
           for _ in $(seq 90); do [ -e $copy/complete ] && break; sleep 1; done
           grep gate $copy/cameras.toml >/dev/null
           test "$(stat -c %a $copy $copy/* | sort -u | xargs)" = "600 700"
