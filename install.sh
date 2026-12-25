@@ -505,8 +505,12 @@ remove_replaced() {
 # What Docker knows about the container of the recorder.
 of_recorder() {
   local container
-  container=$("${compose[@]}" ps -aq record 2>>"$log" | head -n 1) || true
-  "${docker[@]}" inspect -f "$1" "$container" 2>/dev/null || true
+  for container in $("${compose[@]}" ps -aq record 2>>"$log"); do
+    # Commands that somebody ran once are listed as well.
+    [ "$("${docker[@]}" inspect -f '{{index .Config.Labels "com.docker.compose.oneoff"}}' "$container" 2>/dev/null)" = False ] || continue
+    "${docker[@]}" inspect -f "$1" "$container" 2>/dev/null || true
+    return 0
+  done
 }
 # How many cameras are being recorded. Fails if the recorder does not run. Versions
 # before 0.3 cannot tell ("silent"), so there it has to run for a while.

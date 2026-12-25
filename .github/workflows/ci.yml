@@ -119,7 +119,10 @@ jobs:
           test -z "$(docker images -q -f dangling=true)"
       - name: It goes back to a version that cannot tell how it is, and also if it is interrupted
         run: |
-          recorder() { docker inspect -f "$1" "$(docker compose ps -aq record)"; }
+          # Without what `docker compose run` starts beside it.
+          recorder() {
+            docker inspect -f "$1" "$(docker ps -aq -f label=com.docker.compose.service=record -f label=com.docker.compose.oneoff=False)" || true
+          }
           # Versions before 0.3 have no `nvr status`.
           mkdir old && cat > old/old.sh <<'X'
           if [ "$1" = status ]; then exit 2; fi
@@ -128,6 +131,7 @@ jobs:
           printf 'FROM nvr:local\nCOPY old.sh /old.sh\nENTRYPOINT ["sh", "/old.sh"]\n' > old/Dockerfile
           docker build -t nvr:local old && rm -r old
           docker compose up -d
+          docker compose run --no-deps -T record --version
           before=$(recorder '{{.Image}}')
           sleep 5
           if ./install.sh --yes > output 2>&1; then cat output; echo "it said nothing"; exit 1; fi
@@ -136,7 +140,7 @@ jobs:
           test "$(recorder '{{.Image}} {{.State.Running}}')" = "$before true"
           # The connection breaks while the new version is tried.
           ./install.sh --yes > output 2>&1 & installer=$!
-          for _ in $(seq 900); do if [ "$(recorder '{{.Image}}')" != "$before" ]; then break; fi; sleep 0.3; done
+          for _ in $(seq 900); do case $(recorder '{{.Image}}' 2>/dev/null) in "$before" | '') ;; *) break ;; esac; sleep 0.3; done
           kill -HUP $installer
           if wait $installer; then cat output; echo "it said nothing"; exit 1; fi
           cat output
