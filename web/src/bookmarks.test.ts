@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { addresses, type Bookmark, byDay, detailsOf, example, find, titleOf } from "./bookmarks.ts";
+import { addresses, allBookmarks, type Bookmark, byDay, detailsOf, example, find, titleOf } from "./bookmarks.ts";
 
 const at = (y: number, m: number, d: number, h: number, min = 0) => new Date(y, m - 1, d, h, min).getTime();
 const mark = (start_ms: number, more: Partial<Bookmark> = {}): Bookmark => ({
@@ -49,4 +49,16 @@ test("a program finds the picture and the live video of a camera", () => {
   const found = new Map(addresses("http://nvr:8080", "gate"));
   assert.equal(found.get("Picture"), "http://nvr:8080/api/cameras/gate/picture.jpg");
   assert.equal(found.get("Live video"), "http://nvr:8080/api/cameras/gate/live.mp4");
+});
+
+test("a day with more bookmarks than come at once is complete", async () => {
+  const list = Array.from({ length: 12 }, (_, i) => mark(100 - Math.floor(i / 2), { id: i }));
+  const asked: number[] = [];
+  const get = async (to: number) => {
+    asked.push(to);
+    const fits = list.filter((b) => b.start_ms < to);
+    return { bookmarks: fits.slice(0, 5), more: fits.length > 5 };
+  };
+  assert.deepEqual((await allBookmarks(get, 200)).map((b) => b.id), list.map((b) => b.id));
+  assert.ok(asked.length < 6);
 });

@@ -232,7 +232,7 @@ export function patchOfGeneral(form: GeneralForm, general: General): Patch {
   set("storage", "after_event_s", "after", amount(defaults.storage.after_event_s));
   set("storage", "min_free_gb", "free", amount(defaults.storage.min_free_gb));
   set("storage", "max_gb", "most", amount());
-  set("storage", "backup", "backup", (on) => (on === defaults.storage.backup ? null : on));
+  set("storage", "backup", "backup", (on) => on);
   set("detect", "enabled", "detect", (on) => on);
   set("detect", "objects", "objects", (list) => list);
   set("detect", "min_score", "sure", score);

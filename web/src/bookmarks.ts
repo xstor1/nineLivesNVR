@@ -34,6 +34,20 @@ export function detailsOf(b: Bookmark, camera: string): string {
   return [camera, clock(b.start_ms), long >= 1000 && lasts(long), b.source && `by ${b.source}`].filter(Boolean).join(" · ");
 }
 
+/** A camera that marks its own motion can have more in a day than comes at once. */
+export async function allBookmarks(get: (to: number) => Promise<{ bookmarks: Bookmark[]; more: boolean }>, to: number): Promise<Bookmark[]> {
+  const all = new Map<number, Bookmark>();
+  for (let page = 0; page < 6; page++) {
+    const { bookmarks, more } = await get(to);
+    for (const b of bookmarks) all.set(b.id, b);
+    const last = bookmarks.at(-1);
+    // Several can begin at the same moment.
+    if (!more || !last || last.start_ms + 1 >= to) break;
+    to = last.start_ms + 1;
+  }
+  return [...all.values()];
+}
+
 /** The latest day first, as the list comes. */
 export function byDay(list: Bookmark[], now: number): { day: string; list: Bookmark[] }[] {
   const days: { start: number; day: string; list: Bookmark[] }[] = [];

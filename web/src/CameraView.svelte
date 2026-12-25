@@ -3,7 +3,7 @@
   import { acceptView, getBookmarks, getEvent, getEvents, getMarks, getMotion, getNewer, getRanges, getRecorded, type Camera, type Found, type Mark, type Overview, type Page, type Recorded } from "./api.ts";
   import AreaPicker from "./AreaPicker.svelte";
   import BookmarkBox from "./BookmarkBox.svelte";
-  import { type Bookmark, titleOf } from "./bookmarks.ts";
+  import { allBookmarks, type Bookmark, titleOf } from "./bookmarks.ts";
   import Cat from "./Cat.svelte";
   import {
     choiceAddress,
@@ -285,8 +285,8 @@
     const [camera, a, b] = [name, from, to];
     let active = true;
     const load = async () => {
-      const found = await getBookmarks({ camera, from: a, to: b }).catch(() => undefined);
-      if (active && found) flagged = { camera, list: found.bookmarks };
+      const list = await allBookmarks((to) => getBookmarks({ camera, from: a, to }), b).catch(() => undefined);
+      if (active && list) flagged = { camera, list };
     };
     const first = setTimeout(load, 150);
     // A program may still report something that was before.

@@ -23,7 +23,7 @@ test("the copy beside the recordings is on unless somebody switches it off", () 
   const g = general({});
   assert.deepEqual(patchOfGeneral({ ...formOfGeneral(g), backup: false }, g), { storage: { backup: false } });
   const off = general({ storage: { backup: false } });
-  assert.deepEqual(patchOfGeneral({ ...formOfGeneral(off), backup: true }, off), { storage: { backup: null } });
+  assert.deepEqual(patchOfGeneral({ ...formOfGeneral(off), backup: true }, off), { storage: { backup: true } });
   const now = new Date(2026, 11, 25, 12).getTime();
   const at = (b: object) => backedUp({ time_ms: now - 3_600_000, error: null, same_disk: false, ...b }, now);
   assert.equal(at({}), "Last copied at 11:00.");

@@ -246,6 +246,13 @@ export interface Form {
 /** Where a camera is asked if nothing else is set. */
 export const usualPort = (form: Pick<Form, "turns">): string => form.turns || "80";
 
+/** A camera that stands still can tell what it notices all the same, at the port that was there. */
+export function turning(form: Pick<Form, "turns" | "own" | "ownPort">, on: boolean): Pick<Form, "turns" | "ownPort"> {
+  const { turns, own, ownPort } = form;
+  if (on) return { turns: turns || ownPort || "80", ownPort };
+  return { turns: "", ownPort: ownPort || (own.length && turns !== "80" ? turns : "") };
+}
+
 export function formOf(c: CameraSetup | undefined, defaults: Setup["defaults"]): Form {
   return {
     title: c?.title ?? c?.name ?? "",
@@ -363,8 +370,8 @@ export const saveRule = (name: string | undefined, patch: Patch) =>
     ? send<General>("POST", "messages", patch)
     : send<General>("PATCH", `messages/${encodeURIComponent(name)}`, patch);
 export const removeRule = (name: string) => send<General>("DELETE", `messages/${encodeURIComponent(name)}`);
-/** Sends what happened in the last 24 hours. */
-export const sendDay = (name: string) => send<unknown>("POST", `messages/${encodeURIComponent(name)}/day`);
+/** Sends what happened in the last 24 hours. The language model may have to read all of it first. */
+export const sendDay = (name: string) => send<unknown>("POST", `messages/${encodeURIComponent(name)}/day`, undefined, 100);
 export const tryRule = (name: string) => send<unknown>("POST", `messages/${encodeURIComponent(name)}/try`);
 
 export const getHome = () => send<HomeState>("GET", "home");

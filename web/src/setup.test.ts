@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { aboutNearby, advice, choose, type CameraSetup, formOf, groupsOf, hostOfNearby, inOrder, moved, type Nearby, patchOf, type Seen, shortName, usualPort } from "./setup.ts";
+import { aboutNearby, advice, choose, type CameraSetup, formOf, groupsOf, hostOfNearby, inOrder, moved, type Nearby, patchOf, type Seen, shortName, turning, usualPort } from "./setup.ts";
 
 const defaults = { keep_days: 7, keep_motion_days: null, keep_events_days: null, detect: true, objects: ["person", "cat"] as const, min_score: null, fps: 5, motion_threshold: 20, min_size: 0, recognise: true };
 const usual = { ...defaults, objects: [...defaults.objects] };
@@ -124,4 +124,13 @@ test("cameras in the network are listed with what helps to tell them apart", () 
   assert.equal(hostOfNearby(camera("10.0.0.2", { port: 2020 })), "10.0.0.2:2020");
   const found = [camera("10.0.0.3", { title: "Gate" }), camera("10.0.0.20"), camera("10.0.0.9")];
   assert.deepEqual(inOrder(found).map((n) => n.host), ["10.0.0.9", "10.0.0.20", "10.0.0.3"]);
+});
+
+test("a camera that is not turned any more is still heard at its port", () => {
+  const own = ["doorbell"] as const;
+  assert.deepEqual(turning({ turns: "8000", own: [...own], ownPort: "" }, false), { turns: "", ownPort: "8000" });
+  assert.deepEqual(turning({ turns: "8000", own: [...own], ownPort: "2020" }, false), { turns: "", ownPort: "2020" });
+  assert.deepEqual(turning({ turns: "8000", own: [], ownPort: "" }, false), { turns: "", ownPort: "" });
+  assert.deepEqual(turning({ turns: "", own: [...own], ownPort: "8000" }, true), { turns: "8000", ownPort: "8000" });
+  assert.deepEqual(turning({ turns: "", own: [], ownPort: "" }, true), { turns: "80", ownPort: "" });
 });

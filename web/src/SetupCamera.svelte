@@ -32,6 +32,7 @@
     shortName,
     type Trial,
     tryCamera,
+    turning,
     usualPort,
   } from "./setup.ts";
   import { time } from "./now.svelte.ts";
@@ -388,7 +389,7 @@
       </label>
       <div class="title">
         <span>Can be turned</span>
-        <Switch on={form.turns !== ""} label="Can be turned" onchange={(on) => form && (form.turns = on ? "80" : "")} />
+        <Switch on={form.turns !== ""} label="Can be turned" onchange={(on) => form && Object.assign(form, turning(form, on))} />
       </div>
       {#if form.turns}
         <label class="field narrow"
