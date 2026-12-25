@@ -487,7 +487,7 @@ impl Tracker {
             .filter_map(|d| meant(d, &self.settings.objects))
             .filter(|d| {
                 let (x, y) = foot(&d.area);
-                !self.settings.masks.iter().any(|m| m.contains(x, y))
+                !self.settings.ignores(d.object, x, y)
             })
             .collect();
         let (certain, uncertain): (Vec<_>, Vec<_>) =
@@ -822,6 +822,7 @@ mod tests {
             motion_threshold: 20.0,
             min_size: 0.0,
             masks: vec![],
+            ignore: vec![],
             zones: vec![],
             only_zones: false,
             recognise: true,
@@ -1303,6 +1304,31 @@ mod tests {
             b.step(&[see(Object::Person, 0.8, 0.1 + i as f32 * 0.02, 0.6)]);
         }
         assert_eq!(b.events[&1].zones, ["yard"]);
+    }
+
+    #[test]
+    fn a_thing_that_is_never_there_does_not_hide_the_others() {
+        let place = Polygon(vec![[0.0, 0.5], [0.5, 0.5], [0.5, 1.0], [0.0, 1.0]]);
+        let mut b = Bench::new(CameraDetect {
+            ignore: vec![config::Ignored {
+                objects: vec![Object::Car],
+                area: place,
+            }],
+            ..settings()
+        });
+        let come = |b: &mut Bench, object, x: f32| {
+            for i in 0..15 {
+                b.step(&[see(object, 0.8, x + i as f32 * 0.02, 0.4)]);
+            }
+            b.quiet(4);
+        };
+        come(&mut b, Object::Car, 0.05);
+        assert!(b.events.is_empty());
+        come(&mut b, Object::Person, 0.05);
+        assert_eq!(b.events.len(), 1);
+        assert_eq!(b.events[&1].object, Object::Person);
+        come(&mut b, Object::Car, 0.6);
+        assert_eq!(b.events.len(), 2);
     }
 
     #[test]

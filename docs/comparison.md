@@ -43,7 +43,7 @@ repository, so anybody can repeat it.
 | Model for an NVIDIA card | [you export one yourself](https://docs.frigate.video/configuration/object_detectors), or subscribe to [Frigate+](https://docs.frigate.video/plus/) | comes with the installation, a choice of seven |
 | Models trained on security cameras | with Frigate+, for a fee | none |
 | Descriptions of events | [by a server of your own or in a cloud](https://docs.frigate.video/configuration/genai/genai_objects) | the server with a model is part of the installation; one of your own works, too |
-| Wrong detections | certainty, size, areas | the same, and the language model doubts what it does not see; messages wait for it |
+| Wrong detections | certainty, size, [areas](https://docs.frigate.video/configuration/masks), also for one kind of object | the same, and the language model doubts what it does not see; messages wait for it. What it doubts again and again at one place is offered to be ignored there |
 | [Faces](https://docs.frigate.video/configuration/face_recognition) and [plates](https://docs.frigate.video/configuration/license_plate_recognition) | in the stream for detection | in the recording in full size, some seconds later |
 | Messages | [in the browser](https://docs.frigate.video/configuration/notifications), needs HTTPS | ntfy and webhooks, no HTTPS needed |
 | Searching | [many languages](https://docs.frigate.video/configuration/semantic_search), also by a similar picture of an object | English, also by a similar event or by anything drawn around in a picture |

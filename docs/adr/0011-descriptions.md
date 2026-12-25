@@ -30,6 +30,10 @@ among the answers, and the program compares. Told the answer, the small model ag
 ([measurement](../reports/2026-12-23-second-opinion.md)). If they differ, the event is
 marked as doubtful and can be hidden. It is never deleted, because the model makes mistakes as well.
 
+**The same doubt again and again.** Added on 25 December 2026. Five doubted events of one kind at one place in two weeks, and
+none confirmed there, are offered to be ignored at that place. A person decides, not the model. People are never offered,
+because a burglar overlooked costs more than a coat reported. Only this kind is ignored: a mask would hide people as well.
+
 **What it must not say.** The instructions forbid guesses about names, age, origin, mood and intentions. The text is
 treated as foreign: control characters are removed, it is cut to 400 characters, and the web shows it only as text.
 Writing in front of a camera can influence the model. The worst result is a wrong text or a wrong doubt.

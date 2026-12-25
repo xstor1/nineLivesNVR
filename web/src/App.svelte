@@ -188,7 +188,7 @@
       {:else if route[0] === "together"}
         <Together {overview} names={new URLSearchParams(address[1]).getAll("camera")} start={Number(route[1]) || undefined} watches={session.watches} />
       {:else if route[0] === "events"}
-        <EventList {overview} onseen={refresh} choice={parseChoice(address[1] ?? "")} />
+        <EventList {overview} watches={session.watches} onseen={refresh} choice={parseChoice(address[1] ?? "")} />
       {:else if route[0] === "activity"}
         <Activity {overview} address={address[1] ?? ""} />
       {:else if route[0] === "people"}

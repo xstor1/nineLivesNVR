@@ -346,8 +346,25 @@ export interface Areas {
   zones: { name: string; area: Points; stay_s?: number }[];
   /** Nothing is looked for here. */
   masks: Points[];
+  /** Only these objects are not looked for here. */
+  ignore: Ignored[];
   only_zones: boolean;
 }
+export interface Ignored {
+  objects: ObjectName[];
+  area: Points;
+}
+/** Something that was doubted again and again at the same place. */
+export interface Mistake extends Ignored {
+  camera: string;
+  object: ObjectName;
+  count: number;
+  first_ms: number;
+  last_ms: number;
+  /** One of them, for its picture. */
+  event: number;
+}
+export const getMistakes = async (): Promise<Mistake[]> => (await request("/api/settings/mistakes")).json();
 export const getAreas = async (camera: string): Promise<Areas> => (await request(`/api/cameras/${camera}/areas`)).json();
 
 /** How many events began in a part of the time, counted from the first one. */

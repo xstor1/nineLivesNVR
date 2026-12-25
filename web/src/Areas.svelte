@@ -1,12 +1,13 @@
 <script lang="ts">
   /** Drawing where a camera looks for something. */
   import { tick, untrack } from "svelte";
-  import { type Area, forConfig, fromConfig, place, problem, snapped } from "./areas.ts";
+  import { type Area, changes, forConfig, fromConfig, place, problem, snapped } from "./areas.ts";
   import { getAreas, type Overview } from "./api.ts";
   import Header from "./Header.svelte";
   import { mayLeave, menu, nothing } from "./menu.svelte.ts";
   import Icon from "./Icon.svelte";
   import LiveVideo from "./LiveVideo.svelte";
+  import { OBJECTS, type ObjectName } from "./events.ts";
   import { changeCamera, sentence } from "./setup.ts";
 
   interface Props {
@@ -65,7 +66,7 @@
   });
 
   function add(kind: Area["kind"]) {
-    areas.push({ kind, name: "", points: [], stay: "" });
+    areas.push({ kind, name: "", points: [], stay: "", objects: [] });
     chosen = areas.length - 1;
   }
   function remove(index: number) {
@@ -127,7 +128,7 @@
     refused = "";
     const [asked, sent] = [name, lines];
     try {
-      await changeCamera(asked, { detect: forConfig(areas, onlyZones) });
+      await changeCamera(asked, { detect: changes(JSON.parse(before), forConfig(areas, onlyZones)) });
       if (asked === name) before = sent;
       chosen = undefined;
       await onsaved();
@@ -142,7 +143,16 @@
     attempt += 1;
   }
   const label = (a: Area, i: number) =>
-    a.kind === "zone" ? a.name.trim() || "Zone without a name" : `Ignored area ${areas.slice(0, i + 1).filter((x) => x.kind === "mask").length}`;
+    a.kind === "zone"
+      ? a.name.trim() || "Zone without a name"
+      : a.objects.length
+        ? `No ${a.objects.map((o) => OBJECTS[o][1].toLowerCase()).join(", ")}`
+        : `Ignored area ${areas.slice(0, i + 1).filter((x) => x.kind === "mask" && !x.objects.length).length}`;
+  /** What the camera looks for, and what was chosen when it looked for more. */
+  const kinds = (a: Area) => (Object.keys(OBJECTS) as ObjectName[]).filter((o) => camera?.detect?.objects.includes(o) || a.objects.includes(o));
+  function toggle(a: Area, object: ObjectName) {
+    a.objects = a.objects.includes(object) ? a.objects.filter((o) => o !== object) : [...a.objects, object];
+  }
   const middle = (points: Area["points"]) => [0, 1].map((i) => points.reduce((s, p) => s + (p[i] ?? 0), 0) / points.length);
 </script>
 
@@ -250,6 +260,23 @@
           <label class="stay small"
             >Counts after <input class="input" inputmode="decimal" placeholder="0" bind:value={current.stay} /> seconds in it</label
           >
+        {:else}
+          {const area = $derived(current)}
+          <div class="kinds" role="group" aria-label="What is ignored here">
+            <p class="small mute">
+              {area.objects.length
+                ? "Only this is ignored here. Everything else is still found."
+                : "Everything is ignored here, motion as well. Choose what is never here to ignore only that."}
+            </p>
+            <div class="row">
+              {#each kinds(area) as object (object)}
+                {const on = $derived(area.objects.includes(object))}
+                <button class={["button", on && "main"]} type="button" aria-pressed={on} onclick={() => toggle(area, object)}
+                  >{OBJECTS[object][1]}</button
+                >
+              {/each}
+            </div>
+          </div>
         {/if}
       {:else}
         <div class="row">
@@ -396,6 +423,13 @@
   .pick:hover,
   .pick[aria-pressed="true"] {
     background: var(--fill);
+  }
+  .kinds {
+    display: grid;
+    gap: 10px;
+  }
+  .kinds p {
+    margin: 0;
   }
   .row {
     display: flex;

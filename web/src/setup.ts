@@ -17,6 +17,7 @@ export interface DetectSetup {
   recognise?: boolean;
   zones?: { name: string; area: Points; stay_s?: number }[];
   masks?: Points[];
+  ignore?: { objects: ObjectName[]; area: Points }[];
 }
 export interface CameraSetup {
   name: string;

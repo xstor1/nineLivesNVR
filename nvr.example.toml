@@ -102,6 +102,9 @@ password = "change me"      # or password_env = "GATE_PASSWORD"
 # masks = [                 # never look here, such as at a road or a flag
 #   [[0.0, 0.0], [1.0, 0.0], [1.0, 0.2], [0.0, 0.25]],
 # ]
+# ignore = [                # only this is never here, such as a sofa that is taken for a car
+#   { objects = ["car", "truck"], area = [[0.1, 0.7], [0.3, 0.7], [0.3, 0.9], [0.1, 0.9]] },
+# ]
 # zones = [
 #   { name = "driveway", area = [[0.2, 0.5], [0.8, 0.5], [1.0, 1.0], [0.0, 1.0]], stay_s = 5 },   # who only passes does not count
 # ]

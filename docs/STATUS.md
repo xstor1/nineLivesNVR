@@ -272,6 +272,15 @@ security cameras.
 The language model is now told which kinds there are. Before, it called most dogs and cats people, and only the words of its
 description saved the events. It names 121 of 182 things rightly instead of 58.
 
+### Never a car here
+
+A place can now be ignored for one kind of object, by a button at a doubted event or in Zones, and a mistake that comes back
+at the same place is offered to be ignored. Masks of Frigate for one kind of object are taken over by the import.
+
+The rule was tried on the events of three days from 16 real cameras, only by counting. On one camera all 16 cars were doubted.
+The rule finds two places there with 11 and 5 of them, so it would offer to end all 16. It offers nothing on the other
+cameras. Not tested: whether the mistakes stay away afterwards, and the button with a real camera.
+
 ### Gaps in recordings
 
 In six hours on 23 December 2026, 258 gaps longer than 0.3 s with 316 s in all were in the index for one of the 16 real

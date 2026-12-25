@@ -6,6 +6,7 @@
 
 mod describe;
 mod figure;
+mod mistakes;
 mod movement;
 mod overview;
 mod people;
@@ -23,6 +24,7 @@ use serde::Serialize;
 
 pub use describe::{Description, MOST_SIGHTS, Sights};
 pub use index::{Error, Result};
+pub use mistakes::Mistake;
 /// Something that has to be unique exists already.
 pub const CONSTRAINT: rusqlite::ErrorCode = rusqlite::ErrorCode::ConstraintViolation;
 pub use movement::{Movement, PART_MS, Places};

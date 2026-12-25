@@ -151,6 +151,15 @@ pub struct Zone {
     pub stay_s: f32,
 }
 
+/// Where something is taken for these objects by mistake. Everything else is still
+/// looked for there, and so is motion.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Ignored {
+    pub objects: Vec<Object>,
+    pub area: Polygon,
+}
+
 #[allow(clippy::trivially_copy_pass_by_ref)] // serde passes a reference
 fn is_zero(n: &f32) -> bool {
     *n == 0.0
@@ -168,6 +177,7 @@ pub(crate) struct RawCameraDetect {
     motion_threshold: Option<f32>,
     min_size: Option<f32>,
     masks: Vec<Polygon>,
+    ignore: Vec<Ignored>,
     zones: Vec<Zone>,
     only_zones: bool,
     recognise: Option<bool>,
@@ -184,11 +194,20 @@ pub struct CameraDetect {
     pub min_size: f32,
     /// Motion and objects standing here are ignored.
     pub masks: Vec<Polygon>,
+    pub ignore: Vec<Ignored>,
     pub zones: Vec<Zone>,
     /// Events are made only by objects that were in one of the zones.
     pub only_zones: bool,
     /// Number plates and faces, if they are looked for at all.
     pub recognise: bool,
+}
+
+impl CameraDetect {
+    /// Whether an object that stands here does not count.
+    pub fn ignores(&self, object: Object, x: f32, y: f32) -> bool {
+        self.masks.iter().any(|m| m.contains(x, y))
+            || (self.ignore.iter()).any(|i| i.objects.contains(&object) && i.area.contains(x, y))
+    }
 }
 
 fn check_numbers(
@@ -251,6 +270,7 @@ impl Detect {
             motion_threshold: raw.motion_threshold.unwrap_or(self.motion_threshold),
             min_size: raw.min_size.unwrap_or(self.min_size),
             masks: raw.masks,
+            ignore: raw.ignore,
             zones: raw.zones,
             only_zones: raw.only_zones,
             recognise: raw.recognise.unwrap_or(true),
@@ -281,13 +301,17 @@ impl Detect {
             problems.push(format!("{who}: stay_s must be between 0 and 3600"));
         }
         let areas = settings.zones.iter().map(|z| &z.area);
-        for Polygon(points) in areas.chain(&settings.masks) {
+        let ignored = settings.ignore.iter().map(|i| &i.area);
+        for Polygon(points) in areas.chain(&settings.masks).chain(ignored) {
             let inside = |p: &[f32; 2]| p.iter().all(|v| (0.0..=1.0).contains(v));
             if points.len() < 3 || !points.iter().all(inside) {
                 problems.push(format!(
                     "{who}: an area needs at least 3 points [x, y] with values from 0 to 1"
                 ));
             }
+        }
+        if settings.ignore.iter().any(|i| i.objects.is_empty()) {
+            problems.push(format!("{who}: ignore needs objects; use masks for all"));
         }
         if settings.only_zones && settings.zones.is_empty() {
             problems.push(format!("{who}: only_zones needs at least one zone"));

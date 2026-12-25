@@ -679,6 +679,14 @@ mod tests {
             (json!({"main": "ftp://10.0.0.1/"}), "must be an address"),
             (json!({"keep_days": -1}), "keep_days"),
             (json!({"detect": {"only_zones": true}}), "at least one zone"),
+            (
+                json!({"detect": {"ignore": [{"objects": [], "area": [[0, 0], [1, 0], [1, 1]]}]}}),
+                "needs objects",
+            ),
+            (
+                json!({"detect": {"ignore": [{"objects": ["car"], "area": [[0, 0], [1, 0]]}]}}),
+                "at least 3 points",
+            ),
         ] {
             let mut settings = Settings::open(&path).unwrap();
             settings.change(Some("gate"), patch(wrong)).unwrap();

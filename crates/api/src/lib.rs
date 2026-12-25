@@ -728,6 +728,7 @@ fn router(config: Config, place: Place, web: &FilePath) -> Result<(Router, Share
             axum::routing::delete(home::remove),
         )
         .route("/api/settings/order", put(settings::arrange))
+        .route("/api/settings/mistakes", get(mistakes))
         .route("/api/settings/groups", put(settings::group))
         .route("/api/settings/try", post(settings::attempt))
         .route("/api/settings/find", post(settings::find))
@@ -818,8 +819,35 @@ async fn areas(
     Ok(Json(json!({
         "zones": detect.zones,
         "masks": detect.masks,
+        "ignore": detect.ignore,
         "only_zones": detect.only_zones,
     })))
+}
+
+/// So old mistakes say nothing about how the camera looks now.
+const MISTAKES_MS: i64 = 14 * 86_400_000;
+
+/// Where something is taken for something else again and again. Below the settings,
+/// because the answer is a change of them.
+async fn mistakes(State(app): State<Shared>) -> Result<Json<Vec<events::Mistake>>, Failure> {
+    let since = now_ms() - MISTAKES_MS;
+    let mut found = app.events.query(move |db| db.mistakes(since)).await?;
+    let config = app.config();
+    found.retain_mut(|m| {
+        let camera = config.cameras.iter().find(|c| c.name == m.camera);
+        let Some(detect) = camera.and_then(|c| c.detect.as_ref()) else {
+            return false;
+        };
+        m.objects.retain(|o| detect.objects.contains_key(o));
+        let [from, _, to, _] = m.area.0.as_slice() else {
+            return false;
+        };
+        // The settings may be newer than the events.
+        let middle = [0, 1].map(|i| f32::midpoint(from[i], to[i]));
+        let known = |o: &config::Object| detect.ignores(*o, middle[0], middle[1]);
+        !m.objects.is_empty() && !m.objects.iter().all(known)
+    });
+    Ok(Json(found))
 }
 
 /// Serves until SIGTERM or SIGINT.
@@ -2357,6 +2385,7 @@ mod tests {
         let wanted = json!({
             "zones": [{ "name": "gate", "area": area }],
             "masks": [],
+            "ignore": [],
             "only_zones": false,
         });
         assert_eq!(
@@ -2365,6 +2394,47 @@ mod tests {
         );
         let none = f.get("/api/cameras/other/areas").await;
         assert_eq!(none.status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn what_is_wrong_again_and_again_can_be_ignored() {
+        let camera = "[[camera]]\nname='yard'\nmain='rtsp://h/1'\nsub='rtsp://h/2'";
+        let f = Fixture::new(camera);
+        add_events(&f);
+        let mut db = Events::open(&f.dir.path().join("events.db")).unwrap();
+        let mut blanket = db.get(1).unwrap().unwrap();
+        for id in 101..106 {
+            (blanket.id, blanket.object) = (id, Object::Car);
+            blanket.camera = "yard".into();
+            blanket.start_ms = now_ms() - 1000 * id;
+            blanket.last_ms = blanket.start_ms + 500;
+            blanket.end_ms = Some(blanket.last_ms);
+            let text = "A blanket on a bed.".to_owned();
+            let confirmed = false;
+            db.apply(&[events::Change::Event(blanket.clone())]).unwrap();
+            db.described(id, Some(&events::Description { text, confirmed }), None)
+                .unwrap();
+        }
+        drop(db);
+        let found = f.get("/api/settings/mistakes").await;
+        let found: serde_json::Value = serde_json::from_str(&found.body).unwrap();
+        assert_eq!(found.as_array().unwrap().len(), 1, "{found}");
+        let m = &found[0];
+        assert_eq!(
+            (&m["camera"], &m["object"]),
+            (&json!("yard"), &json!("car"))
+        );
+        assert_eq!(m["count"], 5);
+
+        // The answer is saved as it is, and then nothing is left to suggest.
+        let one = json!([{ "objects": m["objects"], "area": m["area"] }]);
+        let patch = json!({ "detect": { "ignore": one } });
+        let (status, after) = ask(&f, "PATCH", "/api/settings/cameras/yard", patch).await;
+        assert_eq!(status, 200, "{after}");
+        let areas = f.get("/api/cameras/yard/areas").await;
+        let areas: serde_json::Value = serde_json::from_str(&areas.body).unwrap();
+        assert_eq!(areas["ignore"][0]["objects"], m["objects"]);
+        assert_eq!(f.get("/api/settings/mistakes").await.body, "[]");
     }
 
     #[tokio::test]

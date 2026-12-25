@@ -21,6 +21,9 @@
   import Glimpse from "./Glimpse.svelte";
   import Header from "./Header.svelte";
   import Icon from "./Icon.svelte";
+  import { around as aroundFeet, never } from "./areas.ts";
+  import { ignoreThere } from "./ignore.ts";
+  import { sentence } from "./setup.ts";
   import { keptList } from "./listed.svelte.ts";
   import type { LiveState } from "./live.ts";
   import LiveVideo from "./LiveVideo.svelte";
@@ -69,6 +72,21 @@
     watches: boolean;
   }
   let { overview, camera, start, context, origin, watches }: Props = $props();
+
+  let ignoring = $state(false);
+  let ignored = $state.raw<{ id: number; said: string }>();
+  async function ignoreIt(event: Found) {
+    const { id, object, area } = event;
+    if (!area || ignoring) return;
+    ignoring = true;
+    try {
+      await ignoreThere(event.camera, aroundFeet({ object, area }, camera.detect?.objects ?? []));
+      ignored = { id, said: "Saved. It can be changed in Zones." };
+    } catch (e) {
+      ignored = { id, said: sentence(e) };
+    }
+    ignoring = false;
+  }
 
   const SPANS = [
     ["10 min", 10 * MINUTE],
@@ -811,6 +829,16 @@
           {:else if seen}<b>{seen}</b>
           {:else}<span class="mute">{live ? "Nothing in view right now" : "No event at this moment"}</span>{/if}
         </p>
+        {#if event && isDoubtful(event) && event.area && event.object !== "person" && !watches}
+          {#if ignored?.id === event.id}
+            <span class="small mute wrong" role="status">{ignored.said}</span>
+          {:else}
+            {const wrong = $derived(event)}
+            <button class="button wrong" type="button" disabled={ignoring} title="Everything else is still looked for there" onclick={() => ignoreIt(wrong)}
+              >{ignoring ? "Saving…" : never(wrong.object)}</button
+            >
+          {/if}
+        {/if}
         {#if event && overview.analyzer?.search}
           <a class="button" href={similarLink(event)} aria-label="Similar events" title="Events that look like this one"
             ><Icon name="similar" size={18} /><span class="desk">Similar</span></a
@@ -1314,7 +1342,13 @@
       gap: 8px;
     }
     .about {
+      flex-wrap: wrap;
       padding: 10px 14px 0;
+    }
+    /* Beside the other buttons it would push out what the event was. */
+    .wrong {
+      flex: 1 0 100%;
+      order: 1;
     }
     .words {
       display: -webkit-box;
