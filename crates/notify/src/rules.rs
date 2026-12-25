@@ -181,13 +181,20 @@ impl Rules {
     }
 
     /// An error of a disk is over at once and only remembered. Whoever was told
-    /// before the program started again is not told a second time.
-    pub fn knows_of_the_failing_disk(&mut self) {
-        let told = Trouble {
-            since_ms: 0,
-            reported: true,
-        };
-        self.troubles.entry(FAILING.to_owned()).or_insert(told);
+    /// before the program started again is not told a second time, except when the
+    /// disk fails again.
+    pub fn a_disk_failed(&mut self, at_ms: i64, begun_ms: i64) {
+        const ASSUMED: i64 = 0;
+        let known = self.troubles.get(FAILING);
+        if at_ms < begun_ms && known.is_none() {
+            let told = Trouble {
+                since_ms: ASSUMED,
+                reported: true,
+            };
+            self.troubles.insert(FAILING.to_owned(), told);
+        } else if at_ms >= begun_ms && known.is_some_and(|t| t.since_ms == ASSUMED) {
+            self.troubles.remove(FAILING);
+        }
     }
 
     /// Messages about cameras, the recorder and the detection that stopped or work
@@ -707,7 +714,7 @@ mod tests {
         assert_eq!(look(90_010, None), []);
         // The program starts again, and the error is still remembered.
         f.rules = Rules::default();
-        f.rules.knows_of_the_failing_disk();
+        f.rules.a_disk_failed(T0 - 1, T0);
         let mut look = |after_s: i64, disk: Option<&str>| {
             let now = T0 + after_s * 1000;
             let recorder = RecorderStatus {
@@ -721,6 +728,20 @@ mod tests {
         assert_eq!(look(130, text), Vec::<String>::new());
         let over = look(4000, None);
         assert_eq!(over, ["The disk has had no new error for a day"]);
+        // It fails again before that.
+        f.rules.a_disk_failed(T0 - 1, T0);
+        f.rules.a_disk_failed(T0 + 5_000_000, T0);
+        let mut told = Vec::new();
+        for after_s in [5000, 5130] {
+            let now = T0 + after_s * 1000;
+            let recorder = RecorderStatus {
+                heartbeat_ms: now,
+                ..Default::default()
+            };
+            f.rules.a_disk_failed(T0 + 5_000_000, T0);
+            told.extend(f.rules.troubles(now, &f.config, &recorder, &[], None, text));
+        }
+        assert_eq!(told.len(), 1);
     }
 
     #[test]

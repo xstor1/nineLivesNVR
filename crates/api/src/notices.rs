@@ -104,8 +104,8 @@ pub async fn run(app: Shared) {
             let failing = crate::system::failing(&app);
             let told = {
                 let mut memory = memory.lock().unwrap_or_else(PoisonError::into_inner);
-                if failing.as_ref().is_some_and(|f| f.0 < begun_ms) {
-                    memory.1.knows_of_the_failing_disk();
+                if let Some((at_ms, _)) = &failing {
+                    memory.1.a_disk_failed(*at_ms, begun_ms);
                 }
                 memory.1.troubles(
                     now_ms(),
