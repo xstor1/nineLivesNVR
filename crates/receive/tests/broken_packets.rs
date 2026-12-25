@@ -22,6 +22,8 @@ const KEY: &[u8] = &[0x65, 0x88, 0x11, 0x11];
 const OTHER: &[u8] = &[0x41, 0x9a, 0x11, 0x11];
 /// No NAL unit begins like this.
 const NONSENSE: &[u8] = &[0xff, 0x11, 0x11, 0x11];
+/// Sent as an extension of the header that is longer than the packet.
+const RUINED: &[u8] = &[0x00, 0x00, 0xff, 0xff];
 
 /// Payload and whether it ends a picture.
 type Payload = (&'static [u8], bool);
@@ -32,7 +34,8 @@ async fn send(to: &mut OwnedWriteHalf, pictures: &[&[Payload]]) {
         for (payload, end) in *picture {
             let mut packet = vec![b'$', 0];
             packet.extend((12 + payload.len() as u16).to_be_bytes());
-            packet.extend([0x80, 96 | (u8::from(*end) << 7)]);
+            let extended = u8::from(*payload == RUINED) << 4;
+            packet.extend([0x80 | extended, 96 | (u8::from(*end) << 7)]);
             packet.extend(number.to_be_bytes());
             packet.extend((i * 3600).to_be_bytes());
             packet.extend(7u32.to_be_bytes());
@@ -173,4 +176,99 @@ async fn nothing_but_broken_packets_is_a_reason_to_connect_again() {
     assert_eq!(connections.load(Ordering::Relaxed), 2);
     // The owner reads what is wrong, not only that nothing comes.
     assert!(seen.ended[0].contains("F bit"), "{:?}", seen.ended);
+}
+
+#[tokio::test]
+async fn what_came_before_the_connection_broke_is_kept() {
+    let (stream, connections) = camera(&[
+        &[(KEY, true)],
+        &[(OTHER, true)],
+        &[(OTHER, true)],
+        &[(RUINED, true)],
+    ])
+    .await;
+    // The fourth one is the first of the next connection.
+    let seen = receive(&stream, 4).await;
+    assert_eq!(seen.pictures, 4);
+    assert_eq!(connections.load(Ordering::Relaxed), 2);
+    assert_eq!(seen.ended.len(), 1);
+    assert!(
+        seen.ended[0].contains("corrupt RTP header"),
+        "{:?}",
+        seen.ended
+    );
+}
+
+/// A camera over UDP that goes away right after it was connected to. Returns the
+/// address and how often it was asked for its stream.
+async fn camera_that_goes_away() -> (Stream, Arc<AtomicU32>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let stream = Stream {
+        url: format!("rtsp://{}/main", listener.local_addr().unwrap())
+            .parse()
+            .unwrap(),
+        credentials: None,
+        transport: Transport::Udp,
+        relayed: None,
+    };
+    let asked = Arc::new(AtomicU32::new(0));
+    let count = asked.clone();
+    tokio::spawn(async move {
+        while let Ok((socket, _)) = listener.accept().await {
+            let (from, mut to) = socket.into_split();
+            let mut lines = BufReader::new(from).lines();
+            let (mut method, mut number, mut ports) = <(String, String, String)>::default();
+            while let Ok(Some(line)) = lines.next_line().await {
+                if let Some(n) = line.strip_prefix("CSeq: ") {
+                    number = n.to_owned();
+                } else if let Some((_, p)) = line.split_once("client_port=") {
+                    ports = p.to_owned();
+                } else if line.ends_with("RTSP/1.0") {
+                    method = line.split(' ').next().unwrap_or_default().to_owned();
+                } else if line.is_empty() {
+                    if method == "DESCRIBE" {
+                        count.fetch_add(1, Ordering::Relaxed);
+                    }
+                    if method == "TEARDOWN" || count.load(Ordering::Relaxed) > 1 {
+                        break;
+                    }
+                    let udp = "RTP/AVP/UDP;unicast";
+                    let (more, body) = match method.as_str() {
+                        "DESCRIBE" => ("Content-Type: application/sdp\r\n".to_owned(), SDP),
+                        "SETUP" => (
+                            format!(
+                                "Session: 1\r\nTransport: {udp};client_port={ports};server_port=9000-9001\r\n"
+                            ),
+                            "",
+                        ),
+                        _ => ("Session: 1\r\n".to_owned(), ""),
+                    };
+                    let length = body.len();
+                    let answer = format!(
+                        "RTSP/1.0 200 OK\r\nCSeq: {number}\r\n{more}Content-Length: {length}\r\n\r\n{body}"
+                    );
+                    if to.write_all(answer.as_bytes()).await.is_err() || method == "PLAY" {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    (stream, asked)
+}
+
+#[tokio::test]
+async fn an_old_session_is_waited_for_only_once() {
+    let (stream, asked) = camera_that_goes_away().await;
+    let receiver = Receiver {
+        name: "cam",
+        stream: &stream,
+        format: FrameFormat::MP4,
+        sound: false,
+    };
+    let mut seen = Seen::default();
+    let _ = tokio::time::timeout(Duration::from_secs(10), receiver.run(&mut seen)).await;
+    // Once five seconds for the old session, then an attempt every second.
+    let asked = asked.load(Ordering::Relaxed);
+    assert!(asked >= 4, "asked {asked} times: {:?}", seen.ended);
 }
