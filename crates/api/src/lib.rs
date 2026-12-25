@@ -3921,7 +3921,7 @@ mod tests {
     async fn noted(f: &Fixture, count: usize) -> Vec<serde_json::Value> {
         let path = f.app.config().storage.log_db();
         for _ in 0..100 {
-            let all = events::Log::open(&path).and_then(|db| db.list(&[], None, 100));
+            let all = events::Log::open_read_only(&path).and_then(|db| db.list(&[], None, 100));
             let all = all.unwrap_or_default();
             if all.len() >= count {
                 let shown = |e: &events::Entry| {
@@ -3932,6 +3932,21 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         panic!("fewer than {count} entries");
+    }
+
+    #[tokio::test]
+    async fn nothing_is_lost_when_the_log_is_damaged() {
+        let f = Fixture::new(&with_user());
+        let path = f.app.config().storage.log_db();
+        std::fs::write(&path, "no database ".repeat(1000)).unwrap();
+        let app = f.app.clone();
+        std::thread::spawn(move || log::run(&app));
+        let given = json!({ "name": "eva", "password": "pw" }).to_string();
+        let kind = [("content-type", "application/json")];
+        let login = f.send("POST", "/api/login", &kind, given).await;
+        assert_eq!(login.status, 204);
+        let entry = json!(["eva", "login", "", "", [], null]);
+        assert_eq!(noted(&f, 1).await, [entry]);
     }
 
     #[tokio::test]
