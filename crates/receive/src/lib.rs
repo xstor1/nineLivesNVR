@@ -50,6 +50,20 @@ const SOON: u32 = 600;
 const PAUSE_IF_UNSUPPORTED: Duration = Duration::from_secs(60);
 /// Repeated failures are logged once per this many attempts, about hourly.
 const LOG_EVERY: u32 = 360;
+/// How many old sessions were still there after waiting for them. Some servers keep
+/// sending over UDP until an old session expires. A camera that is away does not
+/// answer, so waiting for the same again is no use.
+#[derive(Default)]
+struct OldSessions(usize);
+
+impl OldSessions {
+    fn are_waited_for(&mut self, now: usize) -> bool {
+        let more = now > self.0;
+        self.0 = self.0.min(now);
+        more
+    }
+}
+
 /// After running this long a connection counts as good and pauses are short again.
 const GOOD_CONNECTION: Duration = Duration::from_secs(30);
 
@@ -263,17 +277,15 @@ impl Receiver<'_> {
         let mut failures = 0u32;
         let sessions = Arc::new(SessionGroup::default().named(self.name.to_owned()));
         let mut hearing = Hearing::default();
-        let mut waited_for = 0;
+        let mut old_ones = OldSessions::default();
         loop {
             sink.connecting();
             let started = tokio::time::Instant::now();
-            // Some servers keep sending over UDP until an old session expires. A
-            // camera that is away does not answer, so waiting again is no use.
             let old = sessions.stale_sessions();
-            if old.num_sessions > waited_for {
+            if old_ones.are_waited_for(old.num_sessions) {
                 let _ = timeout(Duration::from_secs(5), sessions.await_stale_sessions(&old)).await;
+                old_ones.0 = sessions.stale_sessions().num_sessions;
             }
-            waited_for = sessions.stale_sessions().num_sessions;
             let (text, wait) = match self.receive(&sessions, sink, &mut hearing).await {
                 Failure::Stopped => {
                     let _ = sink.ended(None).await;
@@ -283,6 +295,9 @@ impl Receiver<'_> {
                 Failure::Temporary(text) => (text, pause.after(started.elapsed(), false)),
                 Failure::Refused(text) => (text, pause.after(started.elapsed(), true)),
             };
+            if started.elapsed() >= GOOD_CONNECTION {
+                old_ones = OldSessions::default();
+            }
             if sink.ended(Some(&text)).await.is_err() {
                 return;
             }
@@ -526,6 +541,20 @@ mod tests {
         assert_eq!(seconds(&mut p, 600, false).last(), Some(&10));
         // Worst case after a camera returns: a whole pause, then a slow connect.
         assert!(LONGEST_PAUSE + CONNECT_TIMEOUT < Duration::from_secs(30));
+    }
+
+    #[test]
+    fn an_old_session_is_waited_for_once() {
+        let mut old = OldSessions::default();
+        assert!(!old.are_waited_for(0));
+        assert!(old.are_waited_for(1));
+        old.0 = 1;
+        assert!(!old.are_waited_for(1), "it was in vain");
+        assert!(old.are_waited_for(2));
+        // It expired meanwhile, so the next one is another.
+        old.0 = 1;
+        assert!(!old.are_waited_for(0));
+        assert!(old.are_waited_for(1));
     }
 
     #[test]
