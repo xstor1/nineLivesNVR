@@ -462,6 +462,14 @@ and 14.4 % of a thread). Not measured over days.
 Docker three times out of three, in 3 seconds. The 16 real cameras there are in a network of their own behind a router, where such
 a question does not get. **Not tested:** any real camera, and a server with a firewall.
 
+### Everything in one message a day
+
+A rule can send a summary of the day at a chosen time. Tried on the reference server with four simulated cameras: it came 5 seconds
+after the minute had begun, by ntfy's way of sending and as JSON, and not again after `nvr api` was started anew. A camera without a picture was the
+title, and one that was lost during the trial was told with its gap, then as not recorded. Finding the gaps of a day read
+164,000 entries for the 16 real cameras there, which took 0.8 seconds. The choice of the language model was tried with an imitated one.
+**Not tested:** a real phone, and a summary of a whole day.
+
 ### Home Assistant
 
 Until 24 December 2026 the messages over MQTT were only tried with a broker. Then a real Home Assistant (2026.12.3) ran

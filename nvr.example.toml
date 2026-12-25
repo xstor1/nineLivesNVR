@@ -79,6 +79,7 @@ listen = "127.0.0.1:8080"
 # bookmarks = true          # also when a doorbell or another program marks a moment
 # bookmark_texts = ["Doorbell"]   # only those that are called like this
 # troubles = true           # also when a camera, the recording or detection fails
+# daily = "07:00"           # and once a day, what happened since the day before
 # web = "http://192.168.1.5:8080"               # opened from the message
 
 # A computer without power cannot tell anybody. This address is asked for every

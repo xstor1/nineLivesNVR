@@ -57,6 +57,20 @@ test("only some bookmarks are told about", () => {
   assert.ok(words.length === 12 && words.includes("Doorbell"));
 });
 
+test("a summary of the day has its own time and can be all that is sent", () => {
+  const form = { ...formOfRule(), name: "phone", url: "https://ntfy.sh/x" };
+  assert.equal(patchOfRule(form, place).daily, null);
+  const only = { ...form, events: false, troubles: false, daily: true };
+  assert.equal(wrongInRule(only, true), undefined);
+  assert.equal(patchOfRule(only, place).daily, "07:00");
+  assert.match(wrongInRule({ ...only, dailyAt: "" }, true) ?? "", /time/);
+  assert.equal(formOfRule({ name: "a", host: null, token: false, daily: "21:15" }).dailyAt, "21:15");
+  const text = (r: Partial<Rule>) => summary({ name: "a", host: null, token: false, daily: "07:00", ...r }, (n) => n.toUpperCase(), (o) => o);
+  assert.equal(text({ objects: ["person"], cameras: ["gate"] }), "person on GATE · Summary at 07:00");
+  assert.equal(text({ events: false, objects: ["person"], cameras: ["gate"] }), "Summary of person on GATE at 07:00");
+  assert.equal(text({ events: false }), "Summary at 07:00");
+});
+
 test("a topic cannot be guessed", () => {
   const topic = secretTopic(new Uint8Array([0, 31, 32, 255]));
   assert.equal(topic, "ninelives-a9a9");

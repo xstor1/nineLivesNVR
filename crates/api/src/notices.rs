@@ -26,7 +26,7 @@ const MOST_MARKS: usize = 50;
 
 #[derive(Default)]
 pub struct Notices {
-    sender: Sender,
+    pub(crate) sender: Sender,
     /// `None` without a broker, else why there is no connection.
     mqtt: Mutex<Option<Option<String>>>,
     alive: Mutex<Alive>,

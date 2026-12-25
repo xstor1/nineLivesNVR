@@ -5,6 +5,7 @@
 
 mod bookmarks;
 mod clip;
+mod daily;
 mod database;
 mod exports;
 mod found;
@@ -818,6 +819,7 @@ fn router(config: Config, place: Place, web: &FilePath) -> Result<(Router, Share
             axum::routing::patch(notices::edit).delete(notices::remove),
         )
         .route("/api/settings/messages/{name}/try", post(notices::attempt))
+        .route("/api/settings/messages/{name}/day", post(daily::attempt))
         .route("/api/settings/rehearse", post(notices::rehearse))
         .route("/api/settings/home", get(home::state).put(home::change))
         .route("/api/settings/home/phones", post(home::add))
@@ -969,6 +971,7 @@ pub async fn run(config: Config, watch: Watch, place: Place, web: PathBuf) -> Re
     tokio::spawn(settings::follow(app.clone(), watch));
     tokio::spawn(notices::run(app.clone()));
     tokio::spawn(notices::stay_alive(app.clone()));
+    tokio::spawn(daily::run(app.clone()));
     tokio::spawn(bookmarks::stay_whole(app.clone()));
     tokio::spawn(home::run(app.clone()));
     tokio::spawn(own_events::run(app.clone()));
@@ -2211,6 +2214,107 @@ mod tests {
         }
         let most = most.load(Ordering::SeqCst);
         assert!((1..=2).contains(&most), "{most} at once");
+    }
+
+    #[tokio::test]
+    async fn the_day_is_told_with_numbers_highlights_and_gaps() {
+        const HOUR: i64 = 3_600_000;
+        let answer = json!({ "highlights": [{ "line": 2, "text": "A man with a box" }] });
+        let (model, _asked) = language_model(vec![(200, answer)]);
+        let f = Fixture::new(&format!(
+            "[describe]\nserver='http://127.0.0.1:{model}'\n\
+             [[notify]]\nname='phone'\nurl='http://127.0.0.1:9/hunter2'\ndaily='07:00'\n\
+             [[camera]]\nname='yard'\ntitle='Yard'\nmain='rtsp://10.9.8.7/y'\nsub='rtsp://10.9.8.7/z'"
+        ));
+        let config = f.app.config();
+        let now = now_ms();
+        let segment = |start_ms: i64| Segment {
+            camera: "yard".into(),
+            start_ms,
+            duration_ms: 10_000,
+            done: true,
+            ..Segment::default()
+        };
+        let mut index = Index::open(&config.storage.recorder_db()).unwrap();
+        // Nothing for a quarter of an hour. `cam` has something from long ago only.
+        let from = now - HOUR;
+        let half = (0..90).map(|i| segment(from + i * 10_000));
+        let rest = (180..359).map(|i| segment(from + i * 10_000));
+        index.save(&half.chain(rest).collect::<Vec<_>>()).unwrap();
+        let recorder = index::RecorderStatus {
+            heartbeat_ms: now,
+            ..Default::default()
+        };
+        let status = |state, ago: i64| index::CameraStatus {
+            state,
+            last_frame_ms: Some(now - ago),
+            ..Default::default()
+        };
+        // One is only connecting again.
+        let cameras = [
+            ("cam".to_owned(), status(index::State::Waiting, HOUR)),
+            ("yard".to_owned(), status(index::State::Waiting, 5000)),
+        ];
+        index.save_status(&recorder, &cameras).unwrap();
+        let mut db = Events::open(&config.storage.events_db()).unwrap();
+        for id in 1..=5 {
+            // The first began on the day before.
+            let start_ms = now - 25 * HOUR + (id - 1) * 2 * HOUR;
+            db.apply(&[events::Change::Event(events::Event {
+                id,
+                camera: "yard".into(),
+                object: Object::Person,
+                start_ms,
+                last_ms: start_ms + 90 * 60_000,
+                end_ms: Some(start_ms + 90 * 60_000),
+                score: 0.9,
+                best_ms: start_ms,
+                area: events::Area::default(),
+                zones: vec![],
+                description: None,
+                recognised: events::Recognised::default(),
+            })])
+            .unwrap();
+            let (text, confirmed) = (format!("Person {id}."), id != 5);
+            let description = events::Description { text, confirmed };
+            db.described(id, Some(&description), None).unwrap();
+        }
+        let due = notify::Due {
+            rule: config.notify[0].clone(),
+            from_ms: now - DAY_MS,
+            to_ms: now,
+        };
+        let day = daily::look(&f.app, &config, &due).await;
+        assert_eq!(
+            day.broken,
+            ["Gate is not being recorded", "Detection does not work"]
+        );
+        let ids = day.seen.iter().flatten().map(|e| e.id);
+        assert_eq!(
+            ids.collect::<Vec<_>>(),
+            [2, 3, 4],
+            "in order, without doubts"
+        );
+        let (text, event) = &day.highlights[0];
+        assert_eq!((text.as_str(), event.id), ("A man with a box", 3));
+        assert_eq!(day.missing[1], ("Gate".into(), DAY_MS));
+        let (yard, missing) = &day.missing[0];
+        // The last ten seconds are not there either.
+        assert_eq!((yard.as_str(), *missing), ("Yard", 910_000));
+
+        // Only what the rule is about.
+        let mut dogs = due.clone();
+        dogs.rule.cameras = vec!["yard".into()];
+        dogs.rule.objects = vec![Object::Dog];
+        let day = daily::look(&f.app, &config, &dogs).await;
+        assert_eq!(day.broken, ["Detection does not work"]);
+        assert_eq!((day.missing.len(), day.seen), (1, Some(vec![])));
+
+        // On demand, and the address is not told if it fails.
+        let uri = "/api/settings/messages/phone/day";
+        let (code, answer) = ask(&f, "POST", uri, json!(null)).await;
+        assert_eq!(code, 400);
+        assert!(answer["error"].as_str().unwrap().contains("reached"));
     }
 
     #[tokio::test]

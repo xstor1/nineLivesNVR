@@ -34,6 +34,8 @@ export interface Rule {
   bookmarks?: boolean;
   bookmark_texts?: string[];
   troubles?: boolean;
+  /** Time of the day for a summary. */
+  daily?: string;
   web?: string;
 }
 
@@ -60,6 +62,8 @@ export interface RuleForm {
   /** Only those that are called like this. */
   texts: string[];
   troubles: boolean;
+  daily: boolean;
+  dailyAt: string;
 }
 
 /** What nobody guesses: with ntfy, the topic is the only thing that keeps others out. */
@@ -87,14 +91,17 @@ export const formOfRule = (r?: Rule): RuleForm => ({
   bookmarks: r?.bookmarks ?? false,
   texts: r?.bookmark_texts ?? [],
   troubles: r?.troubles ?? !r,
+  daily: Boolean(r?.daily),
+  dailyAt: r?.daily ?? "07:00",
 });
 
 export function wrongInRule(form: RuleForm, isNew: boolean): string | undefined {
   if (!form.name.trim()) return "Give it a name, such as the one of the phone.";
   if (isNew && !form.url.trim()) return "Enter the address.";
   if (form.url.trim() && !/^https?:\/\/[^/\s]+/.test(form.url.trim())) return "The address has to begin with https:// or http://.";
-  if (!form.events && !form.bookmarks && !form.troubles) return "Choose what it should tell you about.";
+  if (!form.events && !form.bookmarks && !form.troubles && !form.daily) return "Choose what it should tell you about.";
   if (form.hours && !(form.from && form.to)) return "Enter both times.";
+  if (form.daily && !form.dailyAt) return "Enter the time for the summary of the day.";
   if (!(read(form.pause) >= 0 && read(form.pause) <= 1440)) return "The pause must be a number of minutes up to 1440.";
   return undefined;
 }
@@ -118,6 +125,7 @@ export function patchOfRule(form: RuleForm, place: { web: string; timezone: stri
     bookmarks: form.bookmarks,
     bookmark_texts: form.bookmarks && form.texts.length ? form.texts : null,
     troubles: form.troubles,
+    daily: form.daily ? form.dailyAt : null,
     web: place.web,
   };
   if (form.url.trim()) patch.url = form.url.trim();
@@ -168,6 +176,11 @@ export function summary(r: Rule, titles: (name: string) => string, many: (o: Obj
     line(what, r.zones?.length ? `in ${r.zones.join(", ")}` : cameras, when, hours);
     if (r.bookmarks) line(marks);
   } else if (r.bookmarks) line(marks, cameras, when, hours);
+  if (r.daily) {
+    // With events it is about the same ones.
+    const what = r.events === false && r.objects?.length ? `of ${r.objects.map(many).join(", ")}` : "";
+    line("Summary", what, r.events === false && r.cameras?.length ? cameras : "", `at ${r.daily}`);
+  }
   if (r.troubles) parts.push("Failures");
   return parts.join(" · ");
 }

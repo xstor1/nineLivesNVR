@@ -244,6 +244,18 @@ The same works for **any time**: choose a day, some evenings or one camera under
 The time may be up to eight days long. A day of a busy home takes about ten seconds.
 If there is more than the model can read, it says so.
 
+**Once a day everything in one message.** Switch on *Summary of the day* in a rule and choose the time. The message tells
+how often people, cars and the rest were seen since the day before, at which cameras most, whether every camera is being
+recorded and for how long one was not. If events are described, up to four of them are in it that were worth knowing. What does
+not work right now is the title. Press the message to see the events of that day.
+
+- A rule can send only this: switch off its *Events*. Then nothing rings during the day.
+- *Send summary* in the list sends the one of the last 24 hours now, to see how it looks. The first one by itself comes at the
+  next time after you have set it up.
+- If the server was off at that time, the summary comes up to three hours later, and after that not at all. The same if messages are
+  paused. Otherwise, a day without a summary means that something is wrong.
+- Of a camera whose recordings you delete after less than two days, gaps are not told.
+
 **How many messages would that be?** While you set up a rule, the page tries it on the last seven days: how many it would have
 sent, from which camera most, and the pictures of the latest. Change the zone or the hours and see the number change, before
 your phone rings all night.
@@ -254,7 +266,7 @@ seen in the meantime is in *Events* but not sent later.
 A rule can also send JSON to any address instead:
 
 ```json
-{ "title": "…", "text": "…", "link": "…", "picture": "JPEG in Base64 or null", "event": { }, "bookmark": null, "trouble": null }
+{ "title": "…", "text": "…", "link": "…", "picture": "JPEG in Base64 or null", "event": { }, "bookmark": null, "trouble": null, "day": null }
 ```
 
 ## Who may see what

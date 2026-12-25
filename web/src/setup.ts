@@ -363,6 +363,8 @@ export const saveRule = (name: string | undefined, patch: Patch) =>
     ? send<General>("POST", "messages", patch)
     : send<General>("PATCH", `messages/${encodeURIComponent(name)}`, patch);
 export const removeRule = (name: string) => send<General>("DELETE", `messages/${encodeURIComponent(name)}`);
+/** Sends what happened in the last 24 hours. */
+export const sendDay = (name: string) => send<unknown>("POST", `messages/${encodeURIComponent(name)}/day`);
 export const tryRule = (name: string) => send<unknown>("POST", `messages/${encodeURIComponent(name)}/try`);
 
 export const getHome = () => send<HomeState>("GET", "home");

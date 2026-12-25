@@ -242,6 +242,10 @@ impl Storage {
     pub fn home_file(&self) -> PathBuf {
         self.data.join("home.json")
     }
+    /// Which summary of the day was sent last.
+    pub fn daily_file(&self) -> PathBuf {
+        self.data.join("daily.json")
+    }
     /// Names of people and number plates.
     pub fn known_db(&self) -> PathBuf {
         self.data.join("known.db")

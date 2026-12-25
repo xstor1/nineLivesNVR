@@ -43,6 +43,11 @@ has no problem, `nvr api` asks for an address every minute. If that stops, a ser
 address, because it is the only way to learn of a power cut and also the only thing that leaves the house regularly. It is
 kept apart from `[[notify]]`: silence is the message.
 
+**A summary once a day** (added on 25 December 2026), for whoever does not want a message for each event. It tells also that all
+is well, so that the day without one is noticed. Its time is part of a rule, because the same cameras and objects count. Which one was
+sent last is in `daily.json`, written before sending: a server that starts again and again would otherwise send it each time. It has no
+picture, because the text beside a picture travels in a header, which has only one line.
+
 **MQTT publishes, but takes no orders.** `status`, `events`, and for each camera `recording`, `picture`, `last` and the
 number of each object. Home Assistant finds the cameras by itself. A broker keeps all that for good, so `nvr api` writes down
 in `mqtt.json` what it has sent and takes back what is not there any more. It does not ask the broker for it, because another

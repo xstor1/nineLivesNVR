@@ -3,12 +3,14 @@
 //! It only reads what recording and analysis have stored, so nothing here can
 //! disturb them. What cannot be sent is tried again for an hour.
 
+mod daily;
 mod follow;
 mod mode;
 mod mqtt;
 mod rules;
 mod send;
 
+pub use daily::{AllTold, Day, Due, due, summed_up};
 pub use follow::{Follower, News, What};
 pub use mode::{LONGEST_PAUSE_MS, Mode};
 pub use mqtt::Link;

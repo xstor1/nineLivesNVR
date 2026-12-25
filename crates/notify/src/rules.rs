@@ -53,6 +53,7 @@ impl Message {
             "event": self.details.get("event"),
             "bookmark": self.details.get("bookmark"),
             "trouble": self.details.get("trouble"),
+            "day": self.details.get("day"),
         })
     }
 }
@@ -477,7 +478,7 @@ fn unwatched(
     all
 }
 
-fn linked(rule: &Notify, place: &str) -> Option<String> {
+pub(crate) fn linked(rule: &Notify, place: &str) -> Option<String> {
     let web = rule.web.as_deref()?.trim_end_matches('/');
     Some(format!("{web}/{place}"))
 }
