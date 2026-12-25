@@ -44,7 +44,9 @@ blueprint:
           multiple: true
     conditions:
       name: Only if
-      description: For example if "Home or away" is away, or only at night.
+      description: >-
+        For example if "Home or away" is away, or only at night. It is asked again when the message
+        is completed.
       default: []
       selector:
         condition:
@@ -70,7 +72,7 @@ blueprint:
       name: What else to do
       description: >-
         For example turn on a light, once for each event. The variables title, text, camera and
-        event can be used.
+        event can be used. What waits for long belongs into a script that is started here.
       default: []
       selector:
         action:
@@ -82,7 +84,7 @@ blueprint:
         text:
 
 mode: parallel
-max: 20
+max: 100
 
 triggers:
   - trigger: mqtt
@@ -97,30 +99,36 @@ variables:
   address: !input address
   type: "{{ trigger.payload_json.type }}"
   event: "{{ trigger.payload_json.event }}"
+  # Only to be shown. Home Assistant makes a number of the title "1", so nothing is compared with it.
   camera: "{{ trigger.payload_json.camera_title or trigger.payload_json.event.camera }}"
   # Zones it has just come into, and those before them.
   entered: "{{ event.zones if type == 'new' else trigger.payload_json.entered | default([]) }}"
   before: "{{ event.zones[:event.zones | count - entered | count] }}"
-  # Whether this is the moment to tell. Without zones that is when it begins.
+  doubted: "{{ event.description is mapping and not event.description.confirmed }}"
+  # Whether this is the moment to tell: when it begins, when it comes into a zone, when it turns out
+  # to be something that is wanted, or when it moves again after nobody was believed to be there.
   first: >-
-    {{ type == 'new' if not wanted_zones else
-       entered | select('in', wanted_zones) | list | count > 0
-       and before | select('in', wanted_zones) | list | count == 0 }}
+    {{ (type == 'new' and not wanted_zones)
+       or (type in ['new', 'entered'] and entered | select('in', wanted_zones) | list | count > 0
+           and before | select('in', wanted_zones) | list | count == 0)
+       or (type == 'changed' and trigger.payload_json.was not in wanted_objects)
+       or (type == 'resumed' and doubted) }}
   is_false: >-
     {{ type == 'described' and (event.object not in wanted_objects
-       or not (event.description or {}).confirmed | default(false)) }}
+       or doubted) }}
 
 conditions:
-  # What is found out much later, because the model was busy, is no news any more.
+  # What is found out long after it is over, because the model was busy, is no news any more.
   - condition: template
     value_template: >-
       {{ first or (type in ['described', 'recognised']
-         and as_timestamp(now()) * 1000 - event.start_ms < 600000) }}
+         and as_timestamp(now()) * 1000 - (event.end_ms or event.last_ms) < 600000) }}
   - condition: template
     value_template: "{{ take_back if is_false else event.object in wanted_objects }}"
   - condition: template
     value_template: >-
-      {{ not wanted_cameras or event.camera in wanted_cameras or camera in wanted_cameras }}
+      {{ not wanted_cameras or event.camera in wanted_cameras
+         or trigger.payload_json.camera_title in wanted_cameras }}
   - condition: template
     value_template: >-
       {{ not wanted_zones or wanted_zones | select('in', event.zones) | list | count > 0 }}
@@ -133,26 +141,24 @@ actions:
         {% set known = event.recognised | default({}, true) %}
         {{ known.name | default(none) or event.object | capitalize }}
         {{- ' ' ~ known.plate if known.plate | default(none) }} at {{ camera }}
+      # The time stands before it, because the app takes some single words for commands.
       text: >-
-        {% set said = event.description | default({}, true) %}
-        {% if said.confirmed | default(false) %}{{ said.text }}
-        {%- else %}{{ (event.start_ms / 1000) | timestamp_custom('%H:%M:%S') }}
-        {%- if event.zones %}, {{ event.zones | join(', ') }}{% endif %}{% endif %}
+        {{ (event.start_ms / 1000) | timestamp_custom('%H:%M:%S') }}
+        {%- if event.description is mapping and event.description.confirmed %} {{ event.description.text }}
+        {%- elif event.zones %} {{ event.zones | join(', ') }}{% endif %}
       # The picture of the last event of this camera, if that is this one.
       picture: >-
-        {% set ns = namespace(picture='', last=0) %}
-        {% for s in states.image if device_attr(s.entity_id, 'name') == camera
-           and s.entity_id in integration_entities('mqtt') %}
-          {% for other in device_entities(device_id(s.entity_id)) if state_attr(other, 'start_ms') is number %}
-            {% set ns.last = state_attr(other, 'start_ms') %}
-          {% endfor %}
-          {% if ns.last == event.start_ms and as_timestamp(s.state, 0) * 1000 >= event.start_ms %}
+        {% set ns = namespace(picture='') %}
+        {% for s in states.image if s.entity_id in integration_entities('mqtt')
+           and device_attr(s.entity_id, 'name') == trigger.payload_json.camera_title %}
+          {% for other in device_entities(device_id(s.entity_id))
+             if state_attr(other, 'event_id') == event.id and state_attr(other, 'picture') == true %}
             {% set ns.picture = '/api/image_proxy/' ~ s.entity_id %}
-          {% endif %}
+          {% endfor %}
         {% endfor %}
         {{ ns.picture }}
       link: >-
-        {% if address %}{{ address.rstrip('/') }}/#camera/{{ event.camera }}/
+        {% if address %}{{ address.split('#')[0].rstrip('/') }}/#camera/{{ event.camera }}/
         {{- [event.start_ms - 3000, 0] | max }}?event={{ event.id }}&all=1{% endif %}
       # The same tag replaces the message. Android and iOS call the rest by different names.
       details: >-

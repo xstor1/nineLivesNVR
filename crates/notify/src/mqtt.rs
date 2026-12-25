@@ -236,8 +236,9 @@ impl Link {
                 continue;
             }
             let base = format!("{topic}/{}", event.camera);
-            states.insert(format!("{base}/last"), summary(event));
-            if let Some(picture) = pictures.get(&event.id) {
+            let picture = pictures.get(&event.id);
+            states.insert(format!("{base}/last"), summary(event, picture.is_some()));
+            if let Some(picture) = picture {
                 states.insert(format!("{base}/picture"), picture.clone());
             }
         }
@@ -312,11 +313,14 @@ fn is_last(last: &mut Last, event: &events::Event) -> bool {
     *last == this
 }
 
-fn summary(event: &events::Event) -> Vec<u8> {
+/// `picture`: whether that of the camera is of this event.
+fn summary(event: &events::Event, picture: bool) -> Vec<u8> {
     let said = event.description.as_ref().filter(|d| d.confirmed);
     let text = said.map_or_else(|| title(event.object), |d| d.text.clone());
     json!({
         "text": text,
+        "event_id": event.id,
+        "picture": picture,
         "object": event.object,
         "start_ms": event.start_ms,
         "zones": event.zones,
@@ -360,14 +364,17 @@ fn told(config: &Config, News { what, event }: &News) -> Value {
             What::Ended => "end",
             What::Resumed => "resumed",
             What::Entered(_) => "entered",
+            What::Changed(_) => "changed",
             What::Described => "described",
             What::Recognised => "recognised",
         },
         "camera_title": camera.map(|c| &c.title),
         "event": event,
     });
-    if let What::Entered(from) = *what {
-        told["entered"] = json!(event.zones.get(from..));
+    match *what {
+        What::Entered(from) => told["entered"] = json!(event.zones.get(from..)),
+        What::Changed(was) => told["was"] = json!(was),
+        _ => {}
     }
     told
 }
@@ -658,7 +665,7 @@ mod tests {
                 confirmed: text != "A bush.",
             });
             is_last(&mut last, &event).then(|| {
-                let told: Value = serde_json::from_slice(&summary(&event)).unwrap();
+                let told: Value = serde_json::from_slice(&summary(&event, true)).unwrap();
                 told["text"].as_str().unwrap().to_owned()
             })
         };
@@ -830,7 +837,12 @@ mod tests {
         assert_eq!(entered["type"], "entered");
         assert_eq!(entered["entered"], json!(["Yard"]));
         assert_eq!(entered["event"]["zones"], json!(["Street", "Yard"]));
-        news.what = What::Ended;
-        assert!(super::told(&config(1883), &news).get("entered").is_none());
+        news.what = What::Changed(config::Object::Dog);
+        let changed = super::told(&config(1883), &news);
+        assert_eq!(
+            (&changed["type"], &changed["was"]),
+            (&json!("changed"), &json!("dog"))
+        );
+        assert!(changed.get("entered").is_none());
     }
 }

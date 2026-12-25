@@ -432,8 +432,9 @@ A camera that you remove goes away there as well.
 
 You get a message with the picture as soon as somebody is seen. If events are described or faces recognised, the same message is completed
 without a second sound. It can be limited to cameras, zones, kinds of objects and whatever Home Assistant knows, for example that *Home or away* is
-*away*, and it can also turn on a light. With *Address of Ninelives* a tap plays the video. The picture is the last one of that camera, so
-it can already be that of the next visitor if you look late.
+*away*, and it can also turn on a light. With *Address of Ninelives* a tap plays the video. Home Assistant keeps
+only the last picture of each camera: if you look late, it can already be that of the next visitor, and a message that is completed after somebody else came
+has none. Whoever was there already when Ninelives started again is not told.
 
 For other programs, below the topic you have chosen:
 
@@ -449,11 +450,11 @@ For other programs, below the topic you have chosen:
 | `CAMERA/picture` | JPEG of the last event |
 | `CAMERA/doorbell` | `{ "event_type": "ring", "start_ms": … }` whenever the bell of the camera rings |
 | `CAMERA/noticed` | the same with `person`, `motion`, `input`, … whenever the camera itself notices something else |
-| `CAMERA/last` | JSON: `text` (the description, or the kind of object until there is one), `object`, `start_ms`, `zones`, `person`, `plate` |
+| `CAMERA/last` | JSON: `text` (the description, or the kind of object until there is one), `event_id`, `picture` (whether `CAMERA/picture` is of this event), `object`, `start_ms`, `zones`, `person`, `plate` |
 
 An event is `{ "type": "…", "camera_title": "…", "event": { "id": 7, "camera": "gate", "object": "person", … } }`. The types
 are `new`, `end`, `resumed` (somebody came back within ten minutes and the same event goes on), `entered` (it came into a zone; `entered` beside
-`event` has the new ones), `described` and `recognised`. Nothing can be switched over MQTT. It is tried with Home Assistant
+`event` has the new ones), `changed` (it was taken for something else before, see `was`), `described` and `recognised`. Nothing can be switched over MQTT. It is tried with Home Assistant
 2026.12.3 whenever this part of the program changes, with invented events and without real cameras.
 
 **Encrypted:** without it, everybody in the network could read along, the password as well. Your broker has to offer it, usually at port 8883; for
