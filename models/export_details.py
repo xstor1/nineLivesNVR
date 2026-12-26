@@ -85,8 +85,11 @@ def from_weights(file):
     from safetensors.torch import load_file
     from transformers import Dinov2Config, Dinov2Model
 
-    inner = Dinov2Model(Dinov2Config(hidden_size=384, num_attention_heads=6, image_size=518, patch_size=14))
-    inner.load_state_dict(load_file(file))
+    config = Dinov2Config(hidden_size=384, num_attention_heads=6, image_size=518, patch_size=14)
+    # This way the names of an older version of the library are understood.
+    inner, told = Dinov2Model.from_pretrained(None, config=config, state_dict=load_file(file), output_loading_info=True)
+    if any(told.values()):
+        raise SystemExit(f"{file.name}: these are other weights than expected: {told}")
     inner.eval()
     picture = torch.randn(1, 3, 224, 224)
     want = inner(picture).last_hidden_state[:, 0].detach().numpy()

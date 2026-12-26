@@ -492,7 +492,9 @@ file in Excel or LibreOffice, and thousands of real events.
 
 ### Names for cats and dogs
 
-They get names like people do ([ADR 0029](adr/0029-cats-and-dogs.md), [how to](guide.md#cats-and-dogs), [measurement](reports/2026-12-26-cats-and-dogs.md)). TRIED
+They get names like people do ([ADR 0029](adr/0029-cats-and-dogs.md), [how to](guide.md#cats-and-dogs), [measurement](reports/2026-12-26-cats-and-dogs.md)). The program was given 1778 pictures
+of cats from the cameras of the owner on the reference server: its numbers agree with those of the measurement. The page was tried in Chrome with invented animals: naming, adding to
+a name, correcting a wrong one, the filter and the switch, light, dark and on the width of a phone.
 **Not tested:** how often a name is right, because nobody has named the cats yet, more than two animals, and dogs.
 
 ### Passkeys

@@ -56,9 +56,15 @@ Likeness to the more similar of the two cats, single pictures from COCO:
 
 So the dogs of this home are cats that the detection took for dogs. That is why cats and dogs are compared with each other.
 
+## The program itself
+
+The numbers above were computed in Python. The program makes pictures smaller in another way, so it was given the same 1778 pictures: its numbers are 0.99
+alike to those from Python (median; 1 % are below 0.94). With them, 94 instead of 92 % of the events get a name, the halves disagree in 2 of 242, and two cats at once get the
+same name in 2 of 17. With one name only, the other cat gets it in 8 instead of 7 %. 99 % of the pictures are large enough to be offered for a name.
+
 ## Time
 
-0.04 s for a picture with four to five threads of an i5-10600, at most six pictures for an event.
+0.07 s for a picture on six threads of an i5-10600, with cutting it out. At most six pictures for an event.
 
 ## What this does not say
 
