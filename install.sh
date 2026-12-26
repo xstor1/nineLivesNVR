@@ -644,7 +644,7 @@ which_systemd() {
   fi
 }
 # Whether what systemd has is for this installation.
-ours() { grep -qF "\"${here//%/%%}/update/" "$units/$UNIT.service" 2>/dev/null; }
+unit_is_ours() { grep -qF "\"${here//%/%%}/update/" "$units/$UNIT.service" 2>/dev/null; }
 # Whether systemd can run something for this user, also while nobody is logged in.
 systemd_can() {
   if ! command -v systemctl >/dev/null || ! "${systemd[@]}" show-environment >/dev/null 2>&1; then
@@ -656,7 +656,7 @@ systemd_can() {
     why="$here is no copy that git can bring up to date."
   elif [[ $here == *[\"\\]* ]]; then
     why="The name of $here is too unusual."
-  elif "${systemd[@]}" is-enabled --quiet "$UNIT.path" 2>/dev/null && ! ours; then
+  elif "${systemd[@]}" is-enabled --quiet "$UNIT.path" 2>/dev/null && ! unit_is_ours; then
     why="Another installation of this user does that already."
   # Whoever has just joined the group docker may use it here, but systemd still knows the old groups.
   elif [ "$(id -u)" -ne 0 ] && ! timeout 60 systemd-run --user --wait --quiet "$(command -v docker)" info >/dev/null 2>&1; then
@@ -724,7 +724,7 @@ WantedBy=timers.target" || return 1
 # The files stay, but systemd does not use them any more. If it cannot be told, the helper
 # still wakes up and sees in .env that it may not do anything.
 forbid_updates() {
-  if ours && ! "${systemd[@]}" disable --now "$UNIT.path" "$UNIT.timer" >>"$log" 2>&1; then
+  if unit_is_ours && ! "${systemd[@]}" disable --now "$UNIT.path" "$UNIT.timer" >>"$log" 2>&1; then
     note "systemd cannot be reached, so a script still runs once a day. It does nothing."
   fi
   # Without this file the page does not offer it.
