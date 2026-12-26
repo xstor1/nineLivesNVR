@@ -1365,11 +1365,13 @@ mod tests {
             area: bottom,
             stay_s: 0.0,
             size_m: None,
+            scale: None,
         };
         let patient = CameraDetect {
             zones: vec![Zone {
                 stay_s: 5.0,
                 size_m: None,
+                scale: None,
                 ..zone.clone()
             }],
             only_zones: true,
@@ -1462,6 +1464,7 @@ mod tests {
             area: Polygon(vec![[from, 0.0], [1.0, 0.0], [1.0, 1.0], [from, 1.0]]),
             stay_s,
             size_m: None,
+            scale: None,
         };
         let mut b = Bench::new(CameraDetect {
             zones: vec![whole("yard", 0.4, 0.0), whole("bench", 0.6, 6.0)],
@@ -1538,6 +1541,7 @@ mod tests {
             area: Polygon(vec![[x, 0.0], [x + 0.2, 0.0], [x + 0.2, 1.0], [x, 1.0]]),
             stay_s: 0.0,
             size_m: None,
+            scale: None,
         };
         let mut b = Bench::new(CameraDetect {
             // The settings have them the other way round.
@@ -1568,6 +1572,7 @@ mod tests {
                 area: Polygon(vec![[0.2, 0.1], [0.8, 0.1], [0.8, 0.9], [0.2, 0.9]]),
                 stay_s: 0.0,
                 size_m: Some([60.0, 40.0]),
+                scale: None,
             }],
             ..settings()
         };
@@ -1607,6 +1612,7 @@ mod tests {
             area: Polygon(vec![[from, 0.0], [to, 0.0], [to, 1.0], [from, 1.0]]),
             stay_s: 0.0,
             size_m: None,
+            scale: None,
         };
         let mut b = Bench::new(CameraDetect {
             zones: vec![
@@ -1634,6 +1640,7 @@ mod tests {
             area: Polygon(vec![[from, 0.0], [to, 0.0], [to, 1.0], [from, 1.0]]),
             stay_s: 0.0,
             size_m: None,
+            scale: None,
         };
         let mut b = Bench::new(CameraDetect {
             zones: vec![
@@ -1662,6 +1669,7 @@ mod tests {
             area: Polygon(vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]),
             stay_s: 0.0,
             size_m: None,
+            scale: None,
         };
         let mut b = Bench::new(CameraDetect {
             zones: vec![zone("yard"), zone("door")],

@@ -241,6 +241,10 @@ message comes when the system reports errors of a disk that this program uses, w
 measure two sides of it and enter them: *A* and *B* stand on the picture. From then on, events of cars, trucks, buses, motorcycles and bicycles in this zone have a speed, people never. Events can be
 filtered by it, and a rule can tell you only about those who were faster than you say. The highest speed over one and a half seconds counts.
 
+**If the zone has another shape**, press *Add a scale*. It is a rectangle on the same ground that you have measured, such as a parking space or
+four marks of chalk: drag its black marks to the corners and enter how long *A* and *B* are. The zone then says where cars count, and the scale how fast they are. Make it as
+long as you can and put it in the middle of the zone, because a small one tells little about what is far from it. The page says so if that matters.
+
 If you cannot measure whole sides, press *Measure only a piece of each side*. Measure one piece along *A* and one along *B*, a metre is enough close to the camera, and drag the black marks to
 their ends. The whole sides are worked out from the shape of the zone, and that is only right if its corners really are a rectangle. One piece alone is not enough: how long the other
 side is cannot be seen well.

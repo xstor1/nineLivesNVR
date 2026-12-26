@@ -129,6 +129,13 @@ impl Default for Detect {
 #[serde(transparent)]
 pub struct Polygon(pub Vec<[f32; 2]>);
 
+impl Zone {
+    /// The rectangle on the ground whose sides are known.
+    pub fn measured(&self) -> Option<(&Polygon, [f32; 2])> {
+        Some((self.scale.as_ref().unwrap_or(&self.area), self.size_m?))
+    }
+}
+
 impl Polygon {
     pub fn contains(&self, x: f32, y: f32) -> bool {
         let mut inside = false;
@@ -170,6 +177,10 @@ pub struct Zone {
     /// third, in metres. Then the four corners are a rectangle, and speeds are measured.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size_m: Option<[f32; 2]>,
+    /// Another rectangle on the same ground that `size_m` is about, so that the zone can have
+    /// any shape.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<Polygon>,
 }
 
 /// Where something is taken for these objects by mistake. Everything else is still
@@ -326,18 +337,27 @@ impl Detect {
             problems.push(format!("{who}: stay_s must be between 0 and 3600"));
         }
         for zone in &settings.zones {
-            let Some(size) = zone.size_m else { continue };
-            if !zone.area.is_road() || !size.iter().all(|m| (1.0..=1000.0).contains(m)) {
+            let Some((corners, size)) = zone.measured() else {
+                if zone.scale.is_some() {
+                    problems.push(format!(
+                        "{who}: the scale of zone {:?} needs size_m, how long its sides are",
+                        zone.name
+                    ));
+                }
+                continue;
+            };
+            if !corners.is_road() || !size.iter().all(|m| (1.0..=1000.0).contains(m)) {
                 problems.push(format!(
-                    "{who}: to measure speed, zone {:?} needs four corners that are a rectangle \
-                     on the ground, and size_m = [a, b] from 1 to 1000 metres",
+                    "{who}: to measure speed, zone {:?} or its scale needs four corners that are a \
+                     rectangle on the ground, and size_m = [a, b] from 1 to 1000 metres",
                     zone.name
                 ));
             }
         }
         let areas = settings.zones.iter().map(|z| &z.area);
         let ignored = settings.ignore.iter().map(|i| &i.area);
-        for Polygon(points) in areas.chain(&settings.masks).chain(ignored) {
+        let scales = settings.zones.iter().filter_map(|z| z.scale.as_ref());
+        for Polygon(points) in areas.chain(scales).chain(&settings.masks).chain(ignored) {
             let inside = |p: &[f32; 2]| p.iter().all(|v| (0.0..=1.0).contains(v));
             if points.len() < 3 || !points.iter().all(inside) {
                 problems.push(format!(

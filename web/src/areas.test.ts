@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Points } from "./api.ts";
-import { type Area, around, changes, doubt, forConfig, fromConfig, isAside, isRoad, type Part, place, problem, removeCorner, snapped } from "./areas.ts";
+import { type Area, around, changes, doubt, forConfig, fromConfig, isAside, isRoad, type Part, place, problem, removeCorner, snapped, newScale, scaleDoubt } from "./areas.ts";
 
 const corners: [number, number][] = [[0, 0.5], [1, 0.5], [0.33333, 1.2]];
 const zone = (name: string): Area => ({ kind: "zone", name, points: corners, stay: "", sides: ["", ""], objects: [] });
@@ -81,6 +81,36 @@ test("speed needs a rectangle on the road and both sides", () => {
   // Crossed, and with a corner that goes inwards.
   assert.match(problem([measured([a, c, b, d], ["6", "20"])]) ?? "", /four corners/);
   assert.match(problem([measured([a, b, [0.5, 0.4], d], ["6", "20"])]) ?? "", /four corners/);
+});
+
+test("a scale measures a zone of any shape", () => {
+  const seen = (x: number, y: number): [number, number] => {
+    const far = y * Math.cos(0.3) + 4 * Math.sin(0.3);
+    return [0.5 + (0.8 * x) / far, 0.5 + (1.4 * (4 * Math.cos(0.3) - y * Math.sin(0.3))) / far];
+  };
+  const box = (x: number, y: number, wide: number, long: number): Points => [seen(x, y), seen(x + wide, y), seen(x + wide, y + long), seen(x, y + long)];
+  const shape: Points = [seen(-3, 8), seen(0, 7), seen(3, 9), seen(3, 20), seen(-3, 18)];
+  const area: Area = { ...zone("drive"), points: shape, scale: box(-1, 9, 2.5, 5), sides: ["2,5", "5"] };
+  assert.equal(problem([area]), undefined);
+  const [saved] = forConfig([area], false).zones;
+  assert.deepEqual([saved?.size_m, saved?.scale?.length, saved?.area.length], [[2.5, 5], 4, 5]);
+  assert.deepEqual(forConfig(fromConfig(forConfig([area], false)), false), forConfig([area], false));
+  assert.match(problem([{ ...area, sides: ["", ""] }]) ?? "", /how long both/);
+  const [a, b, c, d] = area.scale as [[number, number], [number, number], [number, number], [number, number]];
+  assert.match(problem([{ ...area, scale: [a, c, b, d] }]) ?? "", /scale/);
+  // The zone can be changed without measuring again.
+  const changed = { ...area, points: [...shape] };
+  removeCorner(changed, 0);
+  assert.deepEqual([changed.sides, changed.scale], [area.sides, area.scale]);
+
+  const all = scaleDoubt(area);
+  assert.ok(all > 0 && all < 0.5, String(all));
+  assert.ok(scaleDoubt({ ...area, scale: box(-1, 9, 1, 1), sides: ["1", "1"] }) > 2 * all, "a small one says less");
+  assert.ok(scaleDoubt({ ...area, scale: box(-3, 8, 6, 11), sides: ["6", "11"] }) < all / 2);
+  assert.equal(scaleDoubt({ ...area, points: [...shape, [0.5, 0]] }), Infinity, "there is only sky");
+  assert.equal(scaleDoubt({ ...area, sides: ["", ""] }), 0);
+  assert.ok(isRoad(newScale(shape)));
+  assert.ok(isRoad(newScale([[0, 0], [0.01, 0], [0, 0.01]])), "in a corner of the picture");
 });
 
 test("lengths of pieces never turn into lengths of whole sides", () => {

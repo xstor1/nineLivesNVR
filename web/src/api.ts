@@ -378,7 +378,7 @@ export const getSystem = async (minutes: number): Promise<System> => (await requ
 /** Points from 0 to 1, measured from the left top corner of the picture. */
 export type Points = [x: number, y: number][];
 export interface Areas {
-  zones: { name: string; area: Points; stay_s?: number; /** From the first corner to the second and on to the third. */ size_m?: [number, number] }[];
+  zones: { name: string; area: Points; stay_s?: number; /** From the first corner to the second and on to the third. */ size_m?: [number, number]; /** What these metres are for, if not the zone itself. */ scale?: Points }[];
   /** Nothing is looked for here. */
   masks: Points[];
   /** Only these objects are not looked for here. */
