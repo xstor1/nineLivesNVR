@@ -35,8 +35,11 @@ use crate::follow::{News, What};
 use crate::mode::Mode;
 use crate::title;
 
-/// Messages that wait for the broker. More are dropped.
-const WAITING: usize = 500;
+/// Messages that wait for the broker. More are dropped. After a connection everything is
+/// sent at once: with 16 cameras of three zones that are about 800.
+const WAITING: usize = 4000;
+/// Topics have a limit, and nobody can read such a name anyway.
+const LONGEST_ZONE: usize = 200;
 const AGAIN: Duration = Duration::from_secs(10);
 /// Among the data: what a broker keeps from us. It is remembered here and not asked
 /// from the broker, because there could be another installation with the same topic.
@@ -273,7 +276,7 @@ impl Link {
                 .try_publish(&name, QoS::AtLeastOnce, true, content.clone());
             if sent.is_err() {
                 // It is still different the next time.
-                return;
+                break;
             }
             self.kept.insert(name, content);
         }
@@ -432,7 +435,7 @@ fn watched_zones(config: &Config) -> impl Iterator<Item = (&config::Camera, &str
     let cameras = config.cameras.iter().filter(|_| config.detect.enabled);
     let watched = cameras.filter_map(|c| Some((c, c.detect.as_ref()?)));
     watched.flat_map(|(c, detect)| {
-        let zones = detect.zones.iter();
+        let zones = detect.zones.iter().filter(|z| z.name.len() <= LONGEST_ZONE);
         zones.map(move |z| (c, z.name.as_str(), detect.objects.keys().copied().collect()))
     })
 }
@@ -720,6 +723,8 @@ mod tests {
             assert_eq!(sensor["enabled_by_default"], person);
         }
         assert_ne!(zone_id("a b"), zone_id("a-b"));
+        let long = Config::parse(&text.replace("Příjezd", &"x".repeat(70_000)), |_| None);
+        assert_eq!(watched_zones(&long.unwrap()).count(), 1);
 
         // A zone that was removed goes away, with its sensors first.
         let kept: HashMap<_, _> = topics.into_iter().chain(states).collect();

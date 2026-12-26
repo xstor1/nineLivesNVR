@@ -89,6 +89,22 @@ fn excess(changes: &[Change], most: usize) -> usize {
     changes.len() - fits.count()
 }
 
+/// Makes the changes fit into `most` bytes and tells how many had to go. Pictures and ways
+/// first: without its end an event would go on for ever.
+fn make_room(waiting: &mut Vec<Change>, most: usize) -> usize {
+    let all = waiting.len();
+    let mut bytes: usize = waiting.iter().map(size).sum();
+    waiting.retain(|change| {
+        let stays = bytes <= most || matches!(change, Change::Event(_) | Change::Inside(..));
+        if !stays {
+            bytes -= size(change);
+        }
+        stays
+    });
+    waiting.drain(..excess(waiting, most));
+    all - waiting.len()
+}
+
 pub struct Store {
     pub path: PathBuf,
     pub events: Events,
@@ -140,9 +156,8 @@ impl Store {
                         }
                         failed = true;
                         received.clear();
-                        let excess = excess(&waiting, MOST_WAITING);
-                        waiting.drain(..excess);
-                        lock(&self.state.analyzer).lost_changes += excess as u64;
+                        let lost = make_room(&mut waiting, MOST_WAITING);
+                        lock(&self.state.analyzer).lost_changes += lost as u64;
                         self.renew_if_damaged(&e);
                         std::thread::sleep(Duration::from_millis(500));
                     }
@@ -419,5 +434,29 @@ mod tests {
         assert_eq!(excess(&changes, 10_000), 0);
         assert_eq!(excess(&changes, 2_500), 1);
         assert_eq!(excess(&changes, 10), 3);
+    }
+
+    #[test]
+    fn where_somebody_is_outlasts_pictures_when_memory_is_full() {
+        let picture = |n| Change::Thumbnail(n, vec![0; 936]);
+        let left = || Change::Inside(1, vec![]);
+        let mut waiting = vec![
+            left(),
+            picture(1),
+            point(1, 5),
+            picture(2),
+            left(),
+            picture(3),
+        ];
+        assert_eq!(make_room(&mut waiting, 10_000), 0);
+        assert_eq!(make_room(&mut waiting, 1_600), 3);
+        let kept = |waiting: &[Change]| -> Vec<bool> {
+            let inside = |c: &Change| matches!(c, Change::Inside(..));
+            waiting.iter().map(inside).collect()
+        };
+        assert_eq!(kept(&waiting), [true, true, false]);
+        // If there is nothing else to leave out, the oldest go.
+        assert_eq!(make_room(&mut waiting, 300), 2);
+        assert_eq!(kept(&waiting), [true]);
     }
 }

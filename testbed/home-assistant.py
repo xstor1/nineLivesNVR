@@ -394,9 +394,18 @@ def main():
             check("who comes into the zone is told", right and "Yard" in last.get("message", ""), pushed)
             pretend("enter", number, "Door")
             check("once", push(1)[0], pushed)
+            pretend("say", number, "An empty yard.", "no")
+            right, last, more = push(2)
+            check("a false alarm disappears", right and last.get("message") == "clear_notification" and more.get("tag") == data.get("tag"), pushed)
+            lights = [b["text"] for b in nvr_api("/api/bookmarks")["bookmarks"] if b["text"].startswith("Light")]
+            check("something else is done once", lights == ["Light for Person at Attic"], lights)
+
             yard, court = "binary_sensor.attic_person_in_yard", "binary_sensor.attic_person_in_dvur_vrata"
-            check("who was in a zone is not in it for ever", *state(yard, "off"))
+            number = pretend("begin", "attic", work / "scene.jpg")
             pretend("inside", number, "Yard", "Dvůr / vrata")
+            time.sleep(3)
+            check("nobody counts while the detection does not run", *state(yard, "off"))
+            pretend("runs", "gate", "attic")
             check("a zone tells that somebody is in it", *state(yard, "on"))
             check("also one with a difficult name", *state(court, "on"))
             check("sensors for other kinds wait until somebody wants them", "binary_sensor.attic_cat_in_yard" not in states())
@@ -409,12 +418,8 @@ def main():
             pretend("inside", number, "Yard")
             check("who leaves a zone is not in it any more", *state(court, "off"))
             check("but still in the other", *state(yard, "on"))
-            pretend("say", number, "An empty yard.", "no")
-            right, last, more = push(2)
-            check("a false alarm disappears", right and last.get("message") == "clear_notification" and more.get("tag") == data.get("tag"), pushed)
+            pretend("say", number, "A man.", "yes")
             check("with the end of the event the zone is empty", *state(yard, "off"))
-            lights = [b["text"] for b in nvr_api("/api/bookmarks")["bookmarks"] if b["text"].startswith("Light")]
-            check("something else is done once", lights == ["Light for Person at Attic"], lights)
 
             step = add_camera(token, key)
             check("Home Assistant takes the camera", step.get("type") == "create_entry", step)

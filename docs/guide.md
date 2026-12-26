@@ -426,8 +426,11 @@ A camera that you remove goes away there as well.
 
 **Turn on a light while somebody is in a zone.** Every zone of a camera has sensors as well, such as *Person in Driveway*. Those for
 persons are there at once. The others, such as *Car in Driveway*, are switched off in Home Assistant until you enable them on the page of the camera there.
-A sensor is on while the feet, or the wheels, are inside, and for a second longer, so that it does not flicker at the edge. If a zone asks that somebody stays for some seconds, that counts here, too.
-Whoever does not move for a minute is no longer noticed, and neither is a parked car. So let a light burn some minutes longer than the sensor is on.
+A sensor is on while the feet, or the wheels, are inside, and for a second longer, so that it does not flicker at the edge. Whoever disappears inside, for example
+through a door, counts for three seconds more, or for up to about a minute if they stood still before.
+If a zone asks that somebody stays for some seconds, that counts here, too; more than half a minute is of no use for a light, because
+whoever does not move for a minute is no longer noticed, and neither is a parked car. So let a light burn some minutes longer than the sensor is on.
+After you have changed a camera, all sensors are off for some seconds.
 
 **Messages through the app of Home Assistant.** They reach your phone away from home as well, if Home Assistant does, and need no ntfy. The automation is ready:
 

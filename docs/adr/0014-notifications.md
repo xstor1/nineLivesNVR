@@ -65,6 +65,8 @@ event is over. Each zone is one topic with all kinds as JSON, and in Home Assist
 are enabled there, because ten zones with ten kinds would be a hundred. A sensor follows events, as the sensor of the camera does:
 what stands still for a minute has no event any more. Frigate counts it further, which tells that a car is parked, but also
 keeps a coat on a hook as a person for days.
+The kind is that of the event. If the language model has taken somebody for a dog and the same event goes on within ten minutes, the dog
+counts until it ends. The other way round every cat that was corrected would be a person again each time it comes back.
 
 **The connection to the broker can be encrypted** (added on 25 December 2026; before, it never was, and the broker belonged into the
 local network). It is off unless somebody turns it on, because most brokers at home do not offer it. Many of those that do have a
