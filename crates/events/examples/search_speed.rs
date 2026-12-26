@@ -47,6 +47,7 @@ fn main() -> Result<(), Problem> {
                 best_ms: id * 60_000,
                 area: Area::default(),
                 zones: vec![],
+                speed: None,
                 description: None,
                 recognised: events::Recognised::default(),
             }));

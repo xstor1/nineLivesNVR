@@ -22,15 +22,15 @@ const rows = (events: Found[], by = ",") => table(events, new Map([["gate", "Př
 
 test("events become rows, the oldest first", () => {
   const list = rows([
-    found({ id: 2, camera: "gone", start_ms: T + 60_000, last_ms: T + 60_000, end_ms: null, object: "car" }),
+    found({ id: 2, camera: "gone", start_ms: T + 60_000, last_ms: T + 60_000, end_ms: null, object: "car", speed: { kmh: 51.6, zone: "Road" } }),
     found({ zones: ["Drive", "Door", "Drive"], description: { text: 'A "red" coat', confirmed: false } }),
   ]);
-  assert.equal(list[0], '\uFEFF"Start","End","Seconds","Camera","What","Name","Number plate","Zones","Description","Link"');
+  assert.equal(list[0], '\uFEFF"Start","End","Seconds","Camera","What","Name","Number plate","Zones","km/h","Description","Link"');
   assert.match(
     list[1]!,
-    /^"2026-12-25 21:03:12","2026-12-25 21:03:24",12,"Přední vrata","Person\?","","","Drive, Door","A ""red"" coat","http:\/\/nvr\/#camera\/gate\//,
+    /^"2026-12-25 21:03:12","2026-12-25 21:03:24",12,"Přední vrata","Person\?","","","Drive, Door","","A ""red"" coat","http:\/\/nvr\/#camera\/gate\//,
   );
-  assert.match(list[2]!, /^"2026-12-25 21:04:12","",0,"gone","Car",/);
+  assert.match(list[2]!, /^"2026-12-25 21:04:12","",0,"gone","Car","","","",52,/);
   assert.equal(list.length, 4);
 });
 

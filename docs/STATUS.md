@@ -521,11 +521,22 @@ title, and one that was lost during the trial was told with its gap, then as not
 164,000 entries for the 16 real cameras there, took a small script 0.8 seconds. The choice of the language model was tried with an imitated one.
 **Not tested:** a real phone, and a summary of a whole day.
 
+### Speed in zones
+
+On 26 December 2026 zones learned to measure how fast vehicles drive (ADR 0027). A simulated camera five metres above a road was used in the tests: without trembling the speed is
+right within 0.2 km/h from 10 to 90 km/h, with boxes that tremble by 3 % of their size within 10 % from 20 to 70 km/h. **Not tested:** a real car with a known speed.
+
 ### Prometheus and Grafana
 
 On 25 December 2026 an overview and alerts were added in `monitoring`. `testbed/monitoring.py` lets a real Grafana (13.4.1) take the overview on GitHub's
 computers and asks every panel for its values, with invented measurements. `promtool` tries when each alert comes and when not. A test looks whether the
 program has all measurements that are asked for. **Not tested:** real cameras, for days, or in older versions. In the home where Ninelives runs, none of 23,478 measured times was above a second, and at 15 cameras 54 pictures were left out while 257,427 were looked at, far below the limits of the alerts. The limit for lost packets is chosen, not measured.
+
+### Homepage
+
+On 26 December 2026 a tile for the start page Homepage was added in `monitoring/homepage.yaml`. `testbed/homepage.py` lets a real Homepage show it on GitHub's
+computers and reads the page: all is well, the recorder and the detection stand still, and the detection is off. The answer it gets is the example in `docs/api.md`,
+which a test compares with the program. **Not tested:** together with a real installation.
 
 ### Home Assistant
 
@@ -542,6 +553,10 @@ people make them at home, of the old version 1. Unit tests cover a wrong name, a
 On 25 December 2026 a ready-made automation was added, `home-assistant/message.yaml`, which sends messages with a picture to the app of Home Assistant.
 The same trial imports it and an imitated phone gets the messages: with the right picture, completed by the description, only for a zone, and taken back after a false
 alarm. So that a zone can be waited for, MQTT now also tells when somebody comes into one, and when something turns out to be of another kind. **Not tested:** a real phone, and importing it by its address on the page.
+
+On 26 December 2026 sensors for zones were added, such as *Person in Yard*. They were tried in the same way, with invented events, and the tracker with invented
+ways. At the same time a mistake was corrected: after a start of `nvr api`, whoever was in front of a camera already was not counted. **Not tested:** zones
+of a real camera, and a light.
 
 It can now show live video, too. Home Assistant takes the address, plays a test picture that go2rtc makes, and records it,
 in H.264 and in H.265 with sound.

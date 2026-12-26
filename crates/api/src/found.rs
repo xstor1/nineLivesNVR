@@ -52,6 +52,8 @@ pub struct Wanted {
     came_from: Option<String>,
     /// How long an event lasts at least.
     min_ms: Option<i64>,
+    /// How fast it was at least, where that is measured.
+    min_kmh: Option<f32>,
     /// Times such as `1000-2000`. An event has to overlap one of them.
     periods: Option<String>,
     min_score: Option<f32>,
@@ -191,6 +193,7 @@ impl Wanted {
                 .collect(),
             min_score: self.min_score,
             min_ms: self.min_ms,
+            min_kmh: self.min_kmh,
             words,
             // The outer limits spare reading everything else.
             from_ms: self.from.or(periods.iter().map(|p| p.0).min()),

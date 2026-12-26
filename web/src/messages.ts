@@ -1,7 +1,7 @@
 /** Whom to tell about what: `[[notify]]` on the web. */
 
 import type { Bookmark } from "./bookmarks.ts";
-import type { ObjectName } from "./events.ts";
+import { type ObjectName, VEHICLES } from "./events.ts";
 import { read } from "./settings.ts";
 import type { Patch } from "./setup.ts";
 
@@ -26,6 +26,7 @@ export interface Rule {
   zones?: string[];
   /** Zones where it was before. */
   came_from?: string[];
+  min_kmh?: number;
   when?: When;
   from?: string;
   to?: string;
@@ -52,6 +53,8 @@ export interface RuleForm {
   objects: ObjectName[];
   zones: string[];
   cameFrom: string[];
+  /** km/h, or empty for everything. */
+  fast: string;
   when: When;
   hours: boolean;
   from: string;
@@ -85,6 +88,7 @@ export const formOfRule = (r?: Rule): RuleForm => ({
   objects: r ? (r.objects ?? []) : ["person"],
   zones: r?.zones ?? [],
   cameFrom: r?.came_from ?? [],
+  fast: r?.min_kmh ? String(r.min_kmh) : "",
   when: r?.when ?? "always",
   hours: Boolean(r?.from && r.to),
   from: r?.from ?? "22:00",
@@ -99,12 +103,21 @@ export const formOfRule = (r?: Rule): RuleForm => ({
   dailyAt: r?.daily ?? "07:00",
 });
 
+/** The field can be out of sight with something in it. */
+const choosesSpeed = (form: RuleForm) => (form.events || form.daily) && form.fast.trim() !== "";
+/** Such a rule would stay silent for ever. Nothing chosen means everything. */
+const neverFast = (objects: string[]) => objects.length > 0 && !objects.some((o) => (VEHICLES as string[]).includes(o));
+
 export function wrongInRule(form: RuleForm, isNew: boolean): string | undefined {
   if (!form.name.trim()) return "Give it a name, such as the one of the phone.";
   if (isNew && !form.url.trim()) return "Enter the address.";
   if (form.url.trim() && !/^https?:\/\/[^/\s]+/.test(form.url.trim())) return "The address has to begin with https:// or http://.";
   if (!form.events && !form.bookmarks && !form.troubles && !form.daily) return "Choose what it should tell you about.";
   if (form.hours && !(form.from && form.to)) return "Enter both times.";
+  if (choosesSpeed(form)) {
+    if (!(read(form.fast) >= 1 && read(form.fast) <= 300)) return "The speed must be a number from 1 to 300.";
+    if (neverFast(form.objects)) return "Only vehicles have a speed. Choose cars, trucks or others as well, or leave the speed empty.";
+  }
   if (form.daily && !form.dailyAt) return "Enter the time for the summary of the day.";
   if (!(read(form.pause) >= 0 && read(form.pause) <= 1440)) return "The pause must be a number of minutes up to 1440.";
   return undefined;
@@ -120,6 +133,7 @@ export function patchOfRule(form: RuleForm, place: { web: string; timezone: stri
     objects: form.objects,
     zones: form.zones,
     came_from: form.zones.length && form.cameFrom.length ? form.cameFrom : null,
+    min_kmh: choosesSpeed(form) ? read(form.fast) : null,
     when: form.when === "always" ? null : form.when,
     from: form.hours ? form.from : null,
     to: form.hours ? form.to : null,
@@ -141,12 +155,13 @@ export function patchOfRule(form: RuleForm, place: { web: string; timezone: stri
 /** Only what decides which events are sent, to try it on the past. Nothing if it is not finished. */
 export function trialOfRule(form: RuleForm, timezone: string): Patch | undefined {
   const pause = read(form.pause);
-  if (!form.events || (form.hours && !(form.from && form.to)) || !(pause >= 0 && pause <= 1440)) return undefined;
+  if (!form.events || (form.fast.trim() && !(read(form.fast) >= 1 && read(form.fast) <= 300)) || (form.hours && !(form.from && form.to)) || !(pause >= 0 && pause <= 1440)) return undefined;
   return {
     cameras: form.cameras,
     objects: form.objects,
     zones: form.zones,
     ...(form.zones.length ? { came_from: form.cameFrom } : {}),
+    ...(form.fast.trim() ? { min_kmh: read(form.fast) } : {}),
     ...(form.hours ? { from: form.from, to: form.to } : {}),
     timezone,
     checked: form.checked,
@@ -179,7 +194,7 @@ export function summary(r: Rule, titles: (name: string) => string, many: (o: Obj
   const line = (...words: string[]) => parts.push(words.filter(Boolean).join(" "));
   if (r.events ?? true) {
     const what = r.objects?.length ? r.objects.map(many).join(", ") : "Everything that is found";
-    line(what, r.zones?.length ? [r.came_from?.length ? `from ${r.came_from.join(", ")} to` : "in", r.zones.join(", ")].join(" ") : cameras, when, hours);
+    line(what, r.zones?.length ? [r.came_from?.length ? `from ${r.came_from.join(", ")} to` : "in", r.zones.join(", ")].join(" ") : cameras, r.min_kmh ? `at ${r.min_kmh} km/h or faster` : "", when, hours);
     if (r.bookmarks) line(marks);
   } else if (r.bookmarks) line(marks, cameras, when, hours);
   if (r.daily) {

@@ -49,4 +49,10 @@ programs are switched off. The price is that there is no picture while the analy
 - `record` opens one more database. It is read at the same moments as the events, so the recording itself does not wait.
 - Of one person or program, 20,000 bookmarks are kept. The oldest give way.
 - Whoever has the key of a program that may read sees the cameras it is for. Removing the key ends that at once.
-- MQTT still takes no orders. Whether other programs may switch between home and away is another decision.
+- MQTT still takes no orders.
+
+## Home and away (added on 26 December 2026)
+
+The owner wants other programs to switch between home and away. **A key may do it if somebody allows that**, with `PUT /api/mode`, and no key of before can. It
+is a right of its own beside reading: whoever has such a key can keep a rule for *When away* silent, which matters more than a bookmark. Therefore it
+cannot pause all messages either, and the log says which program switched. Over MQTT everybody who can write to the broker could do it, without a name.

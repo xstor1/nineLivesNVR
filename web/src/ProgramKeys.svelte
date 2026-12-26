@@ -2,10 +2,12 @@
   /** Keys with which a doorbell, an alarm or a script may ask, instead of the password of a person. */
   import { sightOf } from "./accounts.ts";
   import { addKey, deleteKey, getKeys, type Overview } from "./api.ts";
-  import { addresses, example, type ProgramKey } from "./bookmarks.ts";
+  import { addresses, allows, example, type ProgramKey, switchExample } from "./bookmarks.ts";
   import CameraChoice from "./CameraChoice.svelte";
+  import { copyText } from "./copy.ts";
   import { time } from "./now.svelte.ts";
   import { sentence } from "./setup.ts";
+  import Switch from "./Switch.svelte";
   import { moment } from "./time.ts";
 
   let { overview }: { overview: Overview } = $props();
@@ -13,11 +15,12 @@
   let keys = $state.raw<ProgramKey[]>();
   let name = $state("");
   let reads = $state(false);
+  let switches = $state(false);
   let cameras = $state<string[] | null>(null);
   let busy = $state(false);
   let problem = $state("");
   /** It is shown once. */
-  let made = $state.raw<{ name: string; key: string; camera: string }>();
+  let made = $state.raw<{ name: string; key: string; camera: string; switches: boolean }>();
   let copied = $state("");
   /** The address that was copied. */
   let which = $state("");
@@ -43,24 +46,22 @@
     event.preventDefault();
     void act(async () => {
       const camera = cameras?.[0] ?? overview.cameras[0]?.name ?? "gate";
-      const key = await addKey(name, reads, cameras);
-      made = { name: name.trim(), key, camera };
-      [name, reads, cameras, copied] = ["", false, null, ""];
+      const key = await addKey(name, reads, switches, cameras);
+      made = { name: name.trim(), key, camera, switches };
+      [name, reads, switches, cameras, copied] = ["", false, false, null, ""];
     });
   }
   async function copy(text: string, what: string, address = "") {
     which = address;
-    // Browsers allow it only over HTTPS and on the same computer.
-    copied = await navigator.clipboard.writeText(text).then(
-      () => `${what} copied.`,
-      () => "This browser does not allow copying here. Select the text instead.",
-    );
+    copied = (await copyText(text)) ? `${what} copied.` : "This browser does not allow copying here. Select the text instead.";
   }
   let shown = $state("");
   const camera = $derived(overview.cameras.find((c) => c.name === shown) ?? overview.cameras[0]);
   /** Only a program that may read can use them. */
   const useful = $derived(!!keys?.some((k) => k.reads));
-  const command = $derived(made ? example(location.origin, made.key, made.camera) : "");
+  const command = $derived(
+    !made ? "" : made.switches ? switchExample(location.origin, made.key) : example(location.origin, made.key, made.camera),
+  );
 </script>
 
 <section class="card">
@@ -76,7 +77,7 @@
           <span class="who">
             {k.name}
             <span class="small mute"
-              >{k.reads ? "Reads and adds bookmarks" : "Adds bookmarks"} · {sightOf(k.cameras, overview.cameras)} · {k.used_ms
+              >{allows(k)} · {sightOf(k.cameras, overview.cameras)} · {k.used_ms
                 ? `used ${moment(k.used_ms, time.now)}`
                 : "not used yet"}</span
             >
@@ -101,8 +102,8 @@
       <p class="small mute">To try it from a terminal:</p>
       <pre>{command}</pre>
       <div class="row">
-        <button class="button main" type="button" onclick={() => made && copy(made.key, "Key")}>Copy key</button>
-        <button class="button" type="button" onclick={() => copy(command, "Command")}>Copy command</button>
+        <button class="button main" type="button" onclick={() => made && copy(made.key, "Key")}>{copied === "Key copied." ? "Key copied" : "Copy key"}</button>
+        <button class="button" type="button" onclick={() => copy(command, "Command")}>{copied === "Command copied." ? "Command copied" : "Copy command"}</button>
         <button class="button" type="button" onclick={() => (made = undefined)}>Done</button>
       </div>
       {#if copied && !which}<p class="small" role="status">{copied}</p>{/if}
@@ -116,11 +117,16 @@
         <button type="button" aria-pressed={!reads} onclick={() => (reads = false)}>Only add bookmarks</button>
         <button type="button" aria-pressed={reads} onclick={() => (reads = true)}>Read as well</button>
       </div>
+      <div class="right">
+        <span>Switch between home and away</span>
+        <Switch on={switches} label="May switch between home and away" onchange={(on) => (switches = on)} />
+      </div>
       <CameraChoice cameras={overview.cameras} bind:seen={cameras} />
       <p class="small mute">
         {reads
           ? "It may read all that a person sees who may only watch: pictures, recordings, events and measurements."
-          : "It sees nothing, not even what it has marked."} It can never change settings or delete anything.
+          : "It sees nothing, not even what it has marked."}
+        {switches ? "It may switch between home and away for everybody, for example an alarm when it is armed." : ""} It can never change settings or delete anything.
       </p>
       {#if problem}<p class="red" role="alert">{problem}</p>{/if}
       <button class="button main" type="submit" disabled={busy || !name.trim() || cameras?.length === 0}>Make a key</button>
@@ -208,6 +214,11 @@
     grid-template-columns: minmax(0, 1fr);
     justify-items: start;
     gap: 16px;
+  }
+  .right {
+    display: flex;
+    align-items: center;
+    gap: 12px;
   }
   .made {
     gap: 12px;
