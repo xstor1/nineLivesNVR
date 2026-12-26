@@ -176,7 +176,9 @@ export function suggestions(text: string, { cameras, people, camera, pages, now,
     const title = [person.name, change.text && `“${change.text}”`, where, time].filter(Boolean).join(", ");
     found.push({ title, kind: person.pet ? "Pet" : "Person", href: `#events${choiceAddress({ ...parseChoice(""), ...change })}` });
   }
-  found.push(...matching([...known, ...list, ...pages], text).filter((e) => found[0]?.href !== e.href));
+  // The page needs each of them once.
+  const there = new Set(found.map((e) => e.href));
+  found.push(...matching([...known, ...list, ...pages], text).filter((e) => !there.has(e.href)));
   const rest = found.slice(0, search && detected ? MOST - 1 : MOST);
   if (search && detected && !when) {
     const choice = { ...parseChoice(""), text: text.trim() };

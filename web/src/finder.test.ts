@@ -102,4 +102,7 @@ test("the field for everything offers people by the beginning of their name", ()
   assert.deepEqual(all("zoe red bag", { search: false }), []);
   assert.deepEqual(all("anna").slice(0, 2).map((e) => e[2]), ["#events?person=2", "#events?person=5"]);
   assert.deepEqual(all("zoe", { detected: false }), []);
+  // The page needs each of them once, also if somebody is called like an object.
+  const cat = all("cat", { people: [person(6, "Cat", true)] }).map((e) => e.join(" "));
+  assert.equal(new Set(cat).size, cat.length, cat.join());
 });

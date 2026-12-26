@@ -419,6 +419,7 @@
       enterkeyhint="search"
       value={meant?.typed ?? choice.text ?? ""}
       oninput={(e) => {
+        nobody = "";
         if (!e.currentTarget.value && (searching || meant)) question(undefined);
       }}
     />
