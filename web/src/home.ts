@@ -57,7 +57,7 @@ export function wrongInWeek(week: Span[]): string | undefined {
 const SHORTEST = 10 * MINUTE;
 /** The time without anybody at home that this person wants to hear about. `seen` is until when they have looked. */
 export function alone(mode: Overview["mode"], now: number, seen: number): { range: Range; over: boolean } | undefined {
-  if (!mode?.matters) return undefined;
+  if (!mode) return undefined;
   if (mode.away) {
     const from = Math.max(mode.left_ms || mode.since_ms, seen);
     return now - from < SHORTEST ? undefined : { range: [from, now], over: false };
