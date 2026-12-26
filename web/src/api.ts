@@ -415,7 +415,14 @@ export interface Export {
   missing_ms: number;
   /** For so long the picture stands still or falls apart. */
   damaged_ms: number;
+  /** Until when somebody with a link can watch it. */
+  link_until_ms: number | null;
 }
+/** What somebody with a link gets to know. */
+export type SharedExport = Pick<
+  Export,
+  "title" | "name" | "start_ms" | "end_ms" | "bytes" | "picture" | "speed" | "missing_ms" | "damaged_ms"
+> & { until_ms: number };
 const JSON_BODY = { "Content-Type": "application/json" };
 const exportUrl = (id: string): string => `/api/exports/${id}`;
 export const exportVideoUrl = (id: string): string => `${exportUrl(id)}/video.mp4`;
@@ -433,6 +440,8 @@ export async function setExportPicture(id: string, picture: Blob): Promise<void>
 export async function renameExport(id: string, name: string): Promise<void> {
   await request(exportUrl(id), { method: "PATCH", headers: JSON_BODY, body: JSON.stringify({ name }) });
 }
+export const sharedUrl = (token: string, part = ""): string => `/api/shared/${encodeURIComponent(token)}${part && `/${part}`}`;
+export const getShared = async (token: string): Promise<SharedExport> => (await request(sharedUrl(token))).json();
 export async function deleteExport(id: string): Promise<void> {
   await request(exportUrl(id), { method: "DELETE" });
 }

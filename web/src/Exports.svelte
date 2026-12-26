@@ -13,6 +13,7 @@
   import Header from "./Header.svelte";
   import Icon from "./Icon.svelte";
   import { time } from "./now.svelte.ts";
+  import ShareBox from "./ShareBox.svelte";
   import { size } from "./storage.ts";
 
   let { overview, id, watches }: { overview: Overview; id?: string; watches: boolean } = $props();
@@ -28,6 +29,7 @@
   let busy = $state(false);
   let renaming = $state<HTMLDialogElement>();
   let deleting = $state<HTMLDialogElement>();
+  let sharing = $state<ShareBox>();
 
   async function load() {
     const found = await getExports().catch(() => undefined);
@@ -91,7 +93,10 @@
 {#snippet actions(e: Export)}
   {#if e.done === 1}
     <a class="button" href={exportVideoUrl(e.id)} download={nameOfFile(e)}>Download</a>
-    {#if !watches}<button class="button" type="button" onclick={() => ask(e, renaming)}>Rename</button>{/if}
+    {#if !watches}
+      <button class="button" type="button" onclick={() => sharing?.open(e)}>{e.link_until_ms ? "Shared" : "Share"}</button>
+      <button class="button" type="button" onclick={() => ask(e, renaming)}>Rename</button>
+    {/if}
   {/if}
   {#if !watches}
     <button class="button" type="button" onclick={() => ask(e, deleting)}>{isWaiting(e) ? "Cancel" : "Delete"}</button>
@@ -174,6 +179,8 @@
     {/each}
   </ul>
 {/if}
+
+<ShareBox bind:this={sharing} onchanged={load} />
 
 <dialog bind:this={renaming} class="card" aria-labelledby="renaming">
   <form

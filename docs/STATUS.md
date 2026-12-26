@@ -483,6 +483,14 @@ who walks in and out was right each time, five out of five. Another one stands a
 that counts as well; so the guide asks for a gap between zones. Somebody who was lost for a moment between two zones could have them in the
 wrong order before; that is corrected and tested. **Not tested:** real cameras. The 16 of the owner have no zones yet.
 
+### Links to exports
+
+*Share* makes a link to one export for some days, see [ADR 0025](adr/0025-links-to-exports.md). Tests cover that it opens this export and nothing else,
+ends by time, by hand and with the export, outlasts a start, and is not kept in clear. The page was looked at in Chromium with invented exports,
+light and dark and on the width of a phone. Tried on the reference server with simulated cameras and a login: the video played and could be read in parts
+without a login, everything else stayed closed, and an ended link was refused at once.
+**Not tested:** from the internet, behind a reverse proxy, and on a real phone.
+
 ### Who did what
 
 Logins, wrong passwords, who watched or downloaded recordings and every change are noted, see [ADR 0024](adr/0024-who-did-what.md).

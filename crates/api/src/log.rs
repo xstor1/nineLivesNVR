@@ -135,7 +135,9 @@ pub fn deed(request: &Request, params: &RawPathParams) -> Option<Entry> {
         Method::GET => match route {
             "/api/cameras/{camera}/live" | "/api/cameras/{camera}/live.mp4" => Deed::Live,
             "/api/cameras/{camera}/playlist.m3u8" => Deed::Watched,
-            "/api/cameras/{camera}/clip.mp4" | "/api/exports/{id}/video.mp4" => Deed::Saved,
+            "/api/cameras/{camera}/clip.mp4"
+            | "/api/exports/{id}/video.mp4"
+            | "/api/shared/{token}/video.mp4" => Deed::Saved,
             _ => return None,
         },
         _ if NO_CHANGE.contains(&route) => return None,
@@ -148,6 +150,10 @@ pub fn deed(request: &Request, params: &RawPathParams) -> Option<Entry> {
             "name" | "text" => value.clone_into(&mut entry.about),
             _ => {}
         }
+    }
+    // The link itself is a secret.
+    if route.starts_with("/api/shared/") {
+        entry.what = "link".into();
     }
     if kind == Deed::Changed {
         let route = route.trim_start_matches("/api/");

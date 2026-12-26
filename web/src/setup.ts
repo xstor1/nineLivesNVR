@@ -147,10 +147,14 @@ export interface Candidates {
 /** The server says in words what is wrong. */
 export class Refused extends Error {}
 
-async function send<T>(method: string, path: string, body?: unknown, seconds = 15): Promise<T> {
+const send = <T>(method: string, path: string, body?: unknown, seconds = 15): Promise<T> =>
+  sendTo(method, `/api/settings${path && `/${path}`}`, body, seconds);
+
+/** Unlike other requests this one tells why something was refused. */
+async function sendTo<T>(method: string, url: string, body?: unknown, seconds = 15): Promise<T> {
   let response: Response;
   try {
-    response = await fetch(`/api/settings${path && `/${path}`}`, {
+    response = await fetch(url, {
       method,
       signal: AbortSignal.timeout(seconds * 1000),
       ...(body === undefined ? {} : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
@@ -163,6 +167,11 @@ async function send<T>(method: string, path: string, body?: unknown, seconds = 1
   if (response.status === 401) throw new Refused("you are logged out, reload the page");
   throw new Refused(answer?.error ?? "this did not work, try again");
 }
+
+/** Returns the end of the address, which nobody can read again later. */
+export const makeLink = (id: string, days: number) =>
+  sendTo<{ token: string; until_ms: number }>("POST", `/api/exports/${id}/link`, { days });
+export const endLink = (id: string) => sendTo<void>("DELETE", `/api/exports/${id}/link`);
 
 export const getSetup = () => send<Setup>("GET", "cameras");
 export const addCamera = (camera: Patch) => send<Setup>("POST", "cameras", camera);

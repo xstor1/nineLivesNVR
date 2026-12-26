@@ -12,6 +12,7 @@ mod exports;
 mod found;
 mod home;
 mod keys;
+mod links;
 mod live;
 mod log;
 mod login;
@@ -100,6 +101,7 @@ struct App {
     people: Arc<Database<events::People>>,
     bookmarks: Arc<Database<events::Bookmarks>>,
     keys: Arc<Keys>,
+    links: links::Links,
     entries: Arc<Database<events::Log>>,
     log: log::Log,
     /// The same again for adding up, which takes longer.
@@ -184,7 +186,10 @@ async fn guard(State(app): State<Shared>, request: Request, next: Next) -> Respo
     let params = RawPathParams::from_request_parts(&mut parts, &()).await;
     let mut request = Request::from_parts(parts, body);
     let path = request.uri().path();
-    let open = !path.starts_with("/api/") || matches!(path, "/api/session" | "/api/login");
+    // Whoever has a link needs nothing else.
+    let open = !path.starts_with("/api/")
+        || path.starts_with("/api/shared/")
+        || matches!(path, "/api/session" | "/api/login");
     let key = app.keys.of(request.headers());
     let sight = app.sight(request.headers());
     // Asked last, because it may need a database.
@@ -814,6 +819,7 @@ fn router(config: Config, place: Place, web: &FilePath) -> Result<(Router, Share
             events::Bookmarks::open_read_only,
         ),
         keys: Arc::new(Keys::new(config.storage.keys_file())),
+        links: links::Links::new(config.storage.links_file()),
         entries: Database::new(config.storage.log_db(), events::Log::open_read_only),
         log: log::Log::default(),
         disk: Database::new(config.storage.recorder_db(), Index::open_read_only),
@@ -956,6 +962,13 @@ fn router(config: Config, place: Place, web: &FilePath) -> Result<(Router, Share
             axum::routing::patch(exports::rename).delete(exports::delete),
         )
         .route("/api/exports/{id}/video.mp4", get(exports::video))
+        .route(
+            "/api/exports/{id}/link",
+            post(links::create).delete(links::remove),
+        )
+        .route("/api/shared/{token}", get(links::show))
+        .route("/api/shared/{token}/video.mp4", get(links::video))
+        .route("/api/shared/{token}/picture", get(links::picture))
         .route(
             "/api/exports/{id}/picture",
             get(exports::show_picture)
@@ -3443,6 +3456,7 @@ mod tests {
             let path = path.split('?').next().unwrap_or_default();
             path.replace("{camera}", "NAME")
                 .replace("{file}", "FILE")
+                .replace("{token}", "TOKEN")
                 .replace("{id}", "ID")
         };
         let source = include_str!("lib.rs");
@@ -3589,6 +3603,117 @@ mod tests {
             let refused = f.send("GET", path, &key, "").await.status;
             assert_eq!(refused, StatusCode::FORBIDDEN);
         }
+    }
+
+    #[tokio::test]
+    async fn a_link_shows_one_export_for_some_days_and_nothing_else() {
+        let f = Fixture::build("exports='{root}/exports'", &with_user());
+        let kept = json!({ "camera": "cam", "title": "Gate", "name": "Parcel", "start_ms": T0, "end_ms": T0 + 9000 });
+        for id in ["1-cam", "2-cam"] {
+            let file = |ending| f.dir.path().join(format!("exports/{id}.{ending}"));
+            std::fs::write(file("json"), kept.to_string()).unwrap();
+            std::fs::write(file("mp4"), format!("video {id}")).unwrap();
+        }
+        let given = json!({ "name": "eva", "password": "pw" }).to_string();
+        let kind = ("content-type", "application/json");
+        let login = f.send("POST", "/api/login", &[kind], given).await;
+        let cookie = login.headers[header::SET_COOKIE].to_str().unwrap();
+        let eva = [("cookie", cookie.split(';').next().unwrap()), kind];
+        let link = "/api/exports/1-cam/link";
+        let make = async |uri: &str, days: u32| {
+            let body = json!({ "days": days }).to_string();
+            f.send("POST", uri, &eva, body).await
+        };
+        let read = |a: &Answer| serde_json::from_str::<serde_json::Value>(&a.body).unwrap();
+        for days in [0, 91] {
+            assert_eq!(make(link, days).await.status, 400);
+        }
+        assert_eq!(make("/api/exports/3-cam/link", 1).await.status, 404);
+        let made = make(link, 7).await;
+        assert_eq!(made.status, 200, "{}", made.body);
+        let token = read(&made)["token"].as_str().unwrap().to_owned();
+        let shared = format!("/api/shared/{token}");
+
+        // Without a login.
+        let told = f.get(&shared).await;
+        assert_eq!(told.status, 200);
+        let told = read(&told);
+        assert_eq!(
+            (&told["name"], &told["bytes"]),
+            (&json!("Parcel"), &json!(11))
+        );
+        assert_eq!((&told["id"], &told["camera"]), (&json!(null), &json!(null)));
+        assert_eq!(
+            f.get(&format!("{shared}/video.mp4")).await.body,
+            "video 1-cam"
+        );
+        for closed in [
+            "/api/exports",
+            "/api/exports/1-cam/video.mp4",
+            "/api/shared/../exports",
+            "/api/shared/x",
+        ] {
+            assert_ne!(f.get(closed).await.status, 200, "{closed}");
+        }
+        assert_eq!(f.send("DELETE", link, &[], "").await.status, 401);
+
+        // It also works for somebody who has a login, but for other cameras. Only
+        // people who may change things make links.
+        let some = json!({ "password": "long enough", "role": "viewer", "cameras": [] });
+        let ben = "/api/settings/users/ben";
+        let made = f.send("PUT", ben, &eva, some.to_string()).await;
+        assert_eq!(made.status, 200, "{}", made.body);
+        let cookie = f.app.logins.open("ben").unwrap();
+        let ben = [("cookie", cookie.split(';').next().unwrap()), kind];
+        assert_eq!(
+            f.send("GET", "/api/exports/1-cam/video.mp4", &ben, "")
+                .await
+                .status,
+            404
+        );
+        for uri in [shared.clone(), format!("{shared}/video.mp4")] {
+            assert_eq!(f.send("GET", &uri, &ben, "").await.status, 200, "{uri}");
+        }
+        for method in ["POST", "DELETE"] {
+            let body = json!({ "days": 1 }).to_string();
+            assert_eq!(f.send(method, link, &ben, body).await.status, 403);
+        }
+
+        // The link is not kept where somebody could read it later.
+        let list = f.send("GET", "/api/exports", &eva, "").await;
+        assert!(!list.body.contains(&token));
+        let file = std::fs::read_to_string(f.dir.path().join("links.json")).unwrap();
+        assert!(!file.contains(&token));
+        let until: Vec<_> = read(&list)["exports"].as_array().unwrap().clone();
+        let until = until.iter().filter(|e| e["link_until_ms"].is_i64()).count();
+        assert_eq!(until, 1);
+
+        // It outlasts a start, and is over once its time has come.
+        let again = links::Links::new(f.dir.path().join("links.json"));
+        assert!(again.until("1-cam").is_some() && again.export(&token).is_some());
+        let mut old: serde_json::Value = serde_json::from_str(&file).unwrap();
+        old[0]["until_ms"] = json!(now_ms() - 1);
+        std::fs::write(f.dir.path().join("old.json"), old.to_string()).unwrap();
+        let old = links::Links::new(f.dir.path().join("old.json"));
+        assert_eq!((old.until("1-cam"), old.export(&token)), (None, None));
+
+        // A new one ends the one before, and it can be ended.
+        let second = read(&make(link, 1).await)["token"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(f.get(&shared).await.status, 404);
+        let shared = format!("/api/shared/{second}");
+        assert_eq!(f.get(&shared).await.status, 200);
+        assert_eq!(f.send("DELETE", link, &eva, "").await.status, 204);
+        for uri in [shared.clone(), format!("{shared}/video.mp4")] {
+            assert_eq!(f.get(&uri).await.status, 404);
+        }
+        // With the export goes its link.
+        make(link, 1).await;
+        let gone = f.send("DELETE", "/api/exports/1-cam", &eva, "").await;
+        assert_eq!(gone.status, 204);
+        assert_eq!(f.app.links.until("1-cam"), None);
     }
 
     #[tokio::test]
