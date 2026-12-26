@@ -85,6 +85,13 @@ test("the password of MQTT stays unless there is a new one or nobody to log in",
   assert.deepEqual(patchOfGeneral({ ...form, topic: "house" }, g), { mqtt: { topic: "house" } });
   assert.deepEqual(patchOfGeneral({ ...form, mqttUser: "" }, g), { mqtt: { username: null, password: null } });
   assert.match(wrongIn({ ...form, broker: "" }) ?? "", /broker/);
+  const safe = { ...form, mqttEncrypted: true, mqttCertificate: " -----BEGIN CERTIFICATE-----\n" };
+  assert.deepEqual(patchOfGeneral(safe, g), { mqtt: { encrypted: true, certificate: "-----BEGIN CERTIFICATE-----" } });
+  assert.deepEqual(patchOfGeneral({ ...form, mqttCertificate: "wrong" }, g), {});
+  const was = general({ mqtt: { server: "ha.local", encrypted: true, certificate: "x" } });
+  assert.deepEqual(patchOfGeneral({ ...formOfGeneral(was), mqttEncrypted: false }, was), {
+    mqtt: { encrypted: null, certificate: null },
+  });
 });
 
 test("a place for copies is entered, moved and turned off", () => {

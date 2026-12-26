@@ -25,7 +25,7 @@ use std::time::Duration;
 use config::{Config, Mqtt, OWN_EVENT_SOURCE, Object, OwnEvent};
 use events::{Bookmark, DetectState, DetectStatus};
 use index::{CameraStatus, State};
-use rumqttc::{AsyncClient, ConnectionError, Event, LastWill, MqttOptions, Packet, QoS};
+use rumqttc::{AsyncClient, ConnectionError, Event, LastWill, MqttOptions, Packet, QoS, Transport};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tracing::{info, warn};
@@ -109,6 +109,7 @@ fn explain(error: &ConnectionError) -> String {
             "the broker does not answer".into()
         }
         ConnectionError::Io(e) => format!("the broker cannot be reached: {}", e.kind()),
+        ConnectionError::Tls(e) => crate::tls::explain(e),
         _ => "the connection to the broker broke".into(),
     }
 }
@@ -132,6 +133,11 @@ impl Link {
         if let Some(name) = &settings.username {
             let password = settings.password.as_ref().map_or("", |p| p.reveal());
             options.set_credentials(name, password);
+        }
+        if settings.encrypted {
+            let client = crate::tls::client(settings.certificates()?);
+            let client = client.inspect_err(|e| warn!("MQTT cannot be encrypted: {e}"));
+            options.set_transport(Transport::tls_with_config(client.ok()?.into()));
         }
         let (client, mut events) = AsyncClient::new(options, WAITING);
         let connections = Arc::new(AtomicU64::new(0));

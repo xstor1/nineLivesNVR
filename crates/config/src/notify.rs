@@ -3,6 +3,8 @@
 use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
+use rustls_pki_types::CertificateDer;
+use rustls_pki_types::pem::PemObject;
 use serde::Deserialize;
 use url::Url;
 
@@ -256,6 +258,12 @@ pub struct Mqtt {
     pub server: String,
     pub username: Option<String>,
     pub password: Option<Secret>,
+    /// Then nobody in the network can read along, not even the password.
+    #[serde(default)]
+    pub encrypted: bool,
+    /// The certificate of the broker, or of whoever has signed it, as text that begins with
+    /// `-----BEGIN CERTIFICATE-----`. Needed only if no usual authority has signed it.
+    pub certificate: Option<String>,
     /// All topics begin with it.
     #[serde(default = "default_topic")]
     pub topic: String,
@@ -273,6 +281,7 @@ impl Mqtt {
         let (host, port) = match self.server.rsplit_once(':') {
             // Only one colon, or an IPv6 address in brackets.
             Some((h, p)) if !h.contains(':') || h.ends_with(']') => (h, p.parse().ok()?),
+            None if self.encrypted => (self.server.as_str(), 8883),
             None => (self.server.as_str(), 1883),
             Some(_) => return None,
         };
@@ -281,7 +290,31 @@ impl Mqtt {
         (!host.is_empty() && host.chars().all(valid)).then(|| (host.to_owned(), port))
     }
 
+    /// Those that were given, or `None` if they cannot be read.
+    pub fn certificates(&self) -> Option<Vec<Vec<u8>>> {
+        let Some(text) = &self.certificate else {
+            return Some(Vec::new());
+        };
+        let all = CertificateDer::pem_slice_iter(text.as_bytes());
+        let all: Result<Vec<_>, _> = all.map(|c| c.map(|c| c.to_vec())).collect();
+        all.ok().filter(|all| !all.is_empty())
+    }
+
     pub(crate) fn check(&self, problems: &mut Vec<String>) {
+        let text = self.certificate.as_deref().unwrap_or_default();
+        // It would be shown on the page, and is not needed.
+        if text.contains("PRIVATE KEY") {
+            problems.push(
+                "mqtt: this has the private key of the broker in it. Give only the certificate"
+                    .into(),
+            );
+        } else if text.len() > 65_536 || self.certificates().is_none() {
+            let form = "a text that begins with -----BEGIN CERTIFICATE-----";
+            problems.push(format!("mqtt: certificate must be {form}"));
+        } else if !text.is_empty() && !self.encrypted {
+            // Somebody believes that it is, and the password would go in clear.
+            problems.push("mqtt: a certificate needs encrypted = true".into());
+        }
         if self.host_and_port().is_none() {
             problems
                 .push("mqtt: server must be a name and port such as \"192.168.1.5:1883\"".into());
@@ -377,5 +410,42 @@ mod tests {
         for bad in ["", "mqtt://10.0.0.5", "a b", "10.0.0.5:x"] {
             assert_eq!(of(bad), None, "{bad}");
         }
+        let safe: Mqtt = toml::from_str("server='ha.local'\nencrypted=true").unwrap();
+        assert_eq!(safe.host_and_port(), Some(("ha.local".into(), 8883)));
+    }
+
+    #[test]
+    fn only_certificates_are_taken_for_one() {
+        let of = |text: &str| {
+            let text = format!(
+                "server='ha'\nencrypted=true\ncertificate={}",
+                toml::Value::from(text)
+            );
+            let mqtt: Mqtt = toml::from_str(&text).unwrap();
+            let mut problems = Vec::new();
+            mqtt.check(&mut problems);
+            (
+                mqtt.certificates().map(|c| c.len()),
+                problems.pop().unwrap_or_default(),
+            )
+        };
+        let block = |what: &str| format!("-----BEGIN {what}-----\nAAEC\n-----END {what}-----\n");
+        let one = block("CERTIFICATE");
+        assert_eq!(of(&one), (Some(1), String::new()));
+        assert_eq!(of(&format!("Broker\n{one}{one}")).0, Some(2));
+        let cut = "-----BEGIN CERTIFICATE-----\nAAEC";
+        for bad in ["", "x", cut, &one.replace("AAEC", "?")] {
+            assert!(of(bad).1.contains("begins with"), "{bad}");
+        }
+        let text = format!(
+            "server='ha'\ncertificate={}",
+            toml::Value::from(one.as_str())
+        );
+        let mut problems = Vec::new();
+        let clear: Mqtt = toml::from_str(&text).unwrap();
+        clear.check(&mut problems);
+        assert!(problems[0].contains("encrypted = true"), "{problems:?}");
+        let (_, problem) = of(&format!("{one}{}", block("PRIVATE KEY")));
+        assert!(problem.contains("private key") && !problem.contains("AAEC"));
     }
 }

@@ -192,14 +192,33 @@ def main():
         (work / "go2rtc.yaml").write_text(LIVE)
         for name in ("home", "home/www", "data", "recordings", "web"):
             (work / name).mkdir()
-        (work / "mosquitto.conf").write_text("listener 1883 127.0.0.1\nallow_anonymous true\n")
+        # Ninelives talks to it encrypted, with a certificate as people make them at home.
+        (work / "broker").mkdir()
+        # An old kind, as the commands of Mosquitto's guide make it with OpenSSL before 3.2. A newer one has to be told.
+        (work / "broker/plain.cnf").write_text("[req]\ndistinguished_name = name\n[name]\n")
+        openssl = lambda text: subprocess.run(["openssl", *text.split()], cwd=work / "broker", check=True, capture_output=True, text=True).stdout
+        request = "req -config plain.cnf -nodes -newkey rsa:2048"
+        openssl(f"{request} -x509 -days 30 -subj /CN=home -keyout ca.key -out ca.crt")
+        openssl(f"{request} -subj /CN=broker.home -keyout key.pem -out broker.csr")
+        openssl("x509 -req -in broker.csr -CA ca.crt -CAkey ca.key -CAcreateserial -out cert.pem -days 30")
+        if "Version: 1 " not in openssl("x509 -in cert.pem -noout -text"):
+            openssl(f"{request} -x509v1 -CA ca.crt -CAkey ca.key -days 30 -subj /CN=broker.home -keyout key.pem -out cert.pem")
+        assert "Version: 1 " in openssl("x509 -in cert.pem -noout -text"), "this is no old certificate"
+        print("The broker shows a certificate of version 1")
+        os.chmod(work / "broker/key.pem", 0o644)
+        (work / "broker/mosquitto.conf").write_text(
+            "allow_anonymous true\nlistener 1883 127.0.0.1\nlistener 8883 127.0.0.1\n"
+            "certfile /mosquitto/config/cert.pem\nkeyfile /mosquitto/config/key.pem\n"
+        )
+        certificate = (work / "broker/cert.pem").read_text()
         os.chmod(work, 0o755)
         (work / "home/configuration.yaml").write_text("frontend:\n" + MARKS)
         (work / "web/index.html").write_text("No page is needed here.")
         (work / "picture.jpg").write_bytes(PICTURE)
         settings = (
             f'[storage]\nrecordings = "{work}/recordings"\ndata = "{work}/data"\n[api]\nlisten = "127.0.0.1:18080"\n'
-            '[detect]\nobjects = ["person", "cat"]\n[mqtt]\nserver = "127.0.0.1:1883"\n'
+            '[detect]\nobjects = ["person", "cat"]\n[mqtt]\nserver = "127.0.0.1"\nencrypted = true\n'
+            f'certificate = """\n{certificate}"""\n'
         )
         settings += PHONE
         threading.Thread(target=http.server.HTTPServer(("127.0.0.1", 18081), Phone).serve_forever, daemon=True).start()
@@ -224,7 +243,7 @@ def main():
             nvr.kill()
             nvr.wait()
         (work / "home/secrets.yaml").write_text(f'nvr_key: "Bearer {key}"\n')
-        container("try-broker", "-v", f"{work}/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro", IMAGES["broker"])
+        container("try-broker", "-v", f"{work}/broker:/mosquitto/config:ro", IMAGES["broker"])
         container("try-go2rtc", "-v", f"{work}/go2rtc.yaml:/config/go2rtc.yaml:ro", IMAGES["go2rtc"])
         container("try-home", "-v", f"{work}/home:/config", IMAGES["home"])
         nvr = None

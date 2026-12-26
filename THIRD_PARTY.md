@@ -40,7 +40,7 @@ in `/usr/share/doc/nvr` of the image.
 | [h264-reader](https://github.com/dholroyd/h264-reader) | MIT or Apache-2.0 | comparing the parameters of video |
 | tokio, tokio-tungstenite, futures | MIT (or Apache-2.0) | networking |
 | [rumqttc](https://github.com/bytebeamio/rumqtt) | Apache-2.0 | MQTT |
-| rustls | MIT or Apache-2.0 | HTTPS for messages |
+| rustls, tokio-rustls | MIT or Apache-2.0 | HTTPS for messages, encrypted MQTT |
 | [aws-lc-rs](https://github.com/aws/aws-lc-rs) | ISC, Apache-2.0, MIT and BSD-3-Clause | cryptography for HTTPS |
 | webpki-roots | CDLA-Permissive-2.0 | list of certificate authorities by Mozilla |
 | roxmltree, http-auth, sha1 | MIT or Apache-2.0 | ONVIF |
