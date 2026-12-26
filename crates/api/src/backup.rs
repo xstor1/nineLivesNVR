@@ -27,12 +27,13 @@ const COMPLETE: &str = "complete";
 /// Beside the copy. Whoever holds it may write one.
 const LOCK: &str = ".backup.lock";
 /// Small files. They are copied soon after they have changed.
-const FILES: [&str; 9] = [
+const FILES: [&str; 10] = [
     "cameras.toml",
     "settings.toml",
     "home.json",
     "mode.json",
     "keys.json",
+    "passkeys.json",
     "seen.json",
     "daily.json",
     "mqtt.json",

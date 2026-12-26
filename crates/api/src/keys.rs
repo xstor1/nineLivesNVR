@@ -56,7 +56,11 @@ impl Key {
             Method::PUT => self.switches && path == "/api/mode",
             // Asking for the positions of a camera logs in there, and a wrong login counts.
             Method::GET | Method::HEAD => {
-                self.reads && !path.starts_with("/api/settings") && !path.ends_with("/turn")
+                self.reads
+                    && !path.starts_with("/api/settings")
+                    // Those of a person whose login came beside the key.
+                    && !path.starts_with("/api/passkeys")
+                    && !path.ends_with("/turn")
             }
             Method::POST => path == "/api/bookmarks",
             _ => false,

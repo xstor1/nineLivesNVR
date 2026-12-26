@@ -151,7 +151,7 @@ const send = <T>(method: string, path: string, body?: unknown, seconds = 15): Pr
   sendTo(method, `/api/settings${path && `/${path}`}`, body, seconds);
 
 /** Unlike other requests this one tells why something was refused. */
-async function sendTo<T>(method: string, url: string, body?: unknown, seconds = 15): Promise<T> {
+export async function sendTo<T>(method: string, url: string, body?: unknown, seconds = 15): Promise<T> {
   let response: Response;
   try {
     response = await fetch(url, {
@@ -382,6 +382,7 @@ const codeOf = (name: string) => `users/${encodeURIComponent(name)}/code`;
 export const offerCode = (name: string) => send<PhoneKey>("GET", codeOf(name));
 export const setCode = (name: string, key: string, code: string) => send<General>("PUT", codeOf(name), { key, code });
 export const removeCode = (name: string) => send<General>("DELETE", codeOf(name));
+export const removePasskeys = (name: string) => send<General>("DELETE", `users/${encodeURIComponent(name)}/passkeys`);
 export const removePerson = (name: string) => send<General>("DELETE", `users/${encodeURIComponent(name)}`);
 
 /** Without a name it is a new one. */

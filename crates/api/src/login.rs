@@ -19,6 +19,7 @@ use tracing::warn;
 
 use crate::code::{Checked, Tried};
 use crate::now_ms;
+use crate::passkey::Passkeys;
 
 const LIFETIME: Duration = Duration::from_secs(30 * 86_400);
 const MAX_SESSIONS: usize = 1000;
@@ -52,6 +53,17 @@ struct Session {
     /// Digest of the hash of the password with which it began, and of the key for codes.
     password: String,
     expires_ms: i64,
+    /// The id of the passkey with which it began.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    passkey: Option<String>,
+}
+
+impl Session {
+    /// Whether the passkey is still there, if one was needed.
+    fn may_stay(&self, passkeys: &Passkeys) -> bool {
+        let id = self.passkey.as_ref();
+        id.is_none_or(|id| passkeys.has(&self.user, id))
+    }
 }
 
 /// By the digest of the token, so that the file lets nobody in who reads it.
@@ -69,13 +81,15 @@ fn password_of(users: &[User], name: &str) -> Option<String> {
 
 /// Those that still hold. The people or their passwords may have been changed
 /// while nothing was running.
-fn read(path: &Path, users: &[User]) -> Sessions {
+fn read(path: &Path, users: &[User], passkeys: &Passkeys) -> Sessions {
     let text = std::fs::read(path).ok();
     let sessions = text.and_then(|text| serde_json::from_slice(&text).ok());
     let mut sessions: Sessions = sessions.unwrap_or_default();
     let now = now_ms();
     sessions.retain(|_, s| {
-        s.expires_ms > now && password_of(users, &s.user).as_ref() == Some(&s.password)
+        s.expires_ms > now
+            && password_of(users, &s.user).as_ref() == Some(&s.password)
+            && s.may_stay(passkeys)
     });
     sessions
 }
@@ -119,6 +133,7 @@ pub struct Logins {
     secure: bool,
     sessions: Mutex<Sessions>,
     codes: Mutex<Tried>,
+    pub passkeys: Passkeys,
     /// Where they outlive a restart.
     path: PathBuf,
     /// Held while the disk is busy.
@@ -134,10 +149,12 @@ pub fn random() -> Result<String> {
 
 impl Logins {
     pub fn new(users: Vec<User>, https: bool, path: PathBuf) -> Result<Self> {
+        let passkeys = Passkeys::new(path.with_file_name("passkeys.json"), &users);
         Ok(Self {
             decoy: hash_password("nobody")?,
             secure: https,
-            sessions: Mutex::new(read(&path, &users)),
+            sessions: Mutex::new(read(&path, &users, &passkeys)),
+            passkeys,
             users: Mutex::new(users),
             codes: Mutex::default(),
             path,
@@ -165,12 +182,18 @@ impl Logins {
     }
 
     /// Replaces the people who may log in. Who was removed or got another
-    /// password is logged out everywhere, except where the change was made.
+    /// password is logged out everywhere, except where the change was made. Without its
+    /// passkey a login ends there as well.
     pub fn set_users(&self, users: Vec<User>, here: Option<&HeaderMap>) {
         self.users().clone_from(&users);
+        self.passkeys.keep_only(&users);
         let here = here.and_then(token).map(digest);
         let mut changed = false;
         self.sessions().retain(|token, s| {
+            if !s.may_stay(&self.passkeys) {
+                changed = true;
+                return false;
+            }
             let now = password_of(&users, &s.user);
             if now.as_ref() == Some(&s.password) {
                 return true;
@@ -193,6 +216,15 @@ impl Logins {
 
     pub fn knows(&self, name: &str) -> bool {
         self.users().iter().any(|u| u.name == name)
+    }
+
+    /// Ends the logins whose passkey is gone.
+    pub fn end_without_passkey(&self) {
+        let before = self.sessions().len();
+        self.sessions().retain(|_, s| s.may_stay(&self.passkeys));
+        if self.sessions().len() != before {
+            self.save();
+        }
     }
 
     /// Takes a noticeable part of a second on purpose.
@@ -226,6 +258,15 @@ impl Logins {
     /// Creates a session and returns the cookie to set. The proof is from before the
     /// password was checked.
     pub fn open_as(&self, user: &str, proof: Option<&String>) -> Result<String> {
+        self.begin(user, proof, None)
+    }
+
+    /// The same for somebody who has shown this passkey.
+    pub fn open_with(&self, user: &str, passkey: &str) -> Result<String> {
+        self.begin(user, self.proof(user).as_ref(), Some(passkey.to_owned()))
+    }
+
+    fn begin(&self, user: &str, proof: Option<&String>, passkey: Option<String>) -> Result<String> {
         let token = random()?;
         let now = now_ms();
         let expires_ms = now.saturating_add(i64::try_from(LIFETIME.as_millis())?);
@@ -238,7 +279,11 @@ impl Logins {
                 user: user.into(),
                 password: password.ok_or_else(|| anyhow!("the person was changed or removed"))?,
                 expires_ms,
+                passkey,
             };
+            if !session.may_stay(&self.passkeys) {
+                return Err(anyhow!("the passkey was removed"));
+            }
             sessions.retain(|_, s| s.expires_ms > now);
             if sessions.len() >= MAX_SESSIONS {
                 let oldest = sessions.iter().min_by_key(|(_, s)| s.expires_ms);

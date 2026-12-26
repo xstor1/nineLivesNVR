@@ -102,6 +102,7 @@ Installed with Docker Compose only, or want to go back to an older version: [doc
 - **Listens to the cameras**, too: a doorbell, a wired contact or a person that the camera finds itself is marked and told, by ONVIF.
 - **Is set up in the browser**: cameras, groups, detection, storage, messages and people who may only watch, all cameras or some.
 - **Asks for a code from the phone** at the login, if you like, so that a stolen password is not enough.
+- **Logs in with a finger or a face**: passkeys instead of the password, where the page is opened over HTTPS.
 - **Shares one video by a link** that ends by itself, with somebody who has no login and sees nothing else.
 - **Turns cameras** that can turn, over ONVIF, with their saved positions.
 

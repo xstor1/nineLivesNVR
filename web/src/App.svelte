@@ -171,7 +171,7 @@
 {#if route[0] === "watch"}
   <Shared token={route[1] ?? ""} />
 {:else if session && !inside}
-  <Login app={session.app} onsuccess={entered} />
+  <Login app={session.app} passkeys={session.passkeys} onsuccess={entered} />
 {:else if session && overview}
   <Finder {overview} pages={pagesOf(overview, session.watches, session.limited)} camera={camera?.name} />
   <Keys />
@@ -208,7 +208,7 @@
       {:else if route[0] === "exports"}
         <Exports {overview} id={route[1]} watches={session.watches} />
       {:else if session.watches && ["setup", "settings", "zones"].includes(route[0] ?? "")}
-        {#if route[0] === "settings"}<Settings {overview} part="browser" watches onsaved={refresh} />{:else}<Home {overview} {groups} watches={session.watches} onseen={refresh} />{/if}
+        {#if route[0] === "settings"}<Settings {overview} part={route[1] ?? "browser"} watches user={session.user} app={session.app} onsaved={refresh} />{:else}<Home {overview} {groups} watches={session.watches} onseen={refresh} />{/if}
       {:else if route[0] === "setup"}
         {#if route[1] === "camera" || route[1] === "new"}
           {#key hash}<SetupCamera {overview} name={route[1] === "new" ? undefined : route[2]} onsaved={refresh} />{/key}
@@ -218,7 +218,7 @@
           <Setup {overview} onsaved={refresh} />
         {/if}
       {:else if route[0] === "settings"}
-        <Settings {overview} part={route[1] ?? ""} onsaved={refresh} />
+        <Settings {overview} part={route[1] ?? ""} user={session.user} app={session.app} onsaved={refresh} />
       {:else if route[0] === "zones"}
         <Areas {overview} camera={route[1]} onsaved={refresh} />
       {:else}
