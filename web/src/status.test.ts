@@ -26,7 +26,7 @@ const camera = (title: string, change: Partial<Camera> = {}): Camera => ({
 const dead = (title: string) => camera(title, { state: "waiting", error: "no answer" });
 const overview = (cameras: Camera[], running = true): Overview => ({
   now_ms: NOW,
-  version: "d66f450",
+  version: "d66f450", update: null,
   recorder: { running, seen_ms: NOW, free_bytes: 0, error: null },
   analyzer: null,
   exports: false,

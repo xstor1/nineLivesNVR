@@ -202,7 +202,7 @@
       {:else if route[0] === "storage"}
         <Storage {overview} />
       {:else if route[0] === "system"}
-        <System />
+        <System version={overview.version} watches={session.watches} />
       {:else if route[0] === "bookmarks"}
         <Bookmarks {overview} watches={session.watches} />
       {:else if route[0] === "exports"}

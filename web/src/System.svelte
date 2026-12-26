@@ -5,6 +5,7 @@
   import { failing } from "./disk.ts";
   import Header from "./Header.svelte";
   import Losses from "./Losses.svelte";
+  import Update from "./Update.svelte";
   import { bytes, ceiling, count, facts, megabits, percent, rate, skipped, speed, waiting } from "./system.ts";
 
   const WINDOWS = [
@@ -15,6 +16,14 @@
   const USES = { recordings: "recordings", data: "database", exports: "exports" };
   const nameOf = (uses: (keyof typeof USES)[]) => `Disk with ${new Intl.ListFormat("en-GB").format(uses.map((use) => USES[use]))}`;
   const PROCESSES = { record: "Recording", analyze: "Detection and search", api: "Web" };
+
+  interface Props {
+    /** The version that runs. */
+    version: string | null;
+    /** This person may change nothing. */
+    watches: boolean;
+  }
+  let { version, watches }: Props = $props();
 
   let minutes = $state<number>(60);
   let system = $state.raw<System>();
@@ -110,6 +119,7 @@
   {#snippet detail()}How busy the computer is{/snippet}
 </Header>
 
+{#if !watches}<Update {version} />{/if}
 {#if !system}
   <p class="mute empty">{failed ? "This cannot be read right now. Trying again." : "Loading…"}</p>
 {:else}

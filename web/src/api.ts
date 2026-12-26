@@ -1,3 +1,4 @@
+import type { UpdateState } from "./update.ts";
 import type { ObjectName } from "./events.ts";
 import type { OwnEvent } from "./own.ts";
 import type { Part as Place } from "./motion.ts";
@@ -80,6 +81,8 @@ export interface Overview {
   now_ms: number;
   /** The commit it was made from, if that is known. */
   version: string | null;
+  /** A newer one, for those who may start the update. */
+  update: string | null;
   recorder: { running: boolean; seen_ms: number; /** Null for those who see only some cameras. */ free_bytes: number | null; error: string | null };
   /** Missing if detection is switched off. */
   analyzer: {
@@ -359,6 +362,17 @@ export interface Losses {
   cameras: { name: string; title: string; lost: number[] }[];
 }
 export const getLosses = async (): Promise<Losses> => (await request("/api/system/losses")).json();
+export const getUpdate = async (): Promise<UpdateState> => (await request("/api/settings/update")).json();
+/** Asks for the newest version, or only whether there is one. */
+export async function askUpdate(start: boolean): Promise<UpdateState> {
+  const response = await request("/api/settings/update", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ start }),
+  });
+  return response.json();
+}
+
 export const getSystem = async (minutes: number): Promise<System> => (await request(`/api/system?minutes=${minutes}`)).json();
 
 /** Points from 0 to 1, measured from the left top corner of the picture. */

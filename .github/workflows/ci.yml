@@ -54,10 +54,13 @@ jobs:
       NINELIVES_PASSWORD: only-for-this-test
     steps:
       - uses: actions/checkout@v4
+        # The last step makes a place with new versions from it.
+        with: { fetch-depth: 0 }
       # On main an update would fetch what was merged in the meantime.
       - run: git switch --detach
       - run: shellcheck install.sh
       - run: shellcheck testbed/restore.sh && testbed/restore.sh
+      - run: shellcheck update/helper.sh testbed/update.sh && testbed/update.sh
       - name: Keep images in ${{ matrix.store }}
         run: |
           echo '{"features":{"containerd-snapshotter":${{ matrix.store == 'containerd' }}}}' | sudo tee /etc/docker/daemon.json
@@ -192,3 +195,87 @@ jobs:
           ./install.sh --yes
           test "$(docker image inspect -f '{{.Id}}' nvr:local)" != "$before"
           test "$(docker image inspect -f '{{.Id}}' somebody:before)" = "$before"
+      - name: The page updates it, and says so if that does not work
+        run: |
+          url=http://127.0.0.1:8080/api
+          sudo loginctl enable-linger "$(id -un)"
+          export XDG_RUNTIME_DIR=/run/user/$(id -u)
+          for _ in $(seq 30); do systemctl --user show-environment >/dev/null 2>&1 && break; sleep 1; done
+          # A place with new versions, and this directory follows it.
+          git checkout -q . && git switch -q -c trial
+          git init -q --bare /tmp/origin.git
+          git remote set-url origin /tmp/origin.git
+          git push -q -u origin trial
+          git clone -q -b trial /tmp/origin.git /tmp/next
+          publish() { git -C /tmp/next -c user.name=me -c user.email=me@example.invalid commit -q -a -m "$1" && git -C /tmp/next push -q; }
+          ./install.sh --yes --page-updates
+          grep NVR_PAGE_UPDATES=yes .env
+          curl -fsS -c cookies -H 'content-type: application/json' $url/login \
+            -d "{\"name\":\"me\",\"password\":\"$NINELIVES_PASSWORD\"}"
+          state() { curl -fsS -b cookies $url/settings/update; }
+          press() { curl -fsS -b cookies -H 'content-type: application/json' $url/settings/update -d "$1" >/dev/null; }
+          # await SECONDS WHAT: until the page tells this
+          await() {
+            for _ in $(seq "$1"); do state 2>/dev/null | jq -e "$2" >/dev/null 2>&1 && return; sleep 1; done
+            state || true; echo; cat update/state update.log || true
+            systemctl --user status --no-pager 'ninelives-update*' || true
+            journalctl --user --no-pager -n 50 || true
+            return 1
+          }
+          await 60 '.possible and .count == 0 and .newest != null'
+          first=$(git log -1 --format=%h)
+
+          echo >> /tmp/next/THIRD_PARTY.md && publish "Something new"
+          press '{}'
+          await 60 '.count == 1 and .news == ["Something new"]'
+          curl -fsS -b cookies $url/cameras | jq -e '.update != null' >/dev/null
+          test "$(state | jq -r .version)" = "$first"
+          press '{"start":true}'
+          await 900 '.count == 0 and .running_ms == null and .asked_ms == null and .failed == null and .version == .newest'
+          test "$(state | jq -r .version)" = "$(git -C /tmp/next log -1 --format=%h)"
+          curl -fsS -b cookies $url/cameras | grep '"running":true' >/dev/null
+
+          before=$(docker image inspect -f '{{.Id}}' nvr:local)
+          echo 'if [ "$1" = record ]; then exit 1; fi; exec nvr "$@"' > /tmp/next/testbed/broken.sh
+          git -C /tmp/next add testbed/broken.sh
+          sed -i '0,/^ENTRYPOINT \["nvr"\]/s//COPY testbed\/broken.sh \/broken.sh\nENTRYPOINT ["sh", "\/broken.sh"]/' /tmp/next/Dockerfile
+          publish "Broken"
+          press '{}'
+          await 60 '.count == 1'
+          press '{"start":true}'
+          await 900 '.running_ms == null and .asked_ms == null and .failed != null'
+          state | jq -r .failed
+          test "$(docker image inspect -f '{{.Id}}' nvr:local)" = "$before"
+          curl -fsS -b cookies $url/cameras | jq -e '.recorder.running and .update == null' >/dev/null
+
+          # One that does not accept the settings is not started at all.
+          runs=$(docker compose ps -q record)
+          echo 'if [ "$1" = check ]; then exit 1; fi; exec nvr "$@"' > /tmp/next/testbed/broken.sh
+          publish "Another one"
+          press '{}'
+          await 60 '.count == 2'
+          press '{"start":true}'
+          await 900 '.running_ms == null and .asked_ms == null and (.failed // "" | contains("settings"))'
+          test "$(docker image inspect -f '{{.Id}}' nvr:local)" = "$before"
+          test "$(docker compose ps -q record)" = "$runs"
+          state | jq -e '.count == 2 and .version != .newest' >/dev/null
+          test -z "$(docker images -q '*:before-update')"
+
+          # The computer goes off while the broken version is started: the helper brings back the other one.
+          sed -i 's/= check \]/= record ]/' /tmp/next/testbed/broken.sh && grep -q '= record' /tmp/next/testbed/broken.sh
+          publish "Off"
+          press '{"start":true}'
+          for _ in $(seq 900); do [ -f .way-back ] && break; sleep 1; done
+          systemctl --user kill --signal=KILL --kill-whom=all ninelives-update.service
+          docker compose stop
+          grep -q '^running=.' update/state
+          systemctl --user reset-failed ninelives-update.service || true
+          systemctl --user start ninelives-update.service
+          await 60 '.running_ms == null and .failed != null'
+          test ! -e .way-back
+          test "$(docker image inspect -f '{{.Id}}' nvr:local)" = "$before"
+          curl -fsS -b cookies $url/cameras | jq -e '.recorder.running' >/dev/null
+
+          ./install.sh --yes --no-page-updates || true
+          state | jq -e '.possible | not' >/dev/null
+          if systemctl --user is-enabled ninelives-update.path; then exit 1; fi
