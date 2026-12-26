@@ -178,7 +178,8 @@ export const addCamera = (camera: Patch) => send<Setup>("POST", "cameras", camer
 export const changeCamera = (name: string, patch: Patch) => send<Setup>("PATCH", `cameras/${name}`, patch);
 export const removeCamera = (name: string) => send<Setup>("DELETE", `cameras/${name}`);
 export const arrangeCameras = (names: string[]) => send<Setup>("PUT", "order", names);
-export const saveGroups = (groups: Group[]) => send<Setup>("PUT", "groups", groups);
+/** With `was`, messages about a group follow it to its new name. */
+export const saveGroups = (groups: (Group & { was?: string })[]) => send<Setup>("PUT", "groups", groups);
 export const tryCamera = (camera: Patch, name?: string) => send<Trial>("POST", "try", { name, camera }, 40);
 /** With the login for ONVIF if there is one, otherwise with that of the streams. */
 export function findStreams(host: string, form: Pick<Form, "username" | "password" | "onvifUser" | "onvifPassword">, name?: string): Promise<Found> {

@@ -8,6 +8,8 @@ use std::time::{Duration, Instant};
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
 use config::{Format, Notify, Secret};
+
+use crate::rules::Urgent;
 use serde_json::{Value, json};
 use tracing::warn;
 
@@ -121,7 +123,10 @@ impl Sender {
         turn.waiting.push_back((message, Instant::now()));
         if turn.waiting.len() > WAITING {
             warn!(rule = name, "too many messages wait, one is dropped");
-            let least = turn.waiting.iter().position(|(m, _)| !m.urgent);
+            let least = turn
+                .waiting
+                .iter()
+                .position(|(m, _)| m.urgent == Urgent::No);
             turn.waiting.remove(least.unwrap_or(0));
         }
         if turn.thread.as_ref().is_some_and(|t| !t.is_finished()) {
@@ -222,11 +227,16 @@ impl Sender {
                 request.send(message.json().to_string())
             }
             Format::Ntfy => {
+                let priority = match message.urgent {
+                    Urgent::No => "default",
+                    Urgent::Yes => "high",
+                    Urgent::Alarm => "urgent",
+                };
                 let mut request = self
                     .agent
                     .put(url)
                     .header("Title", words(&message.title))
-                    .header("Priority", if message.urgent { "high" } else { "default" });
+                    .header("Priority", priority);
                 if let Some(token) = bearer {
                     request = request.header("Authorization", format!("Bearer {token}"));
                 }
@@ -533,7 +543,11 @@ mod tests {
         for number in 0..WAITING + 10 {
             let message = Message {
                 title: format!("number {number}."),
-                urgent: number == 3,
+                urgent: if number == 3 {
+                    Urgent::Alarm
+                } else {
+                    Urgent::No
+                },
                 picture: None,
                 ..message(rule.clone())
             };
@@ -553,6 +567,7 @@ mod tests {
         }
         assert!(got.contains(&last), "the newest is missing");
         assert!(got.contains("number 3."), "the urgent one is missing");
+        assert!(got.to_lowercase().contains("priority: urgent"));
         assert!(!got.contains("number 5."), "more waited than may");
     }
 

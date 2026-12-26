@@ -2643,6 +2643,10 @@ mod tests {
         dogs.rule.cameras = vec!["gone".into()];
         let day = daily::look(&f.app, &config, &dogs).await;
         assert_eq!(day.broken, ["None of its cameras is in use"]);
+        // The same for a group without cameras.
+        (dogs.rule.cameras, dogs.rule.groups) = (vec![], vec!["Gone".into()]);
+        let day = daily::look(&f.app, &config, &dogs).await;
+        assert_eq!(day.broken, ["None of its cameras is in use"]);
         assert_eq!((day.missing.len(), day.seen), (0, None));
         // Whoever has just begun is not broken.
         let begins = index::RecorderStatus {
@@ -3309,6 +3313,19 @@ mod tests {
         assert_eq!(after["cameras"][0]["name"], "yard");
         assert_eq!(after["cameras"][0]["groups"], json!([]));
         assert_eq!(after["cameras"][1]["groups"], json!(["Inside"]));
+
+        // A message about a group must not fall silent because somebody tidies up.
+        let alarm = json!({ "name": "alarm", "url": "http://127.0.0.1:9/x", "groups": ["Inside"] });
+        let (status, _) = ask(&f, "POST", "/api/settings/messages", alarm).await;
+        assert_eq!(status, 200);
+        let groups = |name: &str, was: Option<&str>| json!([{ "name": name, "cameras": ["cam"], "was": was }]);
+        let place = "/api/settings/groups";
+        let (status, no) = ask(&f, "PUT", place, groups("House", None)).await;
+        assert_eq!(status, 400);
+        assert!(no["error"].as_str().unwrap().contains("\"alarm\""), "{no}");
+        let (status, _) = ask(&f, "PUT", place, groups("House", Some("Inside"))).await;
+        assert_eq!(status, 200);
+        assert_eq!(f.app.config().notify[0].groups, ["House"]);
 
         assert_eq!(ask(&f, "DELETE", &yard, json!(null)).await.0, 200);
         assert_eq!(ask(&f, "DELETE", &yard, json!(null)).await.0, 400);
@@ -4808,7 +4825,7 @@ mod tests {
             event: None,
             scene: Some(("cam".into(), T0 + n)),
             picture: None,
-            urgent: true,
+            urgent: notify::Urgent::Yes,
             details: json!(null),
         };
         let begun = std::time::Instant::now();

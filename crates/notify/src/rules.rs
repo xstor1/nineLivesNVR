@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
-use config::{Config, Notify};
+use config::{Camera, Config, Notify};
 use events::{AnalyzerStatus, Bookmark, DetectState, DetectStatus, Event};
 use index::{CameraStatus, RecorderStatus, State};
 use serde_json::{Value, json};
@@ -37,7 +37,7 @@ pub struct Message {
     pub scene: Option<(String, i64)>,
     /// A JPEG.
     pub picture: Option<Vec<u8>>,
-    pub urgent: bool,
+    pub urgent: Urgent,
     /// Everything else for programs.
     pub details: Value,
 }
@@ -49,6 +49,7 @@ impl Message {
             "title": self.title,
             "text": self.text,
             "link": self.link,
+            "alarm": self.urgent == Urgent::Alarm,
             "picture": self.picture.as_ref().map(|p| BASE64_STANDARD.encode(p)),
             "event": self.details.get("event"),
             "bookmark": self.details.get("bookmark"),
@@ -68,9 +69,18 @@ pub fn trial(rule: &Notify) -> Message {
         event: None,
         scene: None,
         picture: None,
-        urgent: false,
+        urgent: Urgent::No,
         details: json!({}),
     }
+}
+
+/// How much it matters that somebody sees it at once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Urgent {
+    No,
+    Yes,
+    /// Somebody asked to be woken for it.
+    Alarm,
 }
 
 #[derive(Debug, Default)]
@@ -105,11 +115,11 @@ struct Broken {
     text: String,
 }
 
-fn wants(rule: &Notify, event: &Event) -> bool {
+fn wants(rule: &Notify, event: &Event, cameras: &[Camera]) -> bool {
     fn any<T: PartialEq>(list: &[T], item: &T) -> bool {
         list.is_empty() || list.contains(item)
     }
-    any(&rule.cameras, &event.camera)
+    rule.covers(&event.camera, cameras)
         && any(&rule.objects, &event.object)
         && event.passed(&rule.came_from, &rule.zones)
         && rule.min_kmh.is_none_or(|least| {
@@ -122,7 +132,12 @@ fn wants(rule: &Notify, event: &Event) -> bool {
 
 /// Which of these events, the oldest first, would have been told. Whether
 /// somebody was at home then is not known, so it does not count.
-pub fn rehearse<'a>(rule: &Notify, events: &'a [Event], second_check: bool) -> Vec<&'a Event> {
+pub fn rehearse<'a>(
+    rule: &Notify,
+    events: &'a [Event],
+    cameras: &[Camera],
+    second_check: bool,
+) -> Vec<&'a Event> {
     let mut told: HashMap<&str, i64> = HashMap::new();
     #[allow(clippy::cast_possible_truncation, reason = "checked in config")]
     let pause = (rule.pause_s * 1000.0) as i64;
@@ -131,7 +146,7 @@ pub fn rehearse<'a>(rule: &Notify, events: &'a [Event], second_check: bool) -> V
         let doubted = event.description.as_ref().is_some_and(|d| !d.confirmed);
         let last = told.get(event.camera.as_str());
         let soon = last.is_some_and(|t| event.start_ms - t < pause);
-        let fits = wants(rule, event) && rule.awake(event.start_ms);
+        let fits = wants(rule, event, cameras) && rule.awake(event.start_ms);
         if !fits || soon || (rule.checked && second_check && doubted) {
             continue;
         }
@@ -174,7 +189,7 @@ impl Rules {
                 continue;
             }
             for rule in &rules {
-                if followed.done.contains(&rule.name) || !wants(rule, event) {
+                if followed.done.contains(&rule.name) || !wants(rule, event, &config.cameras) {
                     continue;
                 }
                 let waits = rule.checked && config.describe.is_some();
@@ -221,7 +236,7 @@ impl Rules {
         for mark in marks.iter().filter(|m| now_ms - m.end_ms < LATE_MS) {
             let rules = config.notify.iter();
             for rule in rules.filter(|r| r.enabled && r.wants_bookmark(&mark.text)) {
-                let here = rule.cameras.is_empty() || rule.cameras.contains(&mark.camera);
+                let here = rule.covers(&mark.camera, &config.cameras);
                 let wanted = rule.awake(mark.start_ms) && mode.lets(rule, mark.start_ms, now_ms);
                 let what = (rule.name.clone(), mark.camera.clone(), mark.text.clone());
                 #[allow(clippy::cast_possible_truncation, reason = "checked in config")]
@@ -313,7 +328,7 @@ impl Rules {
                         .filter(|c| !over && view_of(c) == b.key)
                         .map(|c| (c, now_ms - RECORDED_MS)),
                     picture: None,
-                    urgent: !over,
+                    urgent: if over { Urgent::No } else { Urgent::Yes },
                     details: json!({ "trouble": { "camera": b.camera, "over": over } }),
                 });
             }
@@ -545,7 +560,11 @@ fn about(rule: &Notify, event: &Event, config: &Config) -> Message {
     }
     Message {
         rule: rule.clone(),
-        title: format!("{name} at {camera}"),
+        title: if rule.alarm {
+            format!("Alarm: {name} at {camera}")
+        } else {
+            format!("{name} at {camera}")
+        },
         text,
         link: linked(
             rule,
@@ -554,7 +573,11 @@ fn about(rule: &Notify, event: &Event, config: &Config) -> Message {
         event: Some(event.id),
         scene: None,
         picture: None,
-        urgent: false,
+        urgent: if rule.alarm {
+            Urgent::Alarm
+        } else {
+            Urgent::No
+        },
         details: json!({ "event": details }),
     }
 }
@@ -599,7 +622,7 @@ fn rung(rule: &Notify, mark: &Bookmark, seen: Option<&Event>, config: &Config) -
         event: seen.map(|e| e.id),
         scene: Some((mark.camera.clone(), mark.start_ms)),
         picture: None,
-        urgent: false,
+        urgent: Urgent::No,
         details: json!({ "bookmark": details }),
     }
 }
@@ -620,7 +643,7 @@ mod tests {
         };
         let text = format!(
             "[storage]\nrecordings = \"/r\"\ndata = \"/d\"\n{describe}\
-             [[camera]]\nname = \"gate\"\ntitle = \"Front gate\"\nmain = \"rtsp://10.0.0.1/a\"\n\
+             [[camera]]\nname = \"gate\"\ntitle = \"Front gate\"\ngroup = \"Inside\"\nmain = \"rtsp://10.0.0.1/a\"\n\
              sub = \"rtsp://10.0.0.1/b\"\n\
              [[notify]]\nname = \"phone\"\nurl = \"https://ntfy.sh/x\"\nweb = \"http://nvr:8080/\"\n{rule}"
         );
@@ -676,6 +699,32 @@ mod tests {
         let message = about(&f.config.notify[0], &car, &f.config);
         assert_eq!(message.title, "Our car at Front gate");
         assert_eq!(message.details["event"]["recognised"]["plate"], "1AB2345");
+    }
+
+    #[test]
+    fn an_alarm_is_about_a_group_and_only_while_nobody_is_there() {
+        let rule = "objects = [\"person\"]\ngroups = [\"Inside\"]\nwhen = \"away\"\nalarm = true";
+        let mut f = Fixture::new(rule, false);
+        put(&mut f.db, event(1, T0));
+        assert_eq!(f.look(T0 + 1000), [], "somebody is at home");
+        f.mode.away = true;
+        f.mode.since_ms = T0 + 20_000;
+        put(&mut f.db, event(2, T0 + 90_000));
+        let elsewhere = Event {
+            camera: "yard".into(),
+            ..event(3, T0 + 90_000)
+        };
+        put(&mut f.db, elsewhere);
+        let told = f.look(T0 + 91_000);
+        assert_eq!(told.len(), 1);
+        assert_eq!(told[0].title, "Alarm: Person at Front gate");
+        assert_eq!(told[0].urgent, Urgent::Alarm);
+        assert_eq!(told[0].json()["alarm"], true);
+        // What a doorbell or a camera that failed says is none.
+        let usual = Fixture::new("", false);
+        let message = about(&usual.config.notify[0], &event(1, T0), &usual.config);
+        assert_eq!(message.urgent, Urgent::No);
+        assert_eq!(message.title, "Person at Front gate");
     }
 
     #[test]
@@ -1217,7 +1266,7 @@ mod tests {
         let told = look(190, State::Connecting);
         assert_eq!(told[0].title, "Front gate is not being recorded");
         assert_eq!(told[0].text, "no route to host");
-        assert!(told[0].urgent);
+        assert_eq!(told[0].urgent, Urgent::Yes);
         assert_eq!(look(200, State::Waiting), []);
         assert_eq!(
             look(210, State::Recording)[0].title,
@@ -1263,10 +1312,12 @@ mod tests {
         ];
         let count = |rule: &str, check: bool| {
             let config = config(rule, false);
-            rehearse(&config.notify[0], &events, check).len()
+            rehearse(&config.notify[0], &events, &config.cameras, check).len()
         };
         assert_eq!(count("", true), 3, "one each minute, without doubts");
         assert_eq!(count("cameras = [\"yard\"]", true), 1);
+        assert_eq!(count("groups = [\"Inside\"]", true), 2, "the gate");
+        assert_eq!(count("groups = [\"Gone\"]", true), 0, "not all of them");
         assert_eq!(count("pause_s = 0\nchecked = false", true), 5);
         assert_eq!(count("pause_s = 0", false), 5, "nobody has checked");
         assert_eq!(count("objects = [\"car\"]", true), 0);

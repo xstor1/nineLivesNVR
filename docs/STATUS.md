@@ -590,6 +590,9 @@ whether an address is missing.
 
 On 25 December 2026 the bell of a camera and what else it notices itself were added, as events that can start an automation. The bell
 is a program that behaves like a camera. **Not tested:** a real doorbell.
+A rule can be about a group of cameras and send its events as an alarm, with the highest priority of ntfy (26 December 2026). Tried with tests and on
+the page with an imitated server, light, dark and on the width of a phone. **Not tested:** how a real phone rings.
+
 A rule for messages can choose which bookmarks it tells about. Tried with tests and on the page with an imitated server, not with a
 real phone.
 

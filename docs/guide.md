@@ -276,6 +276,13 @@ stays silent while children play in it. The menu shows *At home* or *Away* at th
 press it to switch. What began before you pressed *Away* is left out, so you may still walk past the cameras. It is the same
 for everybody who uses this installation.
 
+**An alarm while nobody is there.** Under *Settings*, *Notifications*, press *Add alarm*: people, *When away* and *As an alarm* are chosen already.
+Choose a group of cameras, such as those inside the house, and it holds for every camera that is in this group now or later.
+Groups are made in *Camera setup*. Such a message begins with *Alarm:* and has the highest priority of ntfy, with which an
+Android phone vibrates for longer; in the settings of the app you can allow this priority to ring in Do Not Disturb as well.
+With *Wait for the second check* a cat taken for a person wakes nobody, but the message can come up to a minute later. It is a message, not an
+alarm system: without internet or power it does not come.
+
 It can also switch **by itself**, under *Home and away* on the same page of settings:
 
 - *By phones*: open this page on each phone in the Wi-Fi at home, enter whose it is and press *Add this device*. Away begins
@@ -327,7 +334,7 @@ seen in the meantime is in *Events* but not sent later.
 A rule can also send JSON to any address instead:
 
 ```json
-{ "title": "…", "text": "…", "link": "…", "picture": "JPEG in Base64 or null", "event": { }, "bookmark": null, "trouble": null, "day": null }
+{ "title": "…", "text": "…", "link": "…", "alarm": false, "picture": "JPEG in Base64 or null", "event": { }, "bookmark": null, "trouble": null, "day": null }
 ```
 
 ## Who may see what

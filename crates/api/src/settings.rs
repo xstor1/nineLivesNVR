@@ -208,6 +208,8 @@ pub async fn arrange(
 pub struct Group {
     name: String,
     cameras: Vec<String>,
+    /// Its name until now, if it gets another one.
+    was: Option<String>,
 }
 
 pub async fn group(
@@ -215,12 +217,40 @@ pub async fn group(
     headers: HeaderMap,
     Json(groups): Json<Vec<Group>>,
 ) -> Result<Json<Value>, Refusal> {
+    let stays = |name: &String| {
+        let same = |g: &Group| g.name.trim() == name || g.was.as_ref() == Some(name);
+        groups.iter().any(same)
+    };
+    let config = app.config();
+    let known = |name: &&String| config.cameras.iter().any(|c| c.groups.contains(name));
+    for rule in &config.notify {
+        if let Some(gone) = rule.groups.iter().filter(known).find(|g| !stays(g)) {
+            let name = &rule.name;
+            return Err(refuse(&format!(
+                "the message {name:?} is about the group {gone:?}; change that message first"
+            )));
+        }
+    }
+    let renamed: Vec<_> = (groups.iter())
+        .filter_map(|g| Some((g.was.clone()?, g.name.trim().to_owned())))
+        .filter(|(was, name)| was != name && config.notify.iter().any(|r| r.groups.contains(was)))
+        .collect();
     let groups: Vec<_> = groups.into_iter().map(|g| (g.name, g.cameras)).collect();
     let group = move |s: &mut Settings| {
         s.group(&groups);
         Ok(())
     };
-    change(&app, &headers, "the groups were changed", group).await
+    let answer = change(&app, &headers, "the groups were changed", group).await?;
+    if !renamed.is_empty() {
+        let follow = move |g: &mut General| {
+            for (was, name) in &renamed {
+                g.rename_group(was, name)?;
+            }
+            Ok(())
+        };
+        let Json(_) = change_general(&app, &headers, "messages follow a group", follow).await?;
+    }
+    Ok(answer)
 }
 
 #[derive(Deserialize)]

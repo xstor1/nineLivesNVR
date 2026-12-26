@@ -4,11 +4,11 @@
   import type { Bookmark } from "./bookmarks.ts";
   import { eventLink, kindsOf, nameOf, type ObjectName, OBJECTS, zonesBefore } from "./events.ts";
   import { type Rehearsal, rehearsalText } from "./home.ts";
-  import { formOfRule, patchOfRule, type Rule, type RuleForm, secretTopic, summary, trialOfRule, WHEN, wordsToChoose, wrongInRule } from "./messages.ts";
+  import { formOfAlarm, formOfRule, isAboutNothing, patchOfRule, type Rule, type RuleForm, secretTopic, summary, trialOfRule, WHEN, wordsToChoose, wrongInRule } from "./messages.ts";
   import { time } from "./now.svelte.ts";
   import { OWN_EVENTS } from "./own.ts";
   import type { General } from "./settings.ts";
-  import { getSetup, rehearse, removeRule, saveRule, sendDay, sentence, tryRule } from "./setup.ts";
+  import { getSetup, groupsOf, rehearse, removeRule, saveRule, sendDay, sentence, tryRule } from "./setup.ts";
   import Switch from "./Switch.svelte";
   import { moment } from "./time.ts";
 
@@ -31,6 +31,7 @@
 
   const place = { web: location.origin, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone };
   const zones = $derived([...new Set(overview.cameras.flatMap((c) => c.detect?.zones ?? []))].sort());
+  const groups = $derived(groupsOf(overview.cameras).map((g) => g.name));
   const titleOf = (name: string) => overview.cameras.find((c) => c.name === name)?.title ?? name;
   const manyOf = (o: ObjectName) => OBJECTS[o][1];
   const before = $derived(formOfRule(general.messages.find((r) => r.name === editing)));
@@ -68,9 +69,9 @@
     };
   }
 
-  function start(rule?: Rule) {
+  function start(rule?: Rule, empty = formOfRule) {
     [editing, problem, trial] = [rule?.name, "", undefined];
-    form = formOfRule(rule);
+    form = rule ? formOfRule(rule) : empty();
     void ask();
     if (!rule) form.url = `https://ntfy.sh/${secretTopic(crypto.getRandomValues(new Uint8Array(20)))}`;
   }
@@ -124,7 +125,7 @@
         <button class={["button", on && "main"]} type="button" aria-pressed={on} onclick={() => pick(name)}>{title}</button>
       {/each}
     </div>
-    {#if !chosen.length}<span class="small mute">{none}</span>{/if}
+    {#if none && !chosen.length}<span class="small mute">{none}</span>{/if}
   </div>
 {/snippet}
 
@@ -148,7 +149,17 @@
 {/snippet}
 
 {#snippet cameras(f: RuleForm)}
-  {@render chips("Cameras", overview.cameras.map((c) => [c.name, c.title]), f.cameras, (c) => (f.cameras = toggled(f.cameras, c)), "All cameras.")}
+  {const all = $derived([...new Set([...groups, ...f.groups])])}
+  {#if all.length}
+    {@render chips("Groups of cameras", all.map((g) => [g, g]), f.groups, (g) => (f.groups = toggled(f.groups, g)), "")}
+  {/if}
+  {@render chips(
+    f.groups.length ? "And these cameras" : "Cameras",
+    overview.cameras.map((c) => [c.name, c.title]),
+    f.cameras,
+    (c) => (f.cameras = toggled(f.cameras, c)),
+    f.groups.length ? "Only those in the group." : "All cameras.",
+  )}
 {/snippet}
 
 {#snippet when(f: RuleForm)}
@@ -250,6 +261,16 @@
           <Switch on={f.checked} label="Wait for the second check" onchange={(on) => (f.checked = on)} />
         </div>
       {/if}
+      <div class="line">
+        <div>
+          As an alarm
+          <span class="small mute"
+            >With the highest priority: the phone vibrates for longer. On Android it can ring in Do Not Disturb too, if you allow that for this priority in the
+            settings of ntfy.</span
+          >
+        </div>
+        <Switch on={f.alarm} label="As an alarm" onchange={(on) => (f.alarm = on)} />
+      </div>
       {@render rest(f)}
       {#if past}
         {const said = $derived(rehearsalText(past, f.when, time.now, titleOf))}
@@ -328,7 +349,10 @@
   <section class="card">
     <div class="title">
       <h2>Messages</h2>
-      <button class="button main" type="button" onclick={() => start()}>Add</button>
+      <div class="row">
+        <button class="button" type="button" onclick={() => start(undefined, formOfAlarm)}>Add alarm</button>
+        <button class="button main" type="button" onclick={() => start()}>Add</button>
+      </div>
     </div>
     {#if general.messages.length}
       <ul>
@@ -338,6 +362,7 @@
             <div class="about">
               <b>{r.name}</b>
               <span class="small mute">{summary(r, titleOf, manyOf)}</span>
+              {#if isAboutNothing(r, overview.cameras)}<span class="small red">None of its cameras is in use, so it stays silent. Change it.</span>{/if}
               {#if trial?.name === r.name}
                 <span class={["small", trial.failed && "red"]} role="status">{trial.text}</span>
               {:else if last?.error}

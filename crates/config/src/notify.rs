@@ -8,7 +8,7 @@ use rustls_pki_types::pem::PemObject;
 use serde::Deserialize;
 use url::Url;
 
-use crate::{Object, Secret};
+use crate::{Camera, Object, Secret};
 
 /// How a message looks for the server that gets it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
@@ -51,6 +51,9 @@ pub struct Notify {
     /// Empty lists do not limit anything.
     #[serde(default)]
     pub cameras: Vec<String>,
+    /// Also all cameras in these groups, whichever those are at that time.
+    #[serde(default)]
+    pub groups: Vec<String>,
     #[serde(default)]
     pub objects: Vec<Object>,
     #[serde(default)]
@@ -77,6 +80,9 @@ pub struct Notify {
     pub pause_s: f64,
     #[serde(default = "crate::default_true")]
     pub picture: bool,
+    /// Events are sent with the highest priority, so that nobody misses them.
+    #[serde(default)]
+    pub alarm: bool,
     /// Also when another program marks a moment, such as a doorbell. Of all that is
     /// about events only the cameras, the hours, the pause and the picture count.
     #[serde(default)]
@@ -121,6 +127,25 @@ pub(crate) fn web_address(text: &str) -> Option<Url> {
 }
 
 impl Notify {
+    /// Whether nothing limits it to some cameras. A group without cameras does: it must
+    /// not become all of them.
+    pub fn is_everywhere(&self) -> bool {
+        self.cameras.is_empty() && self.groups.is_empty()
+    }
+
+    /// The cameras it is about. Without any, see [`Notify::is_everywhere`].
+    pub fn chosen<'a>(&'a self, all: &'a [Camera]) -> Vec<&'a str> {
+        let grouped = all.iter().filter(|c| {
+            !self.cameras.contains(&c.name) && c.groups.iter().any(|g| self.groups.contains(g))
+        });
+        let named = self.cameras.iter().map(String::as_str);
+        named.chain(grouped.map(|c| c.name.as_str())).collect()
+    }
+
+    pub fn covers(&self, camera: &str, all: &[Camera]) -> bool {
+        self.is_everywhere() || self.chosen(all).contains(&camera)
+    }
+
     /// Whether the hours allow a message at this moment.
     pub fn awake(&self, time_ms: i64) -> bool {
         let of = |t: &Option<String>| t.as_deref().and_then(minutes);
@@ -216,6 +241,9 @@ impl Notify {
         }
         if TimeZone::get(&self.timezone).is_err() {
             wrong("timezone must be a name such as \"Europe/Prague\"");
+        }
+        if self.groups.iter().any(|g| g.trim().is_empty()) {
+            wrong("groups are names such as \"Inside\"");
         }
         if self.bookmark_texts.iter().any(|t| t.trim().is_empty()) {
             wrong("bookmark_texts are words such as \"Doorbell\"");
