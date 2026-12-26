@@ -234,6 +234,8 @@ struct Open {
     saved_ms: i64,
     began_ms: i64,
     sights: u32,
+    /// The zones in which it is, as they were told last.
+    inside: Vec<String>,
 }
 
 /// An event that has just ended and may go on.
@@ -308,6 +310,8 @@ struct Track {
     zones: Vec<String>,
     /// For each zone of the settings.
     presence: Vec<Presence>,
+    /// The names of those in which it is now.
+    inside: Vec<String>,
     history: VecDeque<Point>,
     open: Option<Open>,
     /// Its event that ended because it stood still.
@@ -336,6 +340,7 @@ impl Track {
             thumbnail_quality: 0.0,
             zones: Vec::new(),
             presence: Vec::new(),
+            inside: Vec::new(),
             history: VecDeque::new(),
             open: None,
             rested: None,
@@ -410,6 +415,7 @@ impl Track {
                 self.zones.push(zone.name.clone());
             }
         }
+        self.note_inside(settings);
         if self.open.is_none() {
             let old = |p: &Point| (point.time_ms - p.time_ms).abs() > HISTORY_MS;
             while self.history.len() >= HISTORY || self.history.front().is_some_and(old) {
@@ -419,12 +425,21 @@ impl Track {
         }
     }
 
+    fn note_inside(&mut self, settings: &CameraDetect) {
+        let zones = settings.zones.iter().zip(&self.presence);
+        let now = zones.filter(|(_, p)| p.counted).map(|(zone, _)| &zone.name);
+        if !now.clone().eq(&self.inside) {
+            self.inside = now.cloned().collect();
+        }
+    }
+
     /// After an event only something new makes another one.
     fn rest(&mut self) {
         self.has_moved = false;
         self.thumbnail_quality = 0.0;
         self.best.score = 0.0;
         self.zones.clear();
+        self.inside.clear();
         for p in &mut self.presence {
             p.counted = false;
         }
@@ -615,13 +630,13 @@ impl Tracker {
                 .take()
                 .filter(|r| r.kind != VEHICLE && r.short() && at.mono_ms - r.last_ms <= RESTED_MS);
             if let Some(rested) = rested {
-                resume(&mut self.tracks[i], rested, at, result);
+                resume(&mut self.tracks[i], rested, at, &self.settings, result);
                 continue;
             }
             let track = &self.tracks[i];
             if let Some(l) = self.left.iter().position(|l| track.continues(l)) {
                 let left = self.left.swap_remove(l);
-                resume(&mut self.tracks[i], left, at, result);
+                resume(&mut self.tracks[i], left, at, &self.settings, result);
                 continue;
             }
             if !track.has_moved {
@@ -674,7 +689,9 @@ impl Tracker {
                 saved_ms: at.mono_ms,
                 began_ms: at.mono_ms,
                 sights: 1,
+                inside: Vec::new(),
             });
+            tell_inside(track, result);
         }
     }
 
@@ -774,18 +791,36 @@ fn continue_event(track: &mut Track, d: &Detection, at: Taken, result: &mut Upda
         open.sights += 1;
         result.sights.push((event.id, Some(d.area)));
     }
+    tell_inside(track, result);
+}
+
+/// Where it stands is told as soon as it is somewhere else.
+fn tell_inside(track: &mut Track, result: &mut Update) {
+    let Some(open) = &mut track.open else { return };
+    if open.inside != track.inside {
+        open.inside.clone_from(&track.inside);
+        let inside = Change::Inside(open.event.id, open.inside.clone());
+        result.changes.push(inside);
+    }
 }
 
 /// Returns what was open, for the case that the object comes back.
 fn end(track: &mut Track, result: &mut Update) -> Option<Open> {
     let mut open = track.open.take()?;
     open.event.end_ms = Some(open.event.last_ms);
+    // With its end it is nowhere any more.
+    open.inside.clear();
     result.changes.push(Change::Event(open.event.clone()));
     Some(open)
 }
 
 /// The same object is back, so its event goes on.
-fn resume(track: &mut Track, left: Left, at: Taken, result: &mut Update) {
+fn resume(track: &mut Track, left: Left, at: Taken, settings: &CameraDetect, result: &mut Update) {
+    // Whoever had stayed long enough does not have to do it again.
+    for (zone, p) in settings.zones.iter().zip(&mut track.presence) {
+        p.counted |= p.inside && left.inside.contains(&zone.name);
+    }
+    track.note_inside(settings);
     let mut open = left.open;
     for (votes, before) in track.votes.iter_mut().zip(left.votes) {
         *votes += before;
@@ -825,6 +860,7 @@ fn resume(track: &mut Track, left: Left, at: Taken, result: &mut Update) {
     open.began_ms = at.mono_ms;
     open.sights = 1;
     track.open = Some(open);
+    tell_inside(track, result);
 }
 
 fn remember(places: &mut VecDeque<Place>, track: &Track, at: Taken) {
@@ -887,6 +923,8 @@ mod tests {
         thumbnails: Vec<i64>,
         /// When a picture was kept for searching, and whether of the scene.
         sights: Vec<(i64, bool)>,
+        /// Where each event is, whenever that was told.
+        inside: Vec<(i64, i64, Vec<String>)>,
     }
 
     impl Bench {
@@ -899,6 +937,7 @@ mod tests {
                 points: vec![],
                 thumbnails: vec![],
                 sights: vec![],
+                inside: vec![],
             }
         }
         fn step(&mut self, detections: &[Detection]) {
@@ -919,6 +958,7 @@ mod tests {
                 match change {
                     Change::Event(e) => drop(self.events.insert(e.id, e)),
                     Change::Point(id, p) => self.points.push((id, p)),
+                    Change::Inside(id, zones) => self.inside.push((self.ms, id, zones)),
                     Change::Thumbnail(..)
                     | Change::Picture(..)
                     | Change::Sight(..)
@@ -1384,6 +1424,81 @@ mod tests {
         // Elsewhere it is somebody else.
         stand(&mut b, 0.7, 20);
         assert_eq!(b.events.len(), 2);
+    }
+
+    #[test]
+    fn it_is_told_in_which_zones_somebody_is_now() {
+        let whole = |name: &str, from: f32, stay_s| Zone {
+            name: name.into(),
+            area: Polygon(vec![[from, 0.0], [1.0, 0.0], [1.0, 1.0], [from, 1.0]]),
+            stay_s,
+        };
+        let mut b = Bench::new(CameraDetect {
+            zones: vec![whole("yard", 0.4, 0.0), whole("bench", 0.6, 6.0)],
+            ..settings()
+        });
+        let person = |x: f32| [see(Object::Person, 0.8, x, 0.4)];
+        let stand = |b: &mut Bench, x: f32, pictures: i32| {
+            for i in 0..pictures {
+                b.step(&person(x + (i % 10) as f32 * 0.004));
+            }
+        };
+        let told = |b: &mut Bench| -> Vec<String> {
+            let told = std::mem::take(&mut b.inside);
+            told.into_iter()
+                .map(|(_, _, zones)| zones.join(" "))
+                .collect()
+        };
+        // The feet are 0.05 further to the right.
+        for i in 0..14 {
+            b.step(&person(0.1 + i as f32 * 0.02));
+        }
+        assert_eq!(told(&mut b), ["yard"]);
+        // To and fro over the edge within a second is no coming and going.
+        for x in [0.34, 0.36, 0.34, 0.36] {
+            b.step(&person(x));
+        }
+        assert!(told(&mut b).is_empty());
+        for i in 0..15 {
+            b.step(&person(0.36 + i as f32 * 0.02));
+        }
+        stand(&mut b, 0.64, 40);
+        assert_eq!(told(&mut b), ["yard bench"]);
+        for i in 0..20 {
+            b.step(&person(0.62 - i as f32 * 0.025));
+        }
+        stand(&mut b, 0.14, 10);
+        assert_eq!(told(&mut b), ["yard", ""]);
+        assert_eq!(b.events.len(), 1);
+
+        // It ends without a word about the zone, because the end says it. Once it is back,
+        // its place is told anew.
+        for i in 0..15 {
+            b.step(&person(0.14 + i as f32 * 0.02));
+        }
+        // Entering again counts after a second.
+        assert!(told(&mut b).is_empty());
+        stand(&mut b, 0.42, 5);
+        assert_eq!(told(&mut b), ["yard"]);
+        b.quiet(5);
+        assert!(b.events[&1].end_ms.is_some() && told(&mut b).is_empty());
+        stand(&mut b, 0.42, 20);
+        assert_eq!((b.events.len(), b.events[&1].end_ms), (1, None));
+        assert_eq!(told(&mut b), ["yard"]);
+
+        // Who was on the bench for long enough and is hidden for a moment does not have to
+        // stay so long again.
+        for i in 0..12 {
+            b.step(&person(0.42 + i as f32 * 0.02));
+        }
+        stand(&mut b, 0.64, 40);
+        assert_eq!(told(&mut b), ["yard bench"]);
+        b.quiet(5);
+        assert!(b.events[&1].end_ms.is_some());
+        stand(&mut b, 0.64, 20);
+        assert_eq!((b.events.len(), b.events[&1].end_ms), (1, None));
+        assert_eq!(told(&mut b), ["yard bench"]);
+        assert_eq!(b.events[&1].zones.last().unwrap(), "bench");
     }
 
     #[test]

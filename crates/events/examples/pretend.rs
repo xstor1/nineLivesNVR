@@ -3,14 +3,17 @@
 //! `pretend EVENTS_DB` makes an empty database, `pretend EVENTS_DB CAMERA MS_AGO TEXT PICTURE`
 //! adds a person with a description. For what comes one after the other:
 //! `EVENTS_DB begin CAMERA PICTURE [OBJECT]` tells the number of a new event, `EVENTS_DB enter ID ZONE`
-//! lets it go into a zone, `EVENTS_DB kind ID OBJECT` makes something else of it,
+//! lets it go into a zone, `EVENTS_DB inside ID ZONE…` tells in which it is now, `EVENTS_DB kind ID OBJECT` makes something else of it,
+//! `EVENTS_DB runs CAMERA…` says that these are analysed for the next hour,
 //! `EVENTS_DB back ID` lets it go on after its end, and `EVENTS_DB say ID TEXT yes|no` ends and describes it.
 
 use std::error::Error;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use config::Object;
-use events::{Area, Change, Description, Event, Events, Recognised};
+use events::{
+    AnalyzerStatus, Area, Change, Description, DetectState, DetectStatus, Event, Events, Recognised,
+};
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
@@ -29,6 +32,23 @@ fn main() -> Result<(), Box<dyn Error>> {
             (camera, "0", None, picture)
         }
         ["enter", id, zone] => return change(id, &|e| e.zones.push(zone.into())),
+        ["runs", ref cameras @ ..] => {
+            let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
+            let analyzer = AnalyzerStatus {
+                heartbeat_ms: i64::try_from(now)? + 3_600_000,
+                ..AnalyzerStatus::default()
+            };
+            let running = DetectStatus {
+                state: DetectState::Running,
+                ..DetectStatus::default()
+            };
+            let cameras = cameras.iter().map(|&c| (c.into(), running.clone()));
+            return Ok(db.save_status(&analyzer, &cameras.collect::<Vec<_>>())?);
+        }
+        ["inside", id, ref zones @ ..] => {
+            let zones = zones.iter().map(|&zone| zone.into()).collect();
+            return Ok(db.apply(&[Change::Inside(id.parse()?, zones)])?);
+        }
         ["kind", id, name] => {
             let object = Object::from_name(name).ok_or("no such object")?;
             return change(id, &|e| e.object = object);

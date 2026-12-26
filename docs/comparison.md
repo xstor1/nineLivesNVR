@@ -10,7 +10,7 @@ something is wrong or has changed, please [tell us](https://github.com/xstor1/ni
   Hailo, Apple, Rockchip and others. Ninelives detects on NVIDIA only.
 - **You want something proven.** Frigate has had years and many users. Ninelives has run in one home since 23 December 2026.
 - **You want [Home Assistant](https://docs.frigate.video/integrations/home-assistant) at the centre.** Frigate has an
-  integration of its own with cameras, recordings and switches. Ninelives offers only sensors, pictures and the words about an event over MQTT, and one automation that sends messages.
+  integration of its own with cameras, recordings and switches. Ninelives offers only sensors, also for zones, pictures and the words about an event over MQTT, and one automation that sends messages.
 - **You want to talk through the camera**, or a live view with [almost no delay](https://docs.frigate.video/configuration/live)
   over WebRTC.
 - **You need one of the things in the last table.**
@@ -68,6 +68,8 @@ repository, so anybody can repeat it.
 | [Following with a camera that turns](https://docs.frigate.video/configuration/autotracking) | turning by hand and saved positions exist |
 | Parcels, [species of birds](https://docs.frigate.video/configuration/bird_classification), [classes of your own](https://docs.frigate.video/configuration/custom_classification/object_classification), and [more kinds of objects](https://docs.frigate.video/configuration/objects) | 13 kinds here. Trucks are a kind of their own; Frigate calls them cars by default |
 | [Reports for any time](https://docs.frigate.video/configuration/genai/genai_review) about what happened, and a judgement of how suspicious it is | up to four things worth knowing, after you were away or for any time up to eight days, also for single cameras. No text about it, and no judgement |
+| [Speed of what drives through a zone](https://docs.frigate.video/configuration/zones), estimated from distances that you measure | |
+| Parked cars and who stands still in the numbers of a zone | they count while they move and for a minute after that |
 | [Profiles](https://docs.frigate.video/configuration/profiles) that change detection and recording | home and away exist for messages. They switch by themselves, by phones in the network or by a plan; Frigate [leaves that](https://docs.frigate.video/configuration/profiles) to other programs |
 | [One picture of all cameras](https://docs.frigate.video/configuration/birdseye) as a stream for others | a page with all cameras exists |
 | Page in other languages | English |

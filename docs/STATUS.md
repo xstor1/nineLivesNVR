@@ -543,6 +543,10 @@ On 25 December 2026 a ready-made automation was added, `home-assistant/message.y
 The same trial imports it and an imitated phone gets the messages: with the right picture, completed by the description, only for a zone, and taken back after a false
 alarm. So that a zone can be waited for, MQTT now also tells when somebody comes into one, and when something turns out to be of another kind. **Not tested:** a real phone, and importing it by its address on the page.
 
+On 26 December 2026 sensors for zones were added, such as *Person in Yard*. They were tried in the same way, with invented events, and the tracker with invented
+ways. At the same time a mistake was corrected: after a start of `nvr api`, whoever was in front of a camera already was not counted. **Not tested:** zones
+of a real camera, and a light.
+
 It can now show live video, too. Home Assistant takes the address, plays a test picture that go2rtc makes, and records it,
 in H.264 and in H.265 with sound.
 `ffmpeg` read both streams of a simulated 4K camera. Ten programs at once with the large stream needed 1 % of a processor and

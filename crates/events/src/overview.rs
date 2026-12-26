@@ -18,7 +18,7 @@ pub struct Mark {
     pub sure: bool,
 }
 
-fn object(name: &str) -> Result<Object> {
+pub(crate) fn object(name: &str) -> Result<Object> {
     Object::from_name(name)
         .ok_or_else(|| Error::InvalidParameterName(format!("unknown object {name:?}")))
 }

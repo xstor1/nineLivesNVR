@@ -15,6 +15,7 @@ mod people;
 mod recognised;
 mod search;
 mod status;
+mod there;
 mod watched;
 
 use std::path::Path;
@@ -41,6 +42,7 @@ pub use status::{
     AnalyzerStatus, DescribeStatus, DetectState, DetectStatus, Histogram, RecogniseStatus,
     SearchStatus,
 };
+pub use there::There;
 pub use watched::{Known, Span};
 
 const MIGRATIONS: &[&str] = &[
@@ -189,6 +191,13 @@ const MIGRATIONS: &[&str] = &[
     CREATE TABLE figured (event INTEGER PRIMARY KEY);
     CREATE TABLE figure_model (name TEXT NOT NULL);
 ",
+    // Where something is now. The zones of an event are those in which it has been.
+    "
+    CREATE TABLE inside (
+        event INTEGER PRIMARY KEY,
+        zones TEXT NOT NULL
+    );
+",
 ];
 
 /// Left, top, width and height relative to the picture, from 0 to 1.
@@ -250,6 +259,8 @@ pub enum Change {
     /// A new event or a new state of a known one.
     Event(Event),
     Point(i64, Point),
+    /// The zones in which it is now, all of them.
+    Inside(i64, Vec<String>),
     Thumbnail(i64, Vec<u8>),
     /// A JPEG for searching, of the object or of the whole scene (`true`).
     Picture(i64, bool, Vec<u8>),
@@ -486,6 +497,7 @@ impl Events {
 
     /// Ends events that a crash or a power failure left open.
     pub fn end_unfinished(&self) -> Result<usize> {
+        self.conn.execute("DELETE FROM inside", [])?;
         let sql = "UPDATE event SET end_ms = last_ms WHERE end_ms IS NULL";
         self.conn.execute(sql, [])
     }
@@ -531,8 +543,11 @@ impl Events {
                         // It goes on after all, so it is looked at once more.
                         let sql = "UPDATE look SET ended = 0 WHERE event = ? AND ended";
                         tx.prepare_cached(sql)?.execute([e.id])?;
+                    } else {
+                        there::forget(&tx, e.id)?;
                     }
                 }
+                Change::Inside(event, zones) => there::save(&tx, *event, zones)?,
                 Change::Point(event, p) => {
                     let a = p.area;
                     tx.prepare_cached("INSERT OR REPLACE INTO point VALUES (?,?,?,?,?,?,?)")?
