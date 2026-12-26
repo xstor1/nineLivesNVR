@@ -3,7 +3,7 @@
 # install.sh, Docker and systemd. Needs only bash and git. Linux only.
 #
 # What `part` sets is used by install.sh, which shellcheck cannot see here.
-# shellcheck disable=SC2030,SC2031,SC2034
+# shellcheck disable=SC2016,SC2030,SC2031,SC2034
 set -Eeuo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
