@@ -3149,6 +3149,163 @@ mod tests {
         assert_eq!(ask(bell, "GET", "/api/cameras", json!(null)).await.0, 401);
     }
 
+    fn described_interface() -> String {
+        let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/api.md");
+        std::fs::read_to_string(file).unwrap()
+    }
+
+    #[test]
+    fn the_description_of_the_interface_names_every_address() {
+        let same = |path: &str| {
+            let path = path.split('?').next().unwrap_or_default();
+            path.replace("{camera}", "NAME")
+                .replace("{file}", "FILE")
+                .replace("{id}", "ID")
+        };
+        let source = include_str!("lib.rs");
+        let source = source.split("#[cfg(test)]").next().unwrap();
+        let routes = source.split(".route(").skip(1);
+        let real: std::collections::BTreeSet<_> = routes
+            .filter(|route| route.contains("get("))
+            .map(|route| same(route.split('"').nth(1).unwrap()))
+            // No key may read the settings, and the others are for browsers.
+            .filter(|path| !path.starts_with("/api/settings/") && !path.contains("{*"))
+            .filter(|path| path != "/manifest.webmanifest")
+            .collect();
+        assert!(real.len() > 20, "{real:?}");
+        let text = described_interface();
+        let told: std::collections::BTreeSet<_> = text
+            .split(|c: char| c.is_whitespace() || "`(),\"".contains(c))
+            .filter(|word| word.starts_with("/api/") || *word == "/metrics")
+            .map(same)
+            .collect();
+        assert_eq!(told, real);
+    }
+
+    /// Everything that is shown has to be there and of the same kind.
+    fn is_like(shown: &serde_json::Value, real: &serde_json::Value, place: &str) {
+        use serde_json::Value::{Array, Null, Object};
+        match (shown, real) {
+            (Object(shown), Object(real)) => {
+                for (key, value) in shown {
+                    let there = real.get(key);
+                    let there = there.unwrap_or_else(|| panic!("{place} has no {key}: {real:?}"));
+                    is_like(value, there, &format!("{place}.{key}"));
+                }
+            }
+            (Array(shown), Array(real)) => {
+                // Lists of words may be empty.
+                for shown in shown.iter().filter(|s| s.is_object() || s.is_array()) {
+                    let first = real.first();
+                    let first = first.unwrap_or_else(|| panic!("{place} is empty"));
+                    is_like(shown, first, place);
+                }
+            }
+            (Null, _) | (_, Null) => {}
+            (shown, real) => {
+                let same = std::mem::discriminant(shown) == std::mem::discriminant(real);
+                assert!(same, "{place}: {shown} but {real}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn answers_are_as_described() {
+        let more = "[detect]\nobjects=['person']\n[[api.user]]\nname='eva'\npassword_hash=";
+        let hash = hash_password("pw").unwrap();
+        let f = Fixture::build("exports='{root}/exports'", &format!("{more}'{hash}'"));
+        add_events(&f);
+        let mut db = Events::open(&f.dir.path().join("events.db")).unwrap();
+        let (text, confirmed) = ("A man.".into(), true);
+        let description = events::Description { text, confirmed };
+        db.described(3, Some(&description), None).unwrap();
+        let mut places = events::Places::default();
+        let (x, y, w, h) = (0.0, 0.0, 1.0, 1.0);
+        places.add(&events::Area { x, y, w, h });
+        let (camera, time_ms) = ("cam".to_owned(), T0);
+        let moved = events::Movement {
+            camera,
+            time_ms,
+            places,
+        };
+        db.apply(&[events::Change::Movement(moved)]).unwrap();
+        let mut people = events::People::open(&f.app.config().storage.known_db()).unwrap();
+        people.add("Eva").unwrap();
+        people.name_plate("1AB2345", "Eva's car").unwrap();
+        let kept = json!({ "camera": "cam", "title": "Gate", "start_ms": T0, "end_ms": T0 + 1 });
+        let exports = f.dir.path().join("exports");
+        std::fs::write(exports.join("one.json"), kept.to_string()).unwrap();
+        std::fs::write(exports.join("one.mp4"), "video").unwrap();
+        let mut index = Index::open(&f.app.config().storage.recorder_db()).unwrap();
+        // Something that did not arrive.
+        let broken = Segment {
+            camera: "cam".into(),
+            start_ms: T0 + 10_000,
+            duration_ms: 10_000,
+            media_duration: 900_000,
+            bytes: 1000,
+            init_len: 100,
+            key: true,
+            done: true,
+            lost_packets: 1,
+            ..Segment::default()
+        };
+        index.save([&broken]).unwrap();
+
+        let cookie = f.app.logins.open("eva").unwrap();
+        let cookie = [
+            ("content-type", "application/json"),
+            ("cookie", cookie.split(';').next().unwrap()),
+        ];
+        let wanted = json!({ "name": "wall", "reads": true }).to_string();
+        let made = f.send("POST", "/api/settings/keys", &cookie, &wanted).await;
+        let made: serde_json::Value = serde_json::from_str(&made.body).unwrap();
+        let key = format!("Bearer {}", made["key"].as_str().unwrap());
+        let key = [
+            ("content-type", "application/json"),
+            ("authorization", &key),
+        ];
+        let mark = json!({ "camera": "cam", "text": "Bell" }).to_string();
+        f.send("POST", "/api/bookmarks", &key, mark).await;
+
+        let mut compared = 0;
+        for part in described_interface().split("\n### `GET ").skip(1) {
+            let (path, rest) = part.split_once('`').unwrap();
+            let Some(shown) = rest.split("```json\n").nth(1) else {
+                continue;
+            };
+            let shown = shown.split("\n```").next().unwrap();
+            let shown = serde_json::from_str(shown).unwrap_or_else(|e| panic!("{path}: {e}"));
+            let real = [
+                ("NAME", "cam"),
+                ("ID", "3"),
+                ("from=…", &format!("from={T0}")),
+                ("to=…", &format!("to={}", T0 + 60_000)),
+                ("step=…", "step=1000"),
+                ("=…", "=0.5"),
+            ];
+            let uri = real
+                .iter()
+                .fold(path.to_owned(), |p, r| p.replace(r.0, r.1));
+            // Only with more than one page there is a next one.
+            let uri = if uri == "/api/events" {
+                "/api/events?limit=1".into()
+            } else {
+                uri
+            };
+            let answer = f.send("GET", &uri, &key, "").await;
+            assert_eq!(answer.status, StatusCode::OK, "{uri}: {}", answer.body);
+            let answer = serde_json::from_str(&answer.body).unwrap();
+            is_like(&shown, &answer, path);
+            compared += 1;
+        }
+        assert_eq!(compared, 9);
+        for path in ["/api/settings", "/api/settings/cameras"] {
+            let refused = f.send("GET", path, &key, "").await.status;
+            assert_eq!(refused, StatusCode::FORBIDDEN);
+        }
+    }
+
     #[tokio::test]
     async fn damaged_bookmarks_do_not_stop_a_bell() {
         let f = Fixture::new("");

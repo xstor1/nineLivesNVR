@@ -80,7 +80,7 @@ them. Cameras are added on the page: enter the address and the login, and *Find 
 
 ![Playback with the time bar](docs/images/playback.jpg)
 
-How to use and set all of it: [docs/guide.md](docs/guide.md).
+How to use and set all of it: [docs/guide.md](docs/guide.md). For other programs: [docs/api.md](docs/api.md).
 
 ## Why another one
 
