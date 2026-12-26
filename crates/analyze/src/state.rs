@@ -2,11 +2,13 @@
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::time::{Duration, Instant};
 
 use events::{AnalyzerStatus, DetectStatus, Movement, PART_MS, Places, Span};
 
 use crate::queue::lock;
+use crate::thumbnail::Raw;
 
 /// Since when a thread has been waiting for the graphics card. A card or driver
 /// that hangs never returns from a call, which only another thread can notice.
@@ -94,6 +96,8 @@ pub struct CameraState {
     /// When somebody looked, and when something moved.
     times: Mutex<[Times; 2]>,
     movement: Mutex<Moved>,
+    /// Somebody waits for the next picture.
+    asked: Mutex<Option<SyncSender<Raw>>>,
 }
 
 impl CameraState {
@@ -105,7 +109,18 @@ impl CameraState {
             busy: Busy::default(),
             times: Mutex::default(),
             movement: Mutex::default(),
+            asked: Mutex::default(),
         }
+    }
+    /// Where the next picture will come.
+    pub fn ask(&self) -> Receiver<Raw> {
+        let (there, here) = sync_channel(1);
+        *lock(&self.asked) = Some(there);
+        here
+    }
+    /// Who waits for a picture. Each question is told once.
+    pub fn asked(&self) -> Option<SyncSender<Raw>> {
+        lock(&self.asked).take()
     }
     /// A picture taken at this time was looked at.
     pub fn watched(&self, at: i64, motion: bool) {

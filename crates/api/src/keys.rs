@@ -9,6 +9,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, Method, StatusCode, header};
+use base64::Engine;
+use base64::prelude::BASE64_STANDARD;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tracing::{info, warn};
@@ -85,13 +87,21 @@ fn prefix() -> String {
     format!("{}_", config::APP_NAME)
 }
 
-/// Other things that stand in this place, such as what a proxy for logins adds, are
-/// not ours.
-fn sent(headers: &HeaderMap) -> Option<&str> {
+/// Many programs know only names and passwords, so a key may stand there as the
+/// password. Other things in this place, such as what a proxy for logins adds, are not
+/// ours.
+fn sent(headers: &HeaderMap) -> Option<String> {
     let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
-    let (scheme, key) = value.split_once(' ')?;
-    let key = key.trim();
-    (scheme.eq_ignore_ascii_case("bearer") && key.starts_with(&prefix())).then_some(key)
+    let (scheme, rest) = value.split_once(' ')?;
+    let key = match scheme.to_ascii_lowercase().as_str() {
+        "bearer" => rest.trim().to_owned(),
+        "basic" => {
+            let both = String::from_utf8(BASE64_STANDARD.decode(rest.trim()).ok()?).ok()?;
+            both.split_once(':')?.1.to_owned()
+        }
+        _ => return None,
+    };
+    key.starts_with(&prefix()).then_some(key)
 }
 
 impl Keys {
@@ -119,7 +129,7 @@ impl Keys {
         let Some(key) = sent(headers) else {
             return Sent::Nothing;
         };
-        let digest = digest(key);
+        let digest = digest(&key);
         let list = self.list();
         let known = list.keys.iter().find(|k| k.digest == digest);
         known.map_or(Sent::Unknown, |k| Sent::Known(k.clone()))

@@ -31,6 +31,8 @@ pub struct Message {
     pub link: Option<String>,
     /// Its number, to find a picture of it.
     pub event: Option<i64>,
+    /// If there is no such event, what this camera saw at that time is a picture, too.
+    pub scene: Option<(String, i64)>,
     /// A JPEG.
     pub picture: Option<Vec<u8>>,
     pub urgent: bool,
@@ -61,6 +63,7 @@ pub fn trial(rule: &Notify) -> Message {
         text: "This is a trial. Events will look like this.".into(),
         link: rule.web.clone(),
         event: None,
+        scene: None,
         picture: None,
         urgent: false,
         details: json!({}),
@@ -275,6 +278,7 @@ impl Rules {
                     text: text.to_owned(),
                     link: linked(rule, &link),
                     event: None,
+                    scene: None,
                     picture: None,
                     urgent: !over,
                     details: json!({ "trouble": { "camera": b.camera, "over": over } }),
@@ -472,6 +476,7 @@ fn about(rule: &Notify, event: &Event, config: &Config) -> Message {
             &format!("#camera/{}/{}", event.camera, event.start_ms),
         ),
         event: Some(event.id),
+        scene: None,
         picture: None,
         urgent: false,
         details: json!({ "event": details }),
@@ -516,6 +521,7 @@ fn rung(rule: &Notify, mark: &Bookmark, seen: Option<&Event>, config: &Config) -
         text,
         link: linked(rule, &format!("#camera/{}/{}", mark.camera, mark.start_ms)),
         event: seen.map(|e| e.id),
+        scene: Some((mark.camera.clone(), mark.start_ms)),
         picture: None,
         urgent: false,
         details: json!({ "bookmark": details }),
@@ -1176,6 +1182,7 @@ mod tests {
         let told = f.ring(later, ring("Doorbell", later));
         assert_eq!((told.len(), told[0].event), (1, None));
         assert!(!told[0].text.contains("Seen"), "{}", told[0].text);
+        assert_eq!(told[0].scene, Some(("gate".into(), later)));
     }
 
     #[test]

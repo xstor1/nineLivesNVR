@@ -197,6 +197,10 @@ impl Storage {
     pub fn questions_socket(&self) -> PathBuf {
         self.data.join("questions.sock")
     }
+    /// Where the analysis hands out pictures of the cameras.
+    pub fn pictures_socket(&self) -> PathBuf {
+        self.data.join("pictures.sock")
+    }
     /// How busy the computer was, written by the web server.
     pub fn system_history(&self) -> PathBuf {
         self.data.join("system.json")

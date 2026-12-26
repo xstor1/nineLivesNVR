@@ -261,8 +261,8 @@ curl http://SERVER:8080/api/bookmarks \
 The same text again within 30 seconds makes the bookmark longer instead of adding another one.
 
 **Tell your phone.** Switch on *Other programs* in a rule under *Settings → Notifications*, and a doorbell sends *Doorbell at
-Front gate*. If somebody was seen there within ten seconds, the message has the picture and, if it is known, the name. The
-cameras, the hours, the pause and *when away* of the rule count here, too. What a program reports more than ten minutes late is
+Front gate*. If somebody was seen there within ten seconds, the message has their picture and, if it is known, the name.
+Otherwise the picture shows what the camera saw at that moment. The cameras, the hours, the pause and *when away* of the rule count here, too. What a program reports more than ten minutes late is
 only marked, and what people mark on the page is not sent.
 
 A key only adds bookmarks. If you choose *Read as well*, it also reads what a person sees who may only watch, for example
@@ -283,6 +283,15 @@ rest_command:
 ```
 
 An automation then calls `rest_command.nvr_bookmark` with `camera: gate` and `text: Doorbell`.
+
+**A picture of a camera.** With a key that may read as well, `GET /api/cameras/gate/picture.jpg` answers with what the camera
+sees now. It is taken from the small stream that is watched for objects, so it costs next to nothing. `?at=` and a time in
+milliseconds since 1970 gives what was recorded then, sharp, from the large stream; the last five seconds are shown as now.
+`&size=` is the longer side in pixels, up to 1920. The detection has to run for it.
+
+To see a camera in Home Assistant, add the integration *Generic Camera* for each: *Still Image URL* is
+`http://SERVER:8080/api/cameras/gate/picture.jpg`, the username can be anything, and the password is the key. It shows single
+pictures, not the live video.
 
 ## Home Assistant and MQTT
 
