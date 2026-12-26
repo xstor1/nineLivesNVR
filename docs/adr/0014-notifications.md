@@ -59,6 +59,13 @@ in `mqtt.json` what it has sent and takes back what is not there any more. It do
 installation could use the same topic. Switching detection over MQTT, which Frigate can do, is left out
 until somebody needs it: it would be a way around the login.
 
+**Who is in a zone now is kept apart from the event** (added on 26 December 2026). The zones of an event are the way it took, which does not
+say where it is. A light needs that. The analysis writes it into a small table of its own whenever it changes, and nothing is left there once the
+event is over. Each zone is one topic with all kinds as JSON, and in Home Assistant one sensor for each kind. Only those for persons
+are enabled there, because ten zones with ten kinds would be a hundred. A sensor follows events, as the sensor of the camera does:
+what stands still for a minute has no event any more. Frigate counts it further, which tells that a car is parked, but also
+keeps a coat on a hook as a person for days.
+
 **The connection to the broker can be encrypted** (added on 25 December 2026; before, it never was, and the broker belonged into the
 local network). It is off unless somebody turns it on, because most brokers at home do not offer it. Many of those that do have a
 certificate made at home, so it can be given in the settings: that of the broker or of whoever signed it. Then nothing else is trusted,

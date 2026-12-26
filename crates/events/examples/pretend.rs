@@ -3,7 +3,7 @@
 //! `pretend EVENTS_DB` makes an empty database, `pretend EVENTS_DB CAMERA MS_AGO TEXT PICTURE`
 //! adds a person with a description. For what comes one after the other:
 //! `EVENTS_DB begin CAMERA PICTURE [OBJECT]` tells the number of a new event, `EVENTS_DB enter ID ZONE`
-//! lets it go into a zone, `EVENTS_DB kind ID OBJECT` makes something else of it,
+//! lets it go into a zone, `EVENTS_DB inside ID ZONE…` tells in which it is now, `EVENTS_DB kind ID OBJECT` makes something else of it,
 //! `EVENTS_DB back ID` lets it go on after its end, and `EVENTS_DB say ID TEXT yes|no` ends and describes it.
 
 use std::error::Error;
@@ -29,6 +29,10 @@ fn main() -> Result<(), Box<dyn Error>> {
             (camera, "0", None, picture)
         }
         ["enter", id, zone] => return change(id, &|e| e.zones.push(zone.into())),
+        ["inside", id, ref zones @ ..] => {
+            let zones = zones.iter().map(|&zone| zone.into()).collect();
+            return Ok(db.apply(&[Change::Inside(id.parse()?, zones)])?);
+        }
         ["kind", id, name] => {
             let object = Object::from_name(name).ok_or("no such object")?;
             return change(id, &|e| e.object = object);

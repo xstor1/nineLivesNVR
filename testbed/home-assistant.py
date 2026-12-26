@@ -234,7 +234,8 @@ def main():
         settings += PHONE
         threading.Thread(target=http.server.HTTPServer(("127.0.0.1", 18081), Phone).serve_forever, daemon=True).start()
         gate = CAMERA.format("gate", "Front gate") + BELL
-        cameras = gate + CAMERA.format("attic", "Attic") + "sound = true\n"
+        zone = '{name = "Yard", area = [[0, 0], [1, 0], [1, 1]]}, {name = "Dvůr / vrata", area = [[0, 0], [1, 0], [1, 1]]}'
+        cameras = gate + CAMERA.format("attic", "Attic") + f"sound = true\n[camera.detect]\nzones = [{zone}]\n"
         (work / "nvr.toml").write_text(settings + cameras)
         events = str(work / "data/events.db")
 
@@ -393,9 +394,25 @@ def main():
             check("who comes into the zone is told", right and "Yard" in last.get("message", ""), pushed)
             pretend("enter", number, "Door")
             check("once", push(1)[0], pushed)
+            yard, court = "binary_sensor.attic_person_in_yard", "binary_sensor.attic_person_in_dvur_vrata"
+            check("who was in a zone is not in it for ever", *state(yard, "off"))
+            pretend("inside", number, "Yard", "Dvůr / vrata")
+            check("a zone tells that somebody is in it", *state(yard, "on"))
+            check("also one with a difficult name", *state(court, "on"))
+            check("sensors for other kinds wait until somebody wants them", "binary_sensor.attic_cat_in_yard" not in states())
+            nvr.kill()
+            nvr.wait()
+            check("without Ninelives nobody knows", *state(yard, "unavailable"))
+            nvr = start()
+            check("who is there already counts after a start", *state(yard, "on"))
+            check("on the whole camera as well", *state("binary_sensor.attic_person", "on"))
+            pretend("inside", number, "Yard")
+            check("who leaves a zone is not in it any more", *state(court, "off"))
+            check("but still in the other", *state(yard, "on"))
             pretend("say", number, "An empty yard.", "no")
             right, last, more = push(2)
             check("a false alarm disappears", right and last.get("message") == "clear_notification" and more.get("tag") == data.get("tag"), pushed)
+            check("with the end of the event the zone is empty", *state(yard, "off"))
             lights = [b["text"] for b in nvr_api("/api/bookmarks")["bookmarks"] if b["text"].startswith("Light")]
             check("something else is done once", lights == ["Light for Person at Attic"], lights)
 

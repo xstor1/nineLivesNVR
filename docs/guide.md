@@ -424,6 +424,11 @@ is at home. If you have chosen [what a camera notices itself](#what-cameras-noti
 *Noticed by the camera* there, which can start an automation. As with bookmarks, a second ring within 30 seconds is not told again.
 A camera that you remove goes away there as well.
 
+**Turn on a light while somebody is in a zone.** Every zone of a camera has sensors as well, such as *Person in Driveway*. Those for
+persons are there at once. The others, such as *Car in Driveway*, are switched off in Home Assistant until you enable them on the page of the camera there.
+A sensor is on while the feet, or the wheels, are inside, and for a second longer, so that it does not flicker at the edge. If a zone asks that somebody stays for some seconds, that counts here, too.
+Whoever does not move for a minute is no longer noticed, and neither is a parked car. So let a light burn some minutes longer than the sensor is on.
+
 **Messages through the app of Home Assistant.** They reach your phone away from home as well, if Home Assistant does, and need no ntfy. The automation is ready:
 
 1. In Home Assistant open *Settings → Automations & scenes → Blueprints → Import blueprint* and enter
@@ -447,6 +452,7 @@ For other programs, below the topic you have chosen:
 | `CAMERA/recording` | `ON` or `OFF` |
 | `CAMERA/unusual` | `ON` if it may be covered or turned, otherwise `OFF` |
 | `CAMERA/person`, `CAMERA/car`, … | how many are there now |
+| `CAMERA/zones/ZONE` | the same for a zone: `{ "person": 1, "car": 0 }`. In its name `/`, `+`, `#` and `%` become `%2F`, `%2B`, `%23` and `%25` |
 | `CAMERA/picture` | JPEG of the last event |
 | `CAMERA/doorbell` | `{ "event_type": "ring", "start_ms": … }` whenever the bell of the camera rings |
 | `CAMERA/noticed` | the same with `person`, `motion`, `input`, … whenever the camera itself notices something else |

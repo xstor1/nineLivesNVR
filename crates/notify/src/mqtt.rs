@@ -11,6 +11,7 @@
 //! | `CAMERA/recording` | `ON` or `OFF` |
 //! | `CAMERA/unusual` | `ON` if it may be covered or turned, otherwise `OFF` |
 //! | `CAMERA/OBJECT` | how many are there now |
+//! | `CAMERA/zones/ZONE` | JSON: how many of each kind are in it now |
 //! | `CAMERA/picture` | JPEG of the last event |
 //! | `CAMERA/last` | JSON: what the last event was, in words |
 
@@ -23,7 +24,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use config::{Config, Mqtt, OWN_EVENT_SOURCE, Object, OwnEvent};
-use events::{Bookmark, DetectState, DetectStatus};
+use events::{Bookmark, DetectState, DetectStatus, There};
 use index::{CameraStatus, State};
 use rumqttc::{AsyncClient, ConnectionError, Event, LastWill, MqttOptions, Packet, QoS, Transport};
 use serde::{Deserialize, Serialize};
@@ -41,8 +42,29 @@ const AGAIN: Duration = Duration::from_secs(10);
 /// from the broker, because there could be another installation with the same topic.
 const FILE: &str = "mqtt.json";
 
-/// How many objects are there now, by camera.
-type Present = BTreeMap<(String, Object), usize>;
+/// How many objects are there now.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Present {
+    cameras: BTreeMap<(String, Object), usize>,
+    /// By camera and zone.
+    zones: BTreeMap<(String, String, Object), usize>,
+}
+
+impl FromIterator<There> for Present {
+    fn from_iter<T: IntoIterator<Item = There>>(all: T) -> Self {
+        let mut present = Self::default();
+        for there in all {
+            for zone in there.zones {
+                let place = (there.camera.clone(), zone, there.object);
+                *present.zones.entry(place).or_default() += 1;
+            }
+            let place = (there.camera, there.object);
+            *present.cameras.entry(place).or_default() += 1;
+        }
+        present
+    }
+}
+
 /// What the analysis says about each camera.
 type Seen = BTreeMap<String, DetectStatus>;
 type Topics = BTreeMap<String, Vec<u8>>;
@@ -405,6 +427,37 @@ fn looked_for(config: &Config) -> impl Iterator<Item = (&config::Camera, Object)
     })
 }
 
+/// Every zone with the objects that are looked for on its camera.
+fn watched_zones(config: &Config) -> impl Iterator<Item = (&config::Camera, &str, Vec<Object>)> {
+    let cameras = config.cameras.iter().filter(|_| config.detect.enabled);
+    let watched = cameras.filter_map(|c| Some((c, c.detect.as_ref()?)));
+    watched.flat_map(|(c, detect)| {
+        let zones = detect.zones.iter();
+        zones.map(move |z| (c, z.name.as_str(), detect.objects.keys().copied().collect()))
+    })
+}
+
+/// Names of zones are free text, but some characters have a meaning in a topic.
+fn zone_topic(topic: &str, camera: &config::Camera, zone: &str) -> String {
+    let plain = zone.chars().map(|c| match c {
+        '/' | '+' | '#' | '%' => format!("%{:02X}", c as u32),
+        c if c.is_control() => format!("%{:02X}", c as u32),
+        c => c.to_string(),
+    });
+    let plain: String = plain.collect();
+    format!("{topic}/{}/zones/{plain}", camera.name)
+}
+
+/// The same for Home Assistant, which takes only letters without accents, digits, `_` and
+/// `-`. Different names stay different.
+fn zone_id(zone: &str) -> String {
+    let plain = zone.chars().map(|c| match c {
+        c if c.is_ascii_alphanumeric() => c.to_string(),
+        c => format!("-{:x}-", c as u32),
+    });
+    plain.collect()
+}
+
 /// Cameras that somebody would notice to be covered.
 fn with_views(config: &Config) -> impl Iterator<Item = &config::Camera> {
     let cameras = config.cameras.iter().filter(|_| config.detect.enabled);
@@ -438,9 +491,19 @@ fn states(
         states.insert(format!("{topic}/{}/unusual", camera.name), text.into());
     }
     for (camera, object) in looked_for(config) {
-        let count = present.get(&(camera.name.clone(), object)).unwrap_or(&0);
+        let place = (camera.name.clone(), object);
+        let count = present.cameras.get(&place).unwrap_or(&0);
         let name = format!("{topic}/{}/{}", camera.name, object.name());
         states.insert(name, count.to_string().into());
+    }
+    for (camera, zone, objects) in watched_zones(config) {
+        let count = |object: &Object| {
+            let place = (camera.name.clone(), zone.to_owned(), *object);
+            let count = present.zones.get(&place).copied().unwrap_or(0);
+            (object.name().to_owned(), json!(count))
+        };
+        let counts: Value = objects.iter().map(count).collect();
+        states.insert(zone_topic(topic, camera, zone), counts.to_string().into());
     }
     states
 }
@@ -530,6 +593,23 @@ fn discovery(topic: &str, config: &Config) -> Topics {
         });
         add("binary_sensor", camera, object.name(), presence);
     }
+    for (camera, zone, objects) in watched_zones(config) {
+        for object in objects {
+            let presence = json!({
+                "name": format!("{} in {zone}", title(object)),
+                "device_class": "occupancy",
+                "state_topic": zone_topic(topic, camera, zone),
+                "value_template": format!(
+                    "{{{{ 'ON' if value_json.{} | int(0) > 0 else 'OFF' }}}}",
+                    object.name()
+                ),
+                // Ten zones with ten kinds are a hundred. Who needs the others turns them on.
+                "enabled_by_default": object == Object::Person,
+            });
+            let what = format!("zone_{}_{}", zone_id(zone), object.name());
+            add("binary_sensor", camera, &what, presence);
+        }
+    }
     let mode = json!({
         "name": "Home or away",
         "unique_id": format!("{id}_mode"),
@@ -589,6 +669,70 @@ mod tests {
     }
 
     #[test]
+    fn home_assistant_learns_who_is_in_a_zone() {
+        let zone = |name: &str| {
+            format!("{{ name = \"{name}\", area = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]] }}")
+        };
+        let text = format!(
+            "[storage]\nrecordings = \"/r\"\ndata = \"/d\"\n[detect]\nobjects = [\"person\", \"car\"]\n\
+             [[camera]]\nname = \"gate\"\nmain = \"rtsp://10.0.0.1/a\"\nsub = \"rtsp://10.0.0.1/b\"\n\
+             [camera.detect]\nzones = [{}, {}]\n",
+            zone("Příjezd"),
+            zone("In/out #1")
+        );
+        let config = Config::parse(&text, |_| None).unwrap();
+        let there = |object, zones: &[&str]| There {
+            camera: "gate".into(),
+            object,
+            zones: zones.iter().map(|&z| z.into()).collect(),
+        };
+        let present: Present = [
+            there(Object::Person, &["Příjezd", "In/out #1"]),
+            there(Object::Person, &["Příjezd"]),
+            there(Object::Car, &[]),
+        ]
+        .into_iter()
+        .collect();
+        let states = states("n", &config, &present, &[], &Seen::new());
+        let read = |name: &str| -> Value { serde_json::from_slice(&states[name]).unwrap() };
+        assert_eq!(read("n/gate/person"), 2);
+        assert_eq!(read("n/gate/car"), 1);
+        assert_eq!(
+            read("n/gate/zones/Příjezd"),
+            json!({ "person": 2, "car": 0 })
+        );
+        let other = "n/gate/zones/In%2Fout %231";
+        assert_eq!(read(other), json!({ "person": 1, "car": 0 }));
+
+        let topics = discovery("n", &config);
+        let sensors: Vec<_> = topics.keys().filter(|t| t.contains("_zone_")).collect();
+        assert_eq!(sensors.len(), 4);
+        let allowed = |c: char| c.is_ascii_alphanumeric() || "_-/".contains(c);
+        assert!(
+            sensors.iter().all(|t| t.chars().all(allowed)),
+            "{sensors:?}"
+        );
+        // Each one listens to a topic that there is.
+        for name in &sensors {
+            let sensor: Value = serde_json::from_slice(&topics[*name]).unwrap();
+            assert!(states.contains_key(sensor["state_topic"].as_str().unwrap()));
+            let person = sensor["name"].as_str().unwrap().starts_with("Person in ");
+            assert_eq!(sensor["enabled_by_default"], person);
+        }
+        assert_ne!(zone_id("a b"), zone_id("a-b"));
+
+        // A zone that was removed goes away, with its sensors first.
+        let kept: HashMap<_, _> = topics.into_iter().chain(states).collect();
+        let without = text.split("[camera.detect]").next().unwrap();
+        let without = Config::parse(without, |_| None).unwrap();
+        let mut now = super::states("n", &without, &Present::default(), &[], &Seen::new());
+        now.extend(discovery("n", &without));
+        let gone = gone("n", &kept, &now, &without);
+        assert_eq!(gone.len(), 6);
+        assert!(gone[4..].iter().all(|t| t.starts_with("n/gate/zones/")));
+    }
+
+    #[test]
     fn the_bell_of_a_camera_rings_in_home_assistant() {
         let mut config = config(1883);
         let with = "[storage]\nrecordings='/r'\ndata='/d'\n[[camera]]\nname='gate'\n\
@@ -636,14 +780,14 @@ mod tests {
                 ..Default::default()
             };
             let seen = Seen::from([("gate".to_owned(), status)]);
-            states("ninelives", &config, &Present::new(), &[], &seen)
+            states("ninelives", &config, &Present::default(), &[], &seen)
         };
         let covered = look(DetectState::Running, Some(T0));
         assert_eq!(covered[topic], b"ON");
         let kept: HashMap<_, _> = covered.into_iter().collect();
         for restarted in [
             look(DetectState::Waiting, None),
-            states("ninelives", &config, &Present::new(), &[], &Seen::new()),
+            states("ninelives", &config, &Present::default(), &[], &Seen::new()),
         ] {
             assert!(!restarted.contains_key(topic));
             assert!(!gone("ninelives", &kept, &restarted, &config).contains(&topic.to_owned()));
@@ -681,12 +825,12 @@ mod tests {
         without.cameras = left.cloned().collect();
         let topic = "ninelives";
         let mut kept: HashMap<String, Vec<u8>> = HashMap::new();
-        kept.extend(states(topic, &with, &Present::new(), &[], &Seen::new()));
+        kept.extend(states(topic, &with, &Present::default(), &[], &Seen::new()));
         kept.extend(discovery(topic, &with));
         kept.insert("ninelives/gate/picture".into(), b"JPEG".to_vec());
         kept.insert("ninelives/attic/picture".into(), b"JPEG".to_vec());
         let now = |config: &Config| {
-            let mut now = states(topic, config, &Present::new(), &[], &Seen::new());
+            let mut now = states(topic, config, &Present::default(), &[], &Seen::new());
             now.extend(discovery(topic, config));
             now
         };
@@ -751,6 +895,7 @@ mod tests {
         };
         let seen = Seen::from([("gate".to_owned(), turned)]);
         let pictures = HashMap::from([(1, b"JPEG!".to_vec())]);
+        let present = db.there().unwrap().into_iter().collect();
         let mode = Mode {
             away: true,
             ..Mode::default()
@@ -761,7 +906,7 @@ mod tests {
             link.publish(
                 &config,
                 &mode,
-                &follower.present(),
+                &present,
                 (&cameras, &seen),
                 &news,
                 &pictures,
@@ -777,7 +922,7 @@ mod tests {
             link.publish(
                 &config,
                 &mode,
-                &follower.present(),
+                &present,
                 (&cameras, &seen),
                 &news,
                 &pictures,
