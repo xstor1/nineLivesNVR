@@ -48,6 +48,9 @@ enum Command {
         /// the password for it, so the live view needs it.
         #[arg(long, env = "NVR_GO2RTC")]
         go2rtc: Option<PathBuf>,
+        /// Directory in which update/helper.sh tells about new versions.
+        #[arg(long, env = "NVR_UPDATE")]
+        update: Option<PathBuf>,
     },
     /// Check the configuration file and exit.
     Check,
@@ -129,10 +132,15 @@ fn execute(cli: Cli) -> Result<()> {
         Command::Analyze { every_picture } => {
             block_on(2, analyze::run(config, watch, every_picture))
         }
-        Command::Api { web, go2rtc } => {
+        Command::Api {
+            web,
+            go2rtc,
+            update,
+        } => {
             let place = api::Place {
                 config: cli.config,
                 go2rtc,
+                update,
             };
             block_on(2, api::run(config, watch, place, web))
         }

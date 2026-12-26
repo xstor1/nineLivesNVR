@@ -88,6 +88,8 @@ found or named since then is not in the copies. Recordings are added again by th
 An older version refuses settings that came later, such as `code_key`, and then it does not record. `docker compose logs record` names them. Take
 them out of `nvr.toml`, `data/settings.toml` and `data/cameras.toml`.
 
+The button for updates on the page needs `install.sh`: `./install.sh --page-updates`.
+
 `install.sh` does this alone if no camera is recorded or the web does not answer after an update, but only if both worked
 before.
 
@@ -98,6 +100,7 @@ before.
 | `nvr.toml` | what you wrote. [nvr.example.toml](../nvr.example.toml) explains every setting |
 | `data/cameras.toml`, `data/settings.toml` | what was changed on the web; they replace the same parts of `nvr.toml` |
 | `data/models.env` | the models that `install.sh` was told to use, only for the copy below |
+| `update/` | the script that updates when the page asks for it, and what it tells the page |
 | `data/keys.json` | which other programs may ask; the keys themselves are not in it |
 | `data/passkeys.json` | the public halves of [passkeys](guide.md#log-in-with-a-passkey), with which nobody can log in |
 | `data/*.db` | index of recordings, events, names, bookmarks, copies, who did what. The index is rebuilt from the recordings if it is lost |

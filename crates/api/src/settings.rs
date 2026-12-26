@@ -40,6 +40,8 @@ pub struct Place {
     /// Configuration of go2rtc. Without it the live view of a changed camera
     /// needs a restart by hand.
     pub go2rtc: Option<PathBuf>,
+    /// Where the helper on this computer tells about new versions.
+    pub update: Option<PathBuf>,
 }
 
 /// Something the person can correct, in words.

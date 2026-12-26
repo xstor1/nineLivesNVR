@@ -196,6 +196,13 @@ recorded although some were before, the version from before comes back with its 
 GitHub tries this at every change, with a version that ruins its database and gives up, and with both ways in which Docker
 stores images. **Not tested:** with real cameras, and with a version whose web alone does not work.
 
+### Updates from the page
+
+Since 26 December 2026 the page can show a new version and start the update (ADR 0030), if `install.sh` was allowed to set that up. GitHub tries it at every change with a real
+systemd and Docker: an update that works, and one that does not record and is taken back. `testbed/update.sh` tries the helper with made-up repositories: old requests, requests with something
+in them, no space, a computer that shuts down. The page was looked at in Chrome with a simulated server. **Not tested:** with cameras, with detection, as root, and on other systems than
+Ubuntu and Debian.
+
 ### Using it
 
 On 23 December 2026 the page got a closer look at pictures, recordings that play in the list of events, the news on the

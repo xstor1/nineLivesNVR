@@ -42,6 +42,7 @@ A change that improves one at the cost of an earlier one will not be accepted.
 | `monitoring` | [an overview for Grafana and alerts for Prometheus](docs/guide.md#measurements), tried by `testbed/monitoring.py` |
 | `crates/testkit`, `testbed` | [simulated cameras, faults and measurements](testbed/README.md) |
 | `models` | export of models and measuring of their accuracy; the only Python |
+| `install.sh`, `update` | installing and updating; the script behind the button for updates, tried by `testbed/update.sh` |
 | `docs/api.md` | what other programs can ask for; tested against the program |
 | `docs/adr`, `docs/reports` | decisions and their reasons; what was measured |
 

@@ -58,6 +58,7 @@ export const CHANGES: Record<string, string> = {
   "PUT settings/home": "Changed how home and away are told apart",
   "POST settings/home/phones": "Added the phone @",
   "DELETE settings/home/phones/{name}": "Removed the phone @",
+  "POST settings/update": "Started the update to @",
   "PUT settings/order": "Changed the order of the cameras",
   "PUT settings/groups": "Changed the groups of cameras",
   "POST settings/frigate": "Took over from Frigate: @",

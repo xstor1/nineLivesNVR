@@ -51,8 +51,13 @@ It fetches the newest version, builds it and starts it. If you chose another dir
   the script says so. What happened is in `install.log`.
 - **Which version you have** is at the bottom of the menu, on a phone under *More*. It is the start of a commit. If the newest one in
   [the list](https://github.com/xstor1/nineLivesNVR/commits/main) begins with something else, there is something new.
-  Ninelives does not look for updates by itself.
+  Ninelives does not look for updates by itself, unless you allow the button below.
 - **After it**, load a page that was open once more.
+
+**With a button on the page.** `install.sh` asks whether the page may do this from then on. If you agree, it looks once a day for a new version, shows under *System* what has changed, and
+an administrator starts the update there. It does the same as the command. The page gets no access to Docker for it:
+it only asks, and a small script on your server does the rest ([how](docs/adr/0030-updates-from-the-page.md)). Without questions:
+`./install.sh --yes --page-updates`, and `--no-page-updates` ends it.
 
 Installed with Docker Compose only, or want to go back to an older version: [docs/by-hand.md](docs/by-hand.md#updating-and-removing).
 

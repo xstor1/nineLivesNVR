@@ -34,6 +34,7 @@ mod storage;
 mod summary;
 mod system;
 mod turning;
+mod update;
 
 use std::collections::HashMap;
 use std::io;
@@ -667,6 +668,10 @@ async fn cameras(
     let present = if running { present } else { Vec::new() };
     // The computer works for all cameras, so its state tells of the hidden ones, too.
     let all = sight.all();
+    // Only who can start the update has to know of it.
+    let updates = all
+        && !app.logins.only_watches(&headers)
+        && matches!(app.keys.of(&headers), keys::Sent::Nothing);
     let error = |e: Option<String>| match e {
         Some(_) if !all => Some("Something does not work as it should".to_owned()),
         e => e,
@@ -723,6 +728,7 @@ async fn cameras(
         "now_ms": now_ms(),
         // The commit, if the installer told it. There are no other versions.
         "version": std::env::var("NVR_BUILD").ok().filter(|b| !b.is_empty()),
+        "update": updates.then(|| update::newer(app.place.update.as_deref())),
         "recorded": recorded,
         "recorder": {
             "running": records,
@@ -1040,6 +1046,7 @@ fn router(config: Config, place: Place, web: &FilePath) -> Result<(Router, Share
         .route("/api/settings/order", put(settings::arrange))
         .route("/api/settings/mistakes", get(mistakes))
         .route("/api/settings/log", get(log::list))
+        .route("/api/settings/update", get(update::show).post(update::ask))
         .route("/api/settings/groups", put(settings::group))
         .route("/api/settings/try", post(settings::attempt))
         .route("/api/settings/find", post(settings::find))
@@ -1259,6 +1266,7 @@ mod tests {
             let place = Place {
                 config: file,
                 go2rtc: Some(dir.path().join("go2rtc.json")),
+                update: Some(dir.path().join("update")),
             };
             let web = dir.path().join("web");
             std::fs::create_dir_all(&web).unwrap();
@@ -4834,6 +4842,58 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_update_is_only_asked_for() {
+        let f = Fixture::new("");
+        let uri = "/api/settings/update";
+        let (start, look) = (json!({ "start": true }), json!({}));
+        let show = async || {
+            let answer = f.get(uri).await;
+            serde_json::from_str::<serde_json::Value>(&answer.body).unwrap()
+        };
+        let offered = async || {
+            let answer = f.get("/api/cameras").await;
+            serde_json::from_str::<serde_json::Value>(&answer.body).unwrap()["update"].clone()
+        };
+        // Without a helper nobody would hear it.
+        assert_eq!(show().await["possible"], false);
+        assert_eq!(ask(&f, "POST", uri, start.clone()).await.0, 409);
+        assert!(!f.dir.path().join("update-start").exists());
+
+        let tell = |text: &str| {
+            let place = f.dir.path().join("update");
+            std::fs::create_dir_all(&place).unwrap();
+            std::fs::write(place.join("state"), text).unwrap();
+            std::fs::write(place.join("news"), "Faster\n<b>Better</b>\n").unwrap();
+        };
+        tell("looked=1800000000\nnewest=abc1234\ncount=0\n");
+        let shown = show().await;
+        assert_eq!(
+            (&shown["possible"], &shown["news"]),
+            (&json!(true), &json!([]))
+        );
+        assert_eq!(offered().await, json!(null));
+        assert_eq!(ask(&f, "POST", uri, start.clone()).await.0, 409);
+        assert_eq!(ask(&f, "POST", uri, look).await.0, 200);
+        assert!(f.dir.path().join("update-look").exists());
+
+        tell("looked=1800000000\nnewest=abc1234\ncount=2\n");
+        assert_eq!(offered().await, "abc1234");
+        // Nobody chooses what is installed.
+        let other = json!({ "start": true, "version": "0000000" });
+        assert_eq!(ask(&f, "POST", uri, other).await.0, 422);
+        let (status, shown) = ask(&f, "POST", uri, start.clone()).await;
+        assert_eq!(
+            (status, &shown["news"]),
+            (200, &json!(["Faster", "<b>Better</b>"]))
+        );
+        assert!(shown["asked_ms"].is_i64());
+        let left = std::fs::read(f.dir.path().join("update-start")).unwrap();
+        assert!(left.is_empty());
+        // Once is enough.
+        assert_eq!(ask(&f, "POST", uri, start).await.0, 409);
+    }
+
+    #[tokio::test]
     async fn who_only_watches_changes_nothing() {
         let f = Fixture::new("");
         let user = |name: &str| format!("/api/settings/users/{name}");
@@ -4870,6 +4930,8 @@ mod tests {
             ("PATCH", "/api/settings"),
             ("PUT", "/api/mode"),
             ("GET", "/api/settings/home"),
+            ("GET", "/api/settings/update"),
+            ("POST", "/api/settings/update"),
             ("PUT", "/api/settings/users/ben"),
             ("DELETE", "/api/settings/users/eva"),
             ("POST", "/api/settings/try"),

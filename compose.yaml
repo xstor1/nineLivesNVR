@@ -37,7 +37,10 @@ services:
       NVR_GO2RTC: /go2rtc/go2rtc.json
       # The commit, shown as the version. install.sh writes it to .env.
       NVR_BUILD: "${NVR_BUILD:-}"
+      # What update/helper.sh tells about new versions.
+      NVR_UPDATE: /update
     volumes:
+      - "./update:/update:ro"
       - "${NVR_CONFIG:-./nvr.toml}:/etc/nvr/nvr.toml:ro"
       - "${NVR_DATA:-./data}:/data"
       - "${NVR_RECORDINGS:?set NVR_RECORDINGS to a directory for video}:/recordings"

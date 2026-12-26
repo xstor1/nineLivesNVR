@@ -110,6 +110,7 @@
     {#if onlogout}
       <button class="item" type="button" onclick={onlogout}><Icon name="logout" size={20} /><span>Log out</span></button>
     {/if}
+    {#if overview.update}<a class="version fresh" href="#system" onclick={go} title="A newer version is there">New version</a>{/if}
     {#if overview.version}<p class="version digits"><span>Version&nbsp;</span>{overview.version}</p>{/if}
   </div>
 {/snippet}
@@ -294,6 +295,13 @@
     color: var(--mute);
     font-size: 12px;
     line-height: 16px;
+  }
+  .fresh {
+    display: block;
+    color: var(--ink);
+    font-weight: 500;
+    text-decoration: underline;
+    text-underline-offset: 3px;
   }
   dialog {
     color: inherit;

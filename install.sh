@@ -25,6 +25,8 @@ Installs Ninelives, or brings an installation up to date.
   --no-descriptions  no language model
   --detector NAME    another model, see "Models for your card" in docs/guide.md
   --describer NAME   small or medium
+  --page-updates     the page may show new versions and start an update;
+                     --no-page-updates ends that
   --prepare          write the settings, but do not build or start anything
   --yes              ask nothing
 X
@@ -37,6 +39,8 @@ step() { printf '\n%s%s%s\n' "$bold" "$*" "$plain"; }
 say() { printf '  %s\n' "$*"; }
 note() { printf '  %s%s%s\n' "$dim" "$*" "$plain"; }
 fail() {
+  # For the page, if that has started this. See update/helper.sh.
+  [ -z "${NINELIVES_TOLD:-}" ] || printf '%s\n' "$1" "${2:-}" >"$NINELIVES_TOLD"
   printf '\n%s%s%s\n' "$red" "$1" "$plain" >&2
   shift
   for line in "$@"; do printf '  %s\n' "$line" >&2; done
@@ -69,7 +73,7 @@ agree() {
 # ---------------------------------------------------------------- arguments
 
 given=("$@")
-recordings='' login='' port='' detection=auto descriptions=auto detector='' describer='' prepare=''
+recordings='' login='' port='' detection=auto descriptions=auto detector='' describer='' prepare='' page_updates=''
 need() { [ $# -ge 2 ] && [ -n "$2" ] || fail "$1 needs a value."; }
 while [ $# -gt 0 ]; do
   case $1 in
@@ -80,6 +84,8 @@ while [ $# -gt 0 ]; do
     --describer) need "$@"; describer=$2; shift ;;
     --no-detection) detection='' ;;
     --no-descriptions) descriptions='' ;;
+    --page-updates) page_updates=yes ;;
+    --no-page-updates) page_updates=no ;;
     --prepare) prepare=1 ;;
     --yes | -y) yes=1 ;;
     --help | -h) usage; exit 0 ;;
@@ -152,6 +158,11 @@ main() {
       "To begin anew, move it away and run this again."
   fi
   if [ -n "$old" ]; then
+    # Two at once would take away each other's way back.
+    if command -v flock >/dev/null; then
+      exec 9>.install.lock
+      flock -n 9 || fail "An update is running already." "Wait until it has finished."
+    fi
     step "Update"
     say "$here is installed already. Settings and recordings stay."
     if [ -d .git ] && [ -n "$(git remote)" ] && git symbolic-ref -q HEAD >/dev/null; then
@@ -219,6 +230,8 @@ set_env() {
 # An update keeps everything, except for what was asked for or has become possible.
 NO_CARD='enabled = false            # there was no suitable graphics card'
 change_settings() {
+  # Also if the update does not work.
+  if [ "$page_updates" = no ]; then log=$here/install.log; offer_updates; fi
   if [ -n "$recordings$login$port" ]; then
     note "--recordings, --user and --port count for a new installation only."
     note "Change these in the web or in $here/nvr.toml and .env."
@@ -599,13 +612,117 @@ write_environment() {
 
 # The models are chosen in .env. Beside the data they get into the copy of the settings.
 remember_models() {
-  local text
+  local text new
   text=$(printf 'DETECTOR=%s\nDESCRIBER=%s' "$(env_value .env DETECTOR)" "$(env_value .env DESCRIBER)")
   [ "$text" != "$(mine cat data/models.env 2>/dev/null)" ] || return 0
   # Somebody else may own the data. It is worth no failure.
-  if [ -w data ]; then printf '%s\n' "$text" >data/models.env; else printf '%s\n' "$text" | as_root tee data/models.env >/dev/null; fi || return 0
+  if [ -w data ]; then
+    # The web can write there, too, so what is there already is replaced and not followed.
+    new=$(mktemp data/models.XXXXXX) && printf '%s\n' "$text" >"$new" && mv -f "$new" data/models.env
+  else printf '%s\n' "$text" | as_root tee data/models.env >/dev/null; fi || return 0
   if [ "$(id -u)" -eq 0 ] || [ ! -O data/models.env ]; then as_root chown --reference=data data/models.env; fi
   if [ -O data/models.env ]; then chmod 600 data/models.env; else as_root chmod 600 data/models.env; fi
+}
+
+# ---------------------------------------------------------------- updates from the page
+
+UNIT=ninelives-update
+# Whether systemd can run something for this user, also while nobody is logged in.
+systemd_can() {
+  systemd=(systemctl --user) units=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user target=default.target
+  if [ "$(id -u)" -eq 0 ]; then systemd=(systemctl) units=/etc/systemd/system target=multi-user.target; fi
+  if ! command -v systemctl >/dev/null || ! "${systemd[@]}" show-environment >/dev/null 2>&1; then
+    why="systemd does not run here."
+  # Nobody is there to enter a password.
+  elif [ "${docker[0]}" != docker ]; then
+    why="$(id -un) may use Docker only with sudo."
+  elif ! env -u SUDO_UID git rev-parse --quiet --verify '@{upstream}' >/dev/null 2>&1; then
+    why="$here is no copy that git can bring up to date."
+  elif [[ $here == *[\"\\]* ]]; then
+    why="The name of $here is too unusual."
+  elif "${systemd[@]}" is-enabled --quiet "$UNIT.path" 2>/dev/null && ! grep -qF "\"${here//%/%%}/" "$units/$UNIT.service"; then
+    why="Another installation of this user does that already."
+  else
+    return 0
+  fi
+  return 1
+}
+unit() {
+  local file=$units/$UNIT.$1
+  # Written only if it differs, because this may be running from it.
+  [ "$2" = "$(cat "$file" 2>/dev/null)" ] || printf '%s\n' "$2" >"$file"
+}
+allow_updates() {
+  local place=${here//%/%%} data
+  data=$(env_value .env NVR_DATA)
+  data=${data:-./data}
+  case $data in /*) ;; *) data=$here/${data#./} ;; esac
+  data=${data//%/%%}
+  mkdir -p "$units" || return 1
+  unit service "# Written by install.sh.
+[Unit]
+Description=Looks for a new version of $APP, or updates it if its page asks for that
+# A request that cannot be removed must not end it for ever.
+StartLimitIntervalSec=0
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/env bash \"$place/update/helper.sh\"
+# The helper hands it on to install.sh, which goes back.
+KillMode=mixed
+TimeoutStopSec=5min" || return 1
+  unit path "# Written by install.sh.
+[Unit]
+Description=Waits until the page of $APP asks for an update
+[Path]
+PathExists=$data/update-start
+PathExists=$data/update-look
+[Install]
+WantedBy=$target" || return 1
+  unit timer "# Written by install.sh.
+[Unit]
+Description=Looks for a new version of $APP once a day
+[Timer]
+OnStartupSec=3min
+OnCalendar=daily
+RandomizedDelaySec=6h
+Persistent=true
+[Install]
+WantedBy=timers.target" || return 1
+  if [ "$(id -u)" -ne 0 ]; then loginctl enable-linger >>"$log" 2>&1 || return 1; fi
+  "${systemd[@]}" daemon-reload >>"$log" 2>&1 || return 1
+  "${systemd[@]}" enable --now "$UNIT.path" "$UNIT.timer" >>"$log" 2>&1 || return 1
+  # The page knows by its first answer that it is there.
+  [ -n "${NINELIVES_TOLD:-}" ] || "${systemd[@]}" start --no-block "$UNIT.service" >>"$log" 2>&1
+}
+# The files stay, but systemd does not use them any more.
+forbid_updates() {
+  "${systemd[@]}" disable --now "$UNIT.path" "$UNIT.timer" >>"$log" 2>&1 || true
+  # Without this file the page does not offer it.
+  if [ -f update/state ]; then mv -f update/state update/state.old; fi
+}
+# Asked once, .env remembers the answer. Whatever goes wrong here, the installation works.
+offer_updates() {
+  local wanted before why=''
+  before=$(env_value .env NVR_PAGE_UPDATES)
+  wanted=${page_updates:-$before}
+  [ -n "$wanted" ] || can_ask || return 0
+  if ! systemd_can; then
+    [ "$wanted" != yes ] || note "The page cannot start updates. $why"
+    return 0
+  fi
+  if [ -z "$wanted" ]; then
+    step "Updates"
+    say "The page can tell when there is a new version, and start the update with a button."
+    say "For that, systemd runs a small script here. It asks once a day where this came from."
+    if agree "Allow it?" y; then wanted=yes; else wanted=no; fi
+  fi
+  if [ "$wanted" = no ]; then
+    [ "$before" != yes ] || forbid_updates
+  elif ! allow_updates; then
+    note "The page cannot start updates. The messages are in $log"
+    return 0
+  fi
+  [ "$wanted" = "$before" ] || set_env NVR_PAGE_UPDATES "$wanted"
 }
 
 # ---------------------------------------------------------------- build and start
@@ -686,6 +803,13 @@ keep_version() {
     "${docker[@]}" tag "$("${docker[@]}" inspect -f '{{.Image}}' "$container")" "${name%:*}:before-update" 2>>"$log" || continue
     previous+=("$name")
   done
+}
+# Nothing was started yet, so the version from before runs. A later start has to find it, too.
+stay_with_it() {
+  local name
+  [ "${#previous[@]}" -gt 0 ] || return 0
+  for name in "${previous[@]}"; do "${docker[@]}" tag "${name%:*}:before-update" "$name" >>"$log" 2>&1 || true; done
+  forget_version
 }
 forget_version() {
   local name
@@ -777,9 +901,11 @@ build_and_start() {
   previous=()
   [ -z "$old" ] || keep_version
   if [ -t 1 ]; then
-    "${compose[@]}" --env-file "$environment" build || fail "Building failed." "Run this again: what is finished is not done twice."
+    "${compose[@]}" --env-file "$environment" build ||
+      { stay_with_it; fail "Building failed." "Run this again: what is finished is not done twice."; }
   else
-    "${compose[@]}" --env-file "$environment" build >>"$log" 2>&1 || { tail -n 30 "$log" >&2; fail "Building failed." "All messages are in $log"; }
+    "${compose[@]}" --env-file "$environment" build >>"$log" 2>&1 ||
+      { tail -n 30 "$log" >&2; stay_with_it; fail "Building failed." "All messages are in $log"; }
   fi
 
   if [ -z "$old" ]; then
@@ -805,7 +931,13 @@ build_and_start() {
   if [ -d .git ]; then set_env NVR_BUILD "$(git log -1 --format=%h)"; fi
 
   step "Starting"
-  "${compose[@]}" run --rm --no-deps -T record check >>"$log" 2>&1 || { tail -n 5 "$log" >&2; fail "There is a mistake in nvr.toml."; }
+  if ! "${compose[@]}" run --rm --no-deps -T record check >>"$log" 2>&1; then
+    tail -n 5 "$log" >&2
+    [ -n "$old" ] || fail "There is a mistake in nvr.toml."
+    stay_with_it
+    set_env NVR_BUILD "$build"
+    fail "The new version does not accept the settings." "The one from before goes on. What is wrong is in $log"
+  fi
   begun=$(date +%s)
   [ -z "$back" ] || trap 'problem="This was interrupted."; go_back' INT HUP TERM
   if ! start; then
@@ -817,6 +949,7 @@ build_and_start() {
   trap - INT HUP TERM
   forget_version
   remove_replaced "$replaced"
+  offer_updates || true
 
   step "$APP is running"
   say "http://localhost:$port"
