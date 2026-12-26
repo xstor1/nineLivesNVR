@@ -324,6 +324,25 @@ pub struct User {
     /// log in. In base 32, as such apps want it.
     #[serde(default)]
     pub code_key: Option<Secret>,
+    /// Devices that log this person in without the password.
+    #[serde(default)]
+    pub passkeys: Vec<Passkey>,
+}
+
+/// What is known about a device that can log somebody in. None of it is secret.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Passkey {
+    /// Made by the device, in base64 for addresses, as the key.
+    pub id: String,
+    pub name: String,
+    /// The name of the server for which it was made. It works for no other.
+    pub host: String,
+    /// The number of the kind of signature, as in WebAuthn.
+    pub algorithm: i64,
+    /// The public one.
+    pub key: String,
+    pub made_ms: i64,
 }
 
 /// Whole groups of base 32, and long enough that nobody can guess it.

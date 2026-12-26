@@ -12,13 +12,14 @@
   import HomeAway from "./HomeAway.svelte";
   import Messages from "./Messages.svelte";
   import Log from "./Log.svelte";
+  import Passkeys from "./Passkeys.svelte";
   import ProgramKeys from "./ProgramKeys.svelte";
   import { mayLeave, menu, nothing } from "./menu.svelte.ts";
-  import { SETTINGS as PARTS } from "./pages.ts";
+  import { forEverybody, SETTINGS } from "./pages.ts";
   import { choosePreviews, previews } from "./previews.svelte.ts";
   import { PREVIEWS } from "./previews.ts";
   import { backedUp, copied, formOfGeneral, type General, type GeneralForm, meaning, patchOfGeneral, wrongIn } from "./settings.ts";
-  import { getGeneral, removePerson, saveGeneral, sentence, setPerson } from "./setup.ts";
+  import { getGeneral, removePasskeys, removePerson, saveGeneral, sentence, setPerson } from "./setup.ts";
   import { days, many, size } from "./storage.ts";
   import Switch from "./Switch.svelte";
   import { getTheme, setTheme, THEMES } from "./theme.ts";
@@ -29,11 +30,15 @@
     part: string;
     /** This person may change nothing but this browser. */
     watches?: boolean;
+    /** Who is logged in, if anybody has to. */
+    user: string | null;
+    app: string;
     onsaved: () => Promise<void>;
   }
-  let { overview, part, watches = false, onsaved }: Props = $props();
+  let { overview, part, watches = false, user, app, onsaved }: Props = $props();
 
-  const open = $derived(PARTS.find(([name]) => name === part)?.[0] ?? "recordings");
+  const PARTS = $derived(SETTINGS.filter(([name]) => !watches || forEverybody(name)));
+  const open = $derived(PARTS.find(([name]) => name === part)?.[0] ?? (watches ? "browser" : "recordings"));
 
   let general = $state.raw<General>();
   let form = $state<GeneralForm>();
@@ -128,6 +133,9 @@
   let sight = $state<string[] | null>(null);
   let limiting = $state<{ name: string; seen: string[] | null }>();
   let limits = $state<HTMLDialogElement>();
+  /** Whose passkeys are to go, because a device is lost. */
+  let losing = $state<{ name: string; count: number }>();
+  let lost = $state<HTMLDialogElement>();
   let leaving = $state<string>();
   let asking = $state<HTMLDialogElement>();
   async function people(change: Promise<General>, done: string) {
@@ -145,6 +153,7 @@
     busy = false;
   }
   const isKnown = $derived(Boolean(general?.users.some((u) => u.name === person.trim())));
+  const keyed = $derived(Boolean(general?.users.find((u) => u.name === person.trim())?.passkeys));
   function setLogin(event: SubmitEvent) {
     event.preventDefault();
     const name = person.trim();
@@ -152,6 +161,12 @@
     if (password.length < 8) return void (personProblem = "The password needs at least 8 characters.");
     const known = general?.users.some((u) => u.name === name);
     void people(setPerson(name, known ? { password } : !general?.users.length || role === "admin" ? { password, role: "admin" } : { password, role, cameras: sight }), known ? `${name} has a new password.` : `${name} can log in now.`);
+  }
+
+  /** The list under Accounts also shows what people change for themselves. */
+  async function again() {
+    const now = watches ? undefined : await getGeneral().catch(() => undefined);
+    if (now && general) general = { ...general, users: now.users };
   }
 
   let theme = $state(getTheme());
@@ -185,16 +200,14 @@
 {/snippet}
 
 <Header title="Settings">
-  {#snippet detail()}{watches ? "For this browser" : "For the whole system"}{/snippet}
+  {#snippet detail()}{open === "login" ? "For you" : watches ? "For this browser" : "For the whole system"}{/snippet}
 </Header>
 
-{#if !watches}
 <nav class="parts" aria-label="Parts of the settings" {@attach showOpen}>
   {#each PARTS as [name, title] (name)}
     <a class={["button", open === name && "main"]} href="#settings/{name}" aria-current={open === name ? "page" : undefined}>{title}</a>
   {/each}
 </nav>
-{/if}
 
 {#if open === "browser"}
   <section class="card">
@@ -228,6 +241,15 @@
     <h2>Keyboard shortcuts</h2>
     <KeyList />
   </section>
+{:else if open === "login"}
+  {#if user}
+    <Passkeys {app} {user} onchanged={again} />
+  {:else}
+    <section class="card">
+      <h2>Your login</h2>
+      <p class="mute">Nobody has to log in here. Add a person under <a class="link" href="#settings/people">Accounts</a> first.</p>
+    </section>
+  {/if}
 {:else if !form || !general}
   <p class="mute empty">{problem || "Loading…"}</p>
 {:else if open === "people"}
@@ -235,7 +257,7 @@
     <h2>Who can log in</h2>
     {#if general.users.length}
       <ul>
-        {#each general.users as { name, role, cameras, code } (name)}
+        {#each general.users as { name, role, cameras, code, passkeys } (name)}
           <li>
             <span>{name}</span>
             {#if role === "viewer"}
@@ -257,6 +279,18 @@
               disabled={busy}
               onclick={() => coding?.open(name, code)}>{code ? "Code is on" : "Add a code"}</button
             >
+            {#if passkeys}
+              <button
+                class="button"
+                type="button"
+                title="Devices that log {name} in without the password"
+                disabled={busy}
+                onclick={() => {
+                  losing = { name, count: passkeys };
+                  lost?.showModal();
+                }}>{passkeys === 1 ? "1 passkey" : `${passkeys} passkeys`}</button
+              >
+            {/if}
             <select
               class="button"
               aria-label="What {name} may do"
@@ -310,7 +344,7 @@
     {/if}
     <p class="small mute">
       {isKnown
-        ? "A new password logs this person out in all other browsers."
+        ? `A new password logs this person out in all other browsers.${keyed ? " Passkeys stay. Remove them above if somebody else may have made one." : ""}`
         : general.users.length
           ? "Who may only watch cannot change, export or delete anything. Who sees only some cameras finds nothing of the others, also not in events and exports."
           : "The first person may change everything. From then on, everybody has to log in."}
@@ -695,6 +729,26 @@
     [personProblem, personNote] = ["", done];
   }}
 />
+
+<dialog bind:this={lost} class="card" aria-labelledby="losing">
+  <h2 id="losing">Remove the passkeys of {losing?.name}?</h2>
+  <p class="mute">
+    Do this if a device is lost. {losing?.name} is logged out where a passkey was used, and logs in with the password again. Who still has the
+    device can add new ones under Your login.
+  </p>
+  <div class="row end">
+    <button class="button" type="button" onclick={() => lost?.close()}>Keep</button>
+    <button
+      class="button main"
+      type="button"
+      disabled={busy}
+      onclick={() => {
+        lost?.close();
+        if (losing) void people(removePasskeys(losing.name), `${losing.name} has no passkeys any more.`);
+      }}>Remove</button
+    >
+  </div>
+</dialog>
 
 <dialog bind:this={asking} class="card" aria-labelledby="leaving">
   <h2 id="leaving">Remove {leaving}?</h2>

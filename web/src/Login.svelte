@@ -1,8 +1,12 @@
 <script lang="ts">
   import { HttpError, logIn } from "./api.ts";
   import Cat from "./Cat.svelte";
+  import { hindered, logInWithPasskey } from "./passkey.ts";
 
-  let { app, onsuccess }: { app: string; onsuccess: () => void } = $props();
+  let { app, passkeys, onsuccess }: { app: string; passkeys: boolean; onsuccess: () => void } = $props();
+  /** Only where it can work, so nobody has to find out. */
+  const offered = $derived(passkeys && !hindered());
+  let trouble = $state("");
   let name = $state("");
   let password = $state("");
   let code = $state("");
@@ -15,10 +19,17 @@
   let field = $state<HTMLInputElement>();
   let digits = $state<HTMLInputElement>();
 
+  async function withPasskey() {
+    if (busy) return;
+    [busy, error, trouble] = [true, "", ""];
+    const done = await logInWithPasskey();
+    [busy, trouble] = [false, done.trouble];
+    if (done.inside) onsuccess();
+  }
   async function submit(event: SubmitEvent) {
     event.preventDefault();
     busy = true;
-    error = "";
+    [error, trouble] = ["", ""];
     try {
       await logIn(name.trim(), password, second ? code : undefined);
       onsuccess();
@@ -105,6 +116,10 @@
         <p id="wrong" class="red" role="alert">{error}</p>
       </div>
       <button class="button main" disabled={busy}>{busy ? "Logging in…" : "Log in"}</button>
+      {#if offered}
+        <button class="button key" type="button" disabled={busy} onclick={withPasskey}>Log in with a passkey</button>
+        <p class="red" id="trouble" role="alert">{trouble}</p>
+      {/if}
       <p class="small mute">Forgot it? The person who set up the recorder can give you a new one.</p>
     {/if}
   </form>
@@ -171,6 +186,15 @@
     text-underline-offset: 3px;
     cursor: pointer;
   }
+  .key {
+    height: 46px;
+    margin-top: -8px;
+    font-size: 16px;
+  }
+  #trouble {
+    margin: -8px 0 0;
+  }
+  #trouble:empty,
   #wrong:empty {
     display: none;
   }

@@ -259,5 +259,6 @@ cameras.
 
 These may change with any version: `/api/session`, `/api/storage`, `/api/system`, `/api/system/losses`, `/api/summary`,
 `/api/events/marks`, `/api/cameras/NAME/areas`, `/api/cameras/NAME/turn`, `/api/cameras/NAME/glimpse.mp4`, `/api/cameras/NAME/segments/FILE`,
-`/api/cameras/NAME/live`, `/api/faces/ID`, `/api/exports/ID/picture`, `/api/shared/TOKEN`, `/api/shared/TOKEN/video.mp4`, `/api/shared/TOKEN/picture` and everything below `/api/settings`. No key may read
+`/api/cameras/NAME/live`, `/api/faces/ID`, `/api/exports/ID/picture`, `/api/shared/TOKEN`, `/api/shared/TOKEN/video.mp4`, `/api/shared/TOKEN/picture`,
+`/api/login/passkey`, `/api/passkeys` and everything below `/api/settings`. No key may read
 `/api/settings` or `/api/cameras/NAME/turn`.

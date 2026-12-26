@@ -11,10 +11,14 @@ export const SETTINGS = [
   ["search", "Search and descriptions", "language model llm"],
   ["notifications", "Notifications", "messages phone ntfy mqtt home assistant"],
   ["people", "Accounts", "users login password keys programs api token"],
+  ["login", "Your login", "passkey finger face password account"],
   ["log", "Who did what", "log audit history logins changes watched downloaded"],
   ["browser", "This browser", "dark light colours theme keyboard shortcuts"],
   ["installation", "Installation", "paths version"],
 ] as const;
+
+/** What also those find in the settings who may only watch. */
+export const forEverybody = (part: string): boolean => part === "login" || part === "browser";
 
 /** Where one looks, and where one sets something up. Only what there is on this installation. */
 export function menuOf({ analyzer, exports }: Overview, watches: boolean, limited: boolean): { look: Item[]; setup: Item[] } {
@@ -46,6 +50,6 @@ export function pagesOf(overview: Overview, watches: boolean, limited: boolean):
   const pages = [...look, ...setup].map(([name, title, words]) => ({ title, kind: "Page", href: `#${name}`, words }));
   const wall = { title: "Pictures only", kind: "Page", href: "#wall", words: "wall full screen" };
   const together = { title: "Side by side", kind: "Page", href: "#together", words: "several cameras at the same time synchronous" };
-  const parts = watches ? [] : SETTINGS.map(([name, title, words]) => ({ title, kind: "Settings", href: `#settings/${name}`, words }));
+  const parts = SETTINGS.filter(([name]) => !watches || forEverybody(name)).map(([name, title, words]) => ({ title, kind: "Settings", href: `#settings/${name}`, words }));
   return [...pages, wall, together, ...parts];
 }

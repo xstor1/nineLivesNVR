@@ -22,6 +22,7 @@ mod mode;
 mod notices;
 mod order;
 mod own_events;
+mod passkey;
 mod people;
 mod picture;
 mod playlist;
@@ -127,6 +128,7 @@ struct App {
     notices: notices::Notices,
     summaries: summary::Summaries,
     seen: seen::Seen,
+    challenges: passkey::Challenges,
     mode: mode::Kept,
     home: home::Home,
     turners: turning::Turners,
@@ -199,7 +201,7 @@ async fn guard(State(app): State<Shared>, request: Request, next: Next) -> Respo
     // Whoever has a link needs nothing else.
     let open = !path.starts_with("/api/")
         || path.starts_with("/api/shared/")
-        || matches!(path, "/api/session" | "/api/login");
+        || matches!(path, "/api/session" | "/api/login" | "/api/login/passkey");
     let key = app.keys.of(request.headers());
     let sight = app.sight(request.headers());
     // Asked last, because it may need a database.
@@ -279,10 +281,16 @@ fn allowed(request: &Request) -> bool {
     match *request.method() {
         Method::GET | Method::HEAD => !path.starts_with("/api/settings"),
         // Comparing a picture is a question, only too long for an address.
-        _ => matches!(
-            path,
-            "/api/login" | "/api/logout" | "/api/seen" | "/api/events/alike"
-        ),
+        _ => {
+            matches!(
+                path,
+                "/api/login"
+                    | "/api/login/passkey"
+                    | "/api/logout"
+                    | "/api/seen"
+                    | "/api/events/alike"
+            ) || path.starts_with("/api/passkeys")
+        }
     }
 }
 
@@ -304,7 +312,9 @@ async fn within(app: &Shared, sight: &Sight, path: &str) -> Result<(), Failure> 
         ]
         | ["events"]
         | ["events", "marks" | "alike"]
-        | ["bookmarks"] => return Ok(()),
+        | ["bookmarks"]
+        // Everybody's own.
+        | ["passkeys", ..] => return Ok(()),
         ["cameras", camera, _, ..] => Some((*camera).to_owned()),
         ["events", id, ..] => {
             let id: i64 = id.parse().map_err(|_| NOT_FOUND)?;
@@ -331,6 +341,7 @@ async fn session(State(app): State<Shared>, headers: HeaderMap) -> impl IntoResp
         "login_required": app.logins.required(),
         "user": app.logins.user(&headers),
         "watches": app.logins.only_watches(&headers),
+        "passkeys": app.logins.any_passkeys(),
         "limited": app.logins.required() && !app.logins.sight(&headers).all(),
     }))
 }
@@ -945,6 +956,7 @@ fn router(config: Config, place: Place, web: &FilePath) -> Result<(Router, Share
         backup: backup::State::default(),
         summaries: summary::Summaries::default(),
         seen: seen::Seen::new(config.storage.seen_file()),
+        challenges: passkey::Challenges::new()?,
         mode: mode::Kept::new(config.storage.mode_file()),
         home: home::Home::new(config.storage.home_file()),
         turners: turning::Turners::default(),
@@ -956,6 +968,10 @@ fn router(config: Config, place: Place, web: &FilePath) -> Result<(Router, Share
     let router = Router::new()
         .route("/api/session", get(session))
         .route("/api/login", post(log_in))
+        .route(
+            "/api/login/passkey",
+            get(passkey::ask).post(passkey::log_in),
+        )
         .route("/api/logout", post(log_out))
         .route("/api/cameras", get(cameras))
         .route(
@@ -973,6 +989,13 @@ fn router(config: Config, place: Place, web: &FilePath) -> Result<(Router, Share
         .route(
             "/api/settings",
             get(settings::general).patch(settings::edit_general),
+        )
+        .route("/api/passkeys", get(passkey::list).post(passkey::add))
+        .route("/api/passkeys/new", post(passkey::offer))
+        .route("/api/passkeys/{id}", axum::routing::delete(passkey::remove))
+        .route(
+            "/api/settings/users/{name}/passkeys",
+            axum::routing::delete(passkey::remove_all),
         )
         .route(
             "/api/settings/users/{name}/code",
@@ -3320,7 +3343,7 @@ mod tests {
             json!({ "password": "long enough" }),
         )
         .await;
-        let eva = json!([{ "name": "eva", "role": "admin", "cameras": null, "code": false }]);
+        let eva = json!([{ "name": "eva", "role": "admin", "cameras": null, "code": false, "passkeys": 0 }]);
         assert_eq!((made.0, &made.1["users"]), (200, &eva));
         assert!(!made.1.to_string().contains("argon"));
         assert_eq!(ask(&f, "GET", uri, json!(null)).await.0, 401);
@@ -3582,6 +3605,114 @@ mod tests {
         assert_eq!(ask(eva, "DELETE", uri, json!(null)).await.0, 404);
         assert_eq!(ask(bell, "POST", marks, ring).await.0, 401);
         assert_eq!(ask(bell, "GET", "/api/cameras", json!(null)).await.0, 401);
+    }
+
+    #[tokio::test]
+    async fn a_passkey_opens_instead_of_the_password() {
+        let hash = hash_password("pw").unwrap();
+        let person = |name: &str, more: &str| {
+            format!("[[api.user]]\nname='{name}'\npassword_hash='{hash}'\n{more}\n")
+        };
+        let ben = person("ben", "role='viewer'\ncameras=['cam']");
+        let f = Fixture::new(&(person("eva", "") + &ben));
+        let json_type = ("content-type", "application/json");
+        let login = "/api/login/passkey";
+        let cookie_of = |a: &Answer| {
+            let cookie = a.headers[header::SET_COOKIE].to_str().unwrap();
+            cookie.split(';').next().unwrap().to_owned()
+        };
+        let password = async |name: &str| {
+            let given = json!({ "name": name, "password": "pw" }).to_string();
+            cookie_of(&f.send("POST", "/api/login", &[json_type], given).await)
+        };
+        let ask = async |cookie: &str, method: &str, uri: &str, body: serde_json::Value| {
+            let headers = [("cookie", cookie), json_type];
+            let a = f.send(method, uri, &headers, body.to_string()).await;
+            let value = serde_json::from_str(&a.body).unwrap_or(json!(null));
+            (a.status.as_u16(), value)
+        };
+        let any = async || {
+            let session = f.get("/api/session").await.body;
+            serde_json::from_str::<serde_json::Value>(&session).unwrap()["passkeys"] == true
+        };
+        let open = async |device: &passkey::tests::Device| {
+            let question = f.get(login).await;
+            assert_eq!(question.headers["cache-control"], "no-store");
+            let question: serde_json::Value = serde_json::from_str(&question.body).unwrap();
+            let answer = device.sign(question["challenge"].as_str().unwrap());
+            f.send("POST", login, &[json_type], answer.to_string())
+                .await
+        };
+        let (eva, ben) = (password("eva").await, password("ben").await);
+        assert_eq!(f.get("/api/passkeys").await.status, 401);
+        assert!(!any().await);
+
+        // Who may only watch has a phone as well.
+        let mut phone = passkey::tests::Device::new(-7);
+        let (new, all_mine) = ("/api/passkeys/new", "/api/passkeys");
+        let right = json!({ "password": "pw" });
+        // Who finds an open page must not make a way in that stays.
+        let wrong = json!({ "password": "wrong" });
+        assert_eq!(ask(&ben, "POST", new, wrong).await.0, 400);
+        let (status, offer) = ask(&ben, "POST", new, right.clone()).await;
+        assert_eq!((status, &offer["user"]["name"]), (200, &json!("ben")));
+        let question = offer["challenge"].as_str().unwrap();
+        // It was offered to somebody else.
+        let (status, _) = ask(&eva, "POST", all_mine, phone.make(question)).await;
+        assert_eq!(status, 400);
+        assert_eq!(open(&phone).await.status, 401);
+        let (status, list) = ask(&ben, "POST", all_mine, phone.make(question)).await;
+        assert_eq!(
+            (status, &list["passkeys"][0]["name"]),
+            (200, &json!("My phone")),
+            "{list}"
+        );
+        assert!(list.get("users").is_none() && list.get("values").is_none());
+        assert!(any().await);
+        let kept = Config::load(&f.dir.path().join("nvr.toml"))
+            .unwrap()
+            .api
+            .user;
+        assert_eq!((kept[0].passkeys.len(), kept[1].passkeys.len()), (0, 1));
+
+        let by_phone = open(&phone).await;
+        assert_eq!(by_phone.status, 204);
+        let by_phone = cookie_of(&by_phone);
+        let (_, session) = ask(&by_phone, "GET", "/api/session", json!(null)).await;
+        assert_eq!(
+            (&session["user"], &session["watches"]),
+            (&json!("ben"), &json!(true))
+        );
+        // The same person as with the password, and nobody else's are to be seen.
+        let status = async |cookie: &str, uri: &str| ask(cookie, "GET", uri, json!(null)).await.0;
+        assert_eq!(status(&by_phone, "/api/settings").await, 403);
+        let (_, evas) = ask(&eva, "GET", "/api/passkeys", json!(null)).await;
+        assert_eq!(evas["passkeys"], json!([]));
+        let id = list["passkeys"][0]["id"].as_str().unwrap();
+        let mine = format!("/api/passkeys/{id}");
+        assert_eq!(ask(&eva, "DELETE", &mine, json!(null)).await.0, 404);
+
+        // A second one of the same person is not the first.
+        phone.id = vec![8; 20];
+        assert_eq!(open(&phone).await.status, 401);
+        phone.id = vec![7; 20];
+        // The login ends with the passkey, that of the password stays.
+        assert_eq!(ask(&ben, "DELETE", &mine, json!(null)).await.0, 200);
+        assert_eq!(status(&by_phone, "/api/cameras").await, 401);
+        assert_eq!(status(&ben, "/api/cameras").await, 200);
+        assert_eq!(open(&phone).await.status, 401);
+
+        // Somebody else helps when the phone is lost.
+        let (_, offer) = ask(&ben, "POST", new, right).await;
+        let made = phone.make(offer["challenge"].as_str().unwrap());
+        assert_eq!(ask(&ben, "POST", all_mine, made).await.0, 200);
+        let by_phone = cookie_of(&open(&phone).await);
+        let all = "/api/settings/users/ben/passkeys";
+        assert_eq!(ask(&ben, "DELETE", all, json!(null)).await.0, 403);
+        let (code, general) = ask(&eva, "DELETE", all, json!(null)).await;
+        assert_eq!((code, &general["users"][1]["passkeys"]), (200, &json!(0)));
+        assert_eq!(status(&by_phone, "/api/cameras").await, 401);
+        assert!(!any().await);
     }
 
     fn described_interface() -> String {

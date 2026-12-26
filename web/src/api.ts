@@ -16,6 +16,8 @@ export interface Session {
   watches: boolean;
   /** Sees only some of the cameras. */
   limited: boolean;
+  /** Somebody can log in with a passkey. */
+  passkeys: boolean;
 }
 
 export interface Camera {
@@ -125,7 +127,7 @@ export class HttpError extends Error {
   }
 }
 
-async function request(path: string, init?: RequestInit): Promise<Response> {
+export async function request(path: string, init?: RequestInit): Promise<Response> {
   const response = await fetch(path, { signal: AbortSignal.timeout(15_000), ...init });
   if (!response.ok) throw new HttpError(response.status);
   return response;

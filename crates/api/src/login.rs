@@ -11,7 +11,7 @@ use argon2::password_hash::phc::PasswordHash;
 use argon2::password_hash::{PasswordHasher, PasswordVerifier};
 use axum::http::{HeaderMap, header};
 use base64::prelude::{BASE64_STANDARD, Engine};
-use config::{Role, Secret, User};
+use config::{Passkey, Role, Secret, User};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -52,6 +52,18 @@ struct Session {
     /// Digest of the hash of the password with which it began, and of the key for codes.
     password: String,
     expires_ms: i64,
+    /// The id of the passkey with which it began.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    passkey: Option<String>,
+}
+
+impl Session {
+    /// Whether the passkey is still there, if one was needed.
+    fn may_stay(&self, users: &[User]) -> bool {
+        let Some(id) = &self.passkey else { return true };
+        let mut of = users.iter().filter(|u| u.name == self.user);
+        of.any(|u| u.passkeys.iter().any(|k| k.id == *id))
+    }
 }
 
 /// By the digest of the token, so that the file lets nobody in who reads it.
@@ -75,7 +87,9 @@ fn read(path: &Path, users: &[User]) -> Sessions {
     let mut sessions: Sessions = sessions.unwrap_or_default();
     let now = now_ms();
     sessions.retain(|_, s| {
-        s.expires_ms > now && password_of(users, &s.user).as_ref() == Some(&s.password)
+        s.expires_ms > now
+            && password_of(users, &s.user).as_ref() == Some(&s.password)
+            && s.may_stay(users)
     });
     sessions
 }
@@ -165,12 +179,17 @@ impl Logins {
     }
 
     /// Replaces the people who may log in. Who was removed or got another
-    /// password is logged out everywhere, except where the change was made.
+    /// password is logged out everywhere, except where the change was made. Without its
+    /// passkey a login ends there as well.
     pub fn set_users(&self, users: Vec<User>, here: Option<&HeaderMap>) {
         self.users().clone_from(&users);
         let here = here.and_then(token).map(digest);
         let mut changed = false;
         self.sessions().retain(|token, s| {
+            if !s.may_stay(&users) {
+                changed = true;
+                return false;
+            }
             let now = password_of(&users, &s.user);
             if now.as_ref() == Some(&s.password) {
                 return true;
@@ -193,6 +212,26 @@ impl Logins {
 
     pub fn knows(&self, name: &str) -> bool {
         self.users().iter().any(|u| u.name == name)
+    }
+
+    pub fn passkeys(&self, name: &str) -> Vec<Passkey> {
+        let users = self.users();
+        let user = users.iter().find(|u| u.name == name);
+        user.map(|u| u.passkeys.clone()).unwrap_or_default()
+    }
+
+    /// Whether the page has to offer them.
+    pub fn any_passkeys(&self) -> bool {
+        self.users().iter().any(|u| !u.passkeys.is_empty())
+    }
+
+    /// The person with this passkey.
+    pub fn whose(&self, id: &str) -> Option<(String, Passkey)> {
+        let users = self.users();
+        users.iter().find_map(|u| {
+            let key = u.passkeys.iter().find(|k| k.id == id)?;
+            Some((u.name.clone(), key.clone()))
+        })
     }
 
     /// Takes a noticeable part of a second on purpose.
@@ -226,6 +265,15 @@ impl Logins {
     /// Creates a session and returns the cookie to set. The proof is from before the
     /// password was checked.
     pub fn open_as(&self, user: &str, proof: Option<&String>) -> Result<String> {
+        self.begin(user, proof, None)
+    }
+
+    /// The same for somebody who has shown this passkey.
+    pub fn open_with(&self, user: &str, passkey: &str) -> Result<String> {
+        self.begin(user, self.proof(user).as_ref(), Some(passkey.to_owned()))
+    }
+
+    fn begin(&self, user: &str, proof: Option<&String>, passkey: Option<String>) -> Result<String> {
         let token = random()?;
         let now = now_ms();
         let expires_ms = now.saturating_add(i64::try_from(LIFETIME.as_millis())?);
@@ -238,7 +286,11 @@ impl Logins {
                 user: user.into(),
                 password: password.ok_or_else(|| anyhow!("the person was changed or removed"))?,
                 expires_ms,
+                passkey,
             };
+            if !session.may_stay(&self.users()) {
+                return Err(anyhow!("the passkey was removed"));
+            }
             sessions.retain(|_, s| s.expires_ms > now);
             if sessions.len() >= MAX_SESSIONS {
                 let oldest = sessions.iter().min_by_key(|(_, s)| s.expires_ms);
@@ -372,6 +424,7 @@ mod tests {
             role: Role::Admin,
             cameras: None,
             code_key: None,
+            passkeys: Vec::new(),
         }
     }
 

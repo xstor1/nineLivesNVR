@@ -490,6 +490,14 @@ changed, so filters and limits for single cameras hold as in the list. Text that
 is made harmless. Tested: the rows, the pages and the limit by unit tests, and the button in Chrome with a simulated server. **Not tested:** opening the
 file in Excel or LibreOffice, and thousands of real events.
 
+### Passkeys
+
+Log in with a finger, a face or the PIN of a device ([ADR 0028](adr/0028-passkeys.md), [how to](guide.md#log-in-with-a-passkey)). Tests cover all three
+kinds of signature, answers for another page, another name, another person, without the owner, too late and used twice. Tried with the whole
+server in Chrome on `localhost` with a simulated device: adding, logging in, a finger that is not verified, removing, somebody who may
+only watch, and the address of numbers. Light, dark and on the width of a phone. **Not tested:** a real phone or key, Safari and Firefox,
+Tailscale and a reverse proxy.
+
 ### A code from the phone at the login
 
 See [ADR 0026](adr/0026-code-at-the-login.md). Tests compare the codes with those of the standard and cover that each works once, that five wrong ones lead to a

@@ -41,7 +41,7 @@ in `/usr/share/doc/nvr` of the image.
 | tokio, tokio-tungstenite, futures | MIT (or Apache-2.0) | networking |
 | [rumqttc](https://github.com/bytebeamio/rumqtt) | Apache-2.0 | MQTT |
 | rustls, tokio-rustls | MIT or Apache-2.0 | HTTPS for messages, encrypted MQTT |
-| [aws-lc-rs](https://github.com/aws/aws-lc-rs) | ISC, Apache-2.0, MIT and BSD-3-Clause | cryptography for HTTPS |
+| [aws-lc-rs](https://github.com/aws/aws-lc-rs) | ISC, Apache-2.0, MIT and BSD-3-Clause | cryptography for HTTPS, checking passkeys |
 | webpki-roots | CDLA-Permissive-2.0 | list of certificate authorities by Mozilla |
 | roxmltree, http-auth, sha1 | MIT or Apache-2.0 | ONVIF |
 | axum, tower, tower-http | MIT | web server |

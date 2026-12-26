@@ -47,6 +47,9 @@ export const CHANGES: Record<string, string> = {
   "PUT settings/users/{name}/code": "A code from the phone is needed for the login of @",
   "DELETE settings/users/{name}/code": "No code is needed any more for the login of @",
   "DELETE settings/users/{name}": "Removed the login of @",
+  "DELETE settings/users/{name}/passkeys": "Removed all passkeys of @",
+  "POST passkeys": "Added the passkey @",
+  "DELETE passkeys/{id}": "Removed the passkey @",
   "POST settings/keys": "Made a key for the program @",
   "DELETE settings/keys/{name}": "Removed the key of the program @",
   "POST settings/messages": "Added the messages @",
@@ -97,10 +100,10 @@ export function deedOf(e: Entry, title: (camera: string) => string): string {
   const file = e.about ? `the export ${e.about}` : "an export";
   switch (e.kind) {
     case "login":
-      return "Logged in";
+      return e.what === "passkey" ? "Logged in with a passkey" : "Logged in";
     case "refused":
       return (
-        { code: "Right password, but a wrong code from the phone", "no code": "Right password, but no code from the phone" }[e.what] ??
+        { code: "Right password, but a wrong code from the phone", "no code": "Right password, but no code from the phone", passkey: "A passkey that does not fit" }[e.what] ??
         "Wrong name or password"
       );
     case "live":

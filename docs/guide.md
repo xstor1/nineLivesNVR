@@ -323,6 +323,34 @@ sees what the rule sends.
 changed or deleted something. It also shows wrong passwords. Only people who may change everything see it, and nobody can delete it on the page.
 It says which setting was changed, but not to what. `log_days` under `[api]` in `nvr.toml` keeps it for longer or, with 0, notes nothing.
 
+### Log in with a passkey
+
+A passkey logs you in with your finger, your face or the PIN of your device. It cannot be guessed, and a false page cannot ask for it. It needs
+no code from the phone, because it is two things already: the device and its owner. The password still works.
+
+Add one under *Settings → Your login*, on each device that has no passkey of yours yet. Devices of the same Apple or Google account share theirs. From then on the
+login has a second button. If a device is lost, remove its passkey there, or let somebody who may change everything do it under *Accounts*:
+wherever it was used, you are logged out. A new password leaves passkeys as they are. If somebody else knew the old one, look whether all passkeys
+are yours.
+
+**The address decides whether it works.** Browsers allow passkeys only over HTTPS and with a name, so not at `http://192.168.0.10:8080`. The page
+says so instead of offering a button that fails. Two ways to such an address:
+
+- **[Tailscale](https://tailscale.com/kb/1242/tailscale-serve)**, a private network between your own devices. Nothing is opened to the internet.
+  Install it on the server and on your devices, switch on *MagicDNS* and *HTTPS Certificates* on the page *DNS* of its settings, and enter on
+  the server:
+
+  ```bash
+  sudo tailscale serve --bg --https=443 http://127.0.0.1:8080
+  ```
+
+  The page is then at `https://SERVER.YOUR-NETWORK.ts.net`. The name of the server gets into a public list of certificates, so do not call it
+  anything private.
+- **A reverse proxy** with a certificate for a name of your own. It has to pass on the name (`Host`) as it came.
+
+A passkey belongs to the name under which it was made. With another name, make a new one. If nobody uses the address without HTTPS any
+more, set `https = true` in `[api]`: browsers then never send your login without encryption. As long as somebody does, leave it out, or they cannot log in.
+
 ## Bookmarks, also from other programs
 
 *Bookmark* below a camera, or the key B, marks the moment on the screen with a few words. It is a small flag on the time bar

@@ -10,7 +10,8 @@ services. Banks and mail ask for a second thing, mostly a code from the phone.
 ## Decision
 
 **Codes of an app on the phone** (RFC 6238): six digits, new every 30 seconds. Every such app can do it, nothing goes through the internet and it
-needs no HTTPS. Passkeys are safer against false pages, but browsers allow them only over HTTPS with a name, which most installations at home do not have.
+needs no HTTPS. Passkeys are safer against false pages, but browsers allow them only over HTTPS with a name, which most installations at home
+do not have. They came later, for those who do ([ADR 0028](0028-passkeys.md)).
 
 **For each person, off until somebody switches it on** under *Settings → Accounts*. It is switched on only after the phone has shown a code that
 fits, so nobody is locked out by a scan that did not work. If the code fits another time, the page says how far the clocks are apart.

@@ -28,8 +28,10 @@ const PAGE: usize = 100;
 const LONGEST_ABOUT: usize = 200;
 
 /// Questions, and what the page does by itself.
-const NO_CHANGE: [&str; 12] = [
+const NO_CHANGE: [&str; 14] = [
     "/api/login",
+    "/api/login/passkey",
+    "/api/passkeys/new",
     "/api/logout",
     "/api/seen",
     "/api/events/alike",

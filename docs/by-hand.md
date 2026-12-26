@@ -45,7 +45,7 @@ password_hash = "..."   # what the command printed
 ```
 
 The connection is not encrypted. To reach the page from the internet, use a VPN, or a reverse proxy with HTTPS and
-`https = true` in `[api]`.
+`https = true` in `[api]`. HTTPS with a name also allows to [log in with a passkey](guide.md#log-in-with-a-passkey).
 
 ## Detection
 
