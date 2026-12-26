@@ -29,6 +29,11 @@ and cannot send a header needs something between, such as Home Assistant.
 **The same again is one bookmark.** The same text from the same program on the same camera within 30 seconds makes the
 bookmark longer. A bell is pressed three times, and a sensor reports for as long as it is on.
 
+**A rule for messages can tell about bookmarks of programs**, if somebody switches that on. The picture is the one of an event
+at the same time and place, because whoever rings has usually been seen on the way. Nothing is decoded for it and nobody waits
+for it. The other way was a picture from go2rtc, which would need its part that runs ffmpeg. All parts that run other programs are
+switched off (`MODULES` in `crates/api/src/live.rs`). So where nothing is detected, the message has no picture.
+
 ## Consequences
 
 - `record` opens one more database. It is read at the same moments as the events, so the recording itself does not wait.

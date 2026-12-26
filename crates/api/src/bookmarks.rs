@@ -67,9 +67,9 @@ pub async fn add(
     if !(0.0..=LONGEST_BOOKMARK_MS as f64 / 1000.0).contains(&new.seconds) {
         return Err(refuse("seconds are between 0 and 86400"));
     }
-    let (source, join_ms) = match app.keys.of(&headers) {
-        Sent::Known(key) => (Some(key.name), AGAIN_MS),
-        _ => (app.logins.user(&headers), 0),
+    let (source, join_ms, by_program) = match app.keys.of(&headers) {
+        Sent::Known(key) => (Some(key.name), AGAIN_MS, true),
+        _ => (app.logins.user(&headers), 0, false),
     };
     let bookmark = Bookmark {
         id: 0,
@@ -84,7 +84,12 @@ pub async fn add(
     let add = move || Bookmarks::open(&path)?.add(&bookmark, join_ms);
     let added = tokio::task::spawn_blocking(add).await;
     let added = added.map_err(|_| internal())?;
-    added.map(Json).map_err(|e| failed(&e))
+    let (bookmark, new) = added.map_err(|e| failed(&e))?;
+    // Whoever marks something on the page knows about it.
+    if new && by_program {
+        app.notices.marked(bookmark.clone());
+    }
+    Ok(Json(bookmark))
 }
 
 #[derive(Deserialize)]

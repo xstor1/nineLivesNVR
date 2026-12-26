@@ -2849,9 +2849,14 @@ mod tests {
         assert!((first["start_ms"].as_i64().unwrap() - now_ms()).abs() < 60_000);
         let again = ask(bell, "POST", marks, ring.clone()).await.1;
         assert_eq!(again["id"], first["id"]);
+        // Phones are told about it once.
+        let waiting = f.app.notices.new_marks();
+        assert_eq!(waiting.len(), 1);
+        assert_eq!(waiting[0].text, "Doorbell");
         let past = json!({ "camera": "cam", "start_ms": T0, "seconds": 2.5 });
         let (_, past) = ask(eva, "POST", marks, past).await;
         assert_eq!(past["source"], "eva");
+        assert!(f.app.notices.new_marks().is_empty());
         assert_eq!(past["end_ms"].as_i64(), Some(T0 + 2500));
         for (wrong, status) in [
             (json!({ "camera": "yard" }), 404),

@@ -30,6 +30,7 @@ export interface Rule {
   checked?: boolean;
   pause_s?: number;
   picture?: boolean;
+  bookmarks?: boolean;
   troubles?: boolean;
   web?: string;
 }
@@ -52,6 +53,8 @@ export interface RuleForm {
   /** Minutes. */
   pause: string;
   picture: boolean;
+  /** What other programs mark. */
+  bookmarks: boolean;
   troubles: boolean;
 }
 
@@ -77,6 +80,7 @@ export const formOfRule = (r?: Rule): RuleForm => ({
   checked: r?.checked ?? true,
   pause: String((r?.pause_s ?? 60) / 60),
   picture: r?.picture ?? true,
+  bookmarks: r?.bookmarks ?? false,
   troubles: r?.troubles ?? !r,
 });
 
@@ -84,7 +88,7 @@ export function wrongInRule(form: RuleForm, isNew: boolean): string | undefined 
   if (!form.name.trim()) return "Give it a name, such as the one of the phone.";
   if (isNew && !form.url.trim()) return "Enter the address.";
   if (form.url.trim() && !/^https?:\/\/[^/\s]+/.test(form.url.trim())) return "The address has to begin with https:// or http://.";
-  if (!form.events && !form.troubles) return "Choose events, failures or both.";
+  if (!form.events && !form.bookmarks && !form.troubles) return "Choose what it should tell you about.";
   if (form.hours && !(form.from && form.to)) return "Enter both times.";
   if (!(read(form.pause) >= 0 && read(form.pause) <= 1440)) return "The pause must be a number of minutes up to 1440.";
   return undefined;
@@ -106,6 +110,7 @@ export function patchOfRule(form: RuleForm, place: { web: string; timezone: stri
     checked: form.checked,
     pause_s: Math.round(read(form.pause) * 60),
     picture: form.picture,
+    bookmarks: form.bookmarks,
     troubles: form.troubles,
     web: place.web,
   };
@@ -132,12 +137,15 @@ export function trialOfRule(form: RuleForm, timezone: string): Patch | undefined
 /** In one line, what a rule does. `titles` are those of cameras. */
 export function summary(r: Rule, titles: (name: string) => string, many: (o: ObjectName) => string): string {
   const parts: string[] = [];
+  const cameras = r.cameras?.length ? (r.cameras.length > 3 ? `on ${r.cameras.length} cameras` : `on ${r.cameras.map(titles).join(", ")}`) : "on all cameras";
+  const when = WHEN.find(([name]) => name === r.when && name !== "always")?.[1].toLowerCase() ?? "";
+  const hours = r.from && r.to ? `from ${r.from} to ${r.to}` : "";
+  const line = (...words: string[]) => parts.push(words.filter(Boolean).join(" "));
   if (r.events ?? true) {
     const what = r.objects?.length ? r.objects.map(many).join(", ") : "Everything that is found";
-    const where = r.zones?.length ? `in ${r.zones.join(", ")}` : r.cameras?.length ? (r.cameras.length > 3 ? `on ${r.cameras.length} cameras` : `on ${r.cameras.map(titles).join(", ")}`) : "on all cameras";
-    const when = WHEN.find(([name]) => name === r.when && name !== "always")?.[1].toLowerCase() ?? "";
-    parts.push([what, where, when, r.from && r.to ? `from ${r.from} to ${r.to}` : ""].filter(Boolean).join(" "));
-  }
+    line(what, r.zones?.length ? `in ${r.zones.join(", ")}` : cameras, when, hours);
+    if (r.bookmarks) line("Other programs");
+  } else if (r.bookmarks) line("Other programs", cameras, when, hours);
   if (r.troubles) parts.push("Failures");
   return parts.join(" · ");
 }

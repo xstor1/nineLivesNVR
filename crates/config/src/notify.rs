@@ -69,6 +69,10 @@ pub struct Notify {
     pub pause_s: f64,
     #[serde(default = "crate::default_true")]
     pub picture: bool,
+    /// Also when another program marks a moment, such as a doorbell. Of all that is
+    /// about events only the cameras, the hours, the pause and the picture count.
+    #[serde(default)]
+    pub bookmarks: bool,
     /// Also when a camera, the recording or the detection fails, at any time of the day.
     #[serde(default)]
     pub troubles: bool,
