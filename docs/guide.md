@@ -492,5 +492,6 @@ the Alertmanager of Prometheus, not by Ninelives; its own [messages](#messages-t
 | Nothing is detected | Does the camera have a small stream? Is detection on? *System* tells whether the analysis runs |
 | No picture in the live view | Some browsers cannot show H.265. Let the small stream be H.264 |
 | The system disk gets fuller with every update | `docker system df` shows what Docker holds. `docker builder prune` removes what it kept from building, for **all** programs that were built on this computer. Recordings and settings are not touched, the next update takes longer |
+| `docker stats` shows more and more memory for `record` | That is what Linux remembers of files that were written, and it gives it back when something else needs it. In one home with 16 cameras it was 557 MB, of which the recorder itself held 41 MB. *System* shows what the programs really use |
 | Anything else | `docker compose logs --tail 50 record` (or `api`, `analyze`). Passwords do not appear there |
 | It is still the camera | [Tell us which one](https://github.com/xstor1/nineLivesNVR/issues/new?template=camera.yml), so that it can be corrected for others as well |
