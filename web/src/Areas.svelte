@@ -354,6 +354,12 @@
                 <button class="link small" type="button" onclick={() => partly(area)}>{area.parts ? "Enter the whole sides instead" : "Measure only a piece of each side"}</button>
               {/if}
             </div>
+          {:else}
+            <p class="small mute">
+              {current.points.length < 4
+                ? "With exactly four corners, a rectangle on the road, a zone can also measure how fast cars drive."
+                : `Speed is measured only in zones with exactly four corners, and this one has ${current.points.length}. Add another zone for it, a rectangle on the road. It may lie over this one.`}
+            </p>
           {/if}
         {:else}
           {const area = $derived(current)}
