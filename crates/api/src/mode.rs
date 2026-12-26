@@ -76,25 +76,16 @@ pub struct Change {
     quiet_until_ms: Option<i64>,
 }
 
-/// For the page. `null` while nobody is told about events and nothing switches
-/// by itself.
+/// For the page, which always shows the switch: whoever looks for it before the first
+/// message is set up would not find it, and other programs may use it even so.
 pub fn state(config: &Config, mode: &Mode, by: By) -> Value {
-    let automatic = by != By::Hand;
-    let rules = || config.notify.iter().filter(|r| r.enabled && r.events);
-    if rules().next().is_none() && !automatic {
-        return Value::Null;
-    }
-    full(config, mode, by)
-}
-
-fn full(config: &Config, mode: &Mode, by: By) -> Value {
     let automatic = by != By::Hand;
     let mut rules = config.notify.iter().filter(|r| r.enabled && r.events);
     json!({
         "away": mode.away,
         "since_ms": mode.since_ms,
         "quiet_until_ms": mode.is_quiet(now_ms()).then_some(mode.quiet_until_ms),
-        // Otherwise the switch would do nothing.
+        // Otherwise no message depends on the switch.
         "matters": automatic || rules.any(|r| r.when != When::Always),
         "by": by,
         "left_ms": mode.away.then_some(mode.left_ms),
@@ -104,7 +95,7 @@ fn full(config: &Config, mode: &Mode, by: By) -> Value {
 
 /// For other programs, which ask also while no rule depends on it.
 pub async fn show(State(app): State<Shared>) -> Json<Value> {
-    Json(full(&app.config(), &app.mode.now(), app.home.by()))
+    Json(state(&app.config(), &app.mode.now(), app.home.by()))
 }
 
 pub async fn change(
@@ -144,6 +135,5 @@ pub async fn change(
     };
     let done = [turned.then(|| mode.name()), paused.then_some(pause)];
     told.about(&done.into_iter().flatten().collect::<Vec<_>>().join(", "));
-    let state = if program { full } else { state };
     Ok(Json(state(&app.config(), &mode, app.home.by())))
 }

@@ -20,7 +20,7 @@ export const pausedUntil = (mode: Mode, now: number): number | undefined =>
 /** In the menu, where there is little room. */
 export function modeName(mode: Mode, now: number): string {
   if (pausedUntil(mode, now)) return "Paused";
-  return !mode.matters ? "Messages" : mode.away ? "Away" : "At home";
+  return mode.away ? "Away" : "At home";
 }
 
 /** What it means for messages right now. */
@@ -28,7 +28,7 @@ export function modeText(mode: Mode, now: number): string {
   const end = pausedUntil(mode, now);
   if (end === undefined) {
     const since = mode.away && mode.left_ms ? `Nobody is at home since ${moment(mode.left_ms, now)}. ` : "";
-    return `${since}Messages are sent as they are set up.`;
+    return since + (mode.matters ? "Messages are sent as they are set up." : "No message depends on it yet. One can be set up to come only when away.");
   }
   const tomorrow = startOfDay(end) !== startOfDay(now) ? " tomorrow" : "";
   return `No messages about events until ${clock(end, false)}${tomorrow}. Failures are still told.`;

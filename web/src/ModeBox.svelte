@@ -48,15 +48,13 @@
 >
   <div class="inner">
     <header>
-      <h2 id="mode">Messages</h2>
+      <h2 id="mode">Home and away</h2>
       <button class="button icon" type="button" aria-label="Close" title="Close" onclick={() => box?.close()}><Icon name="close" /></button>
     </header>
-    {#if mode.matters}
-      <div class="choice" role="group" aria-label="Is somebody at home?">
-        <button type="button" aria-pressed={!mode.away} onclick={() => change({ away: false })}>At home</button>
-        <button type="button" aria-pressed={mode.away} onclick={() => change({ away: true })}>Away</button>
-      </div>
-    {/if}
+    <div class="choice" role="group" aria-label="Is somebody at home?">
+      <button type="button" aria-pressed={!mode.away} onclick={() => change({ away: false })}>At home</button>
+      <button type="button" aria-pressed={mode.away} onclick={() => change({ away: true })}>Away</button>
+    </div>
     <p class="small mute" role="status">{modeText(mode, now)}</p>
     {#if mode.by === "phones" && home?.phones.length}
       <ul class="small">
@@ -69,14 +67,14 @@
       {#if pausedUntil(mode, now)}
         <button class="button main" type="button" onclick={() => change({ quiet_until_ms: 0 })}>Send them again</button>
       {:else}
-        <span>Pause</span>
+        <span>Pause messages</span>
         {#each PAUSES as [title, until] (title)}
           <button class="button" type="button" onclick={() => change({ quiet_until_ms: until(now) })}>{title}</button>
         {/each}
       {/if}
     </div>
     {#if problem}<p class="red" role="alert">{problem}</p>{/if}
-    <a class="link small" href="#settings/notifications" onclick={() => box?.close()}>{mode.by === "hand" && mode.matters ? "Whom to tell, and switching by itself" : "Whom to tell about what"}</a>
+    <a class="link small" href="#settings/notifications" onclick={() => box?.close()}>{mode.by === "hand" ? "Whom to tell, and switching by itself" : "Whom to tell about what"}</a>
   </div>
 </dialog>
 

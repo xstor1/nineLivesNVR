@@ -204,8 +204,9 @@
     <p class="small mute">
       {#if f.format === "ntfy"}
         Install the free app <a class="link" href="https://ntfy.sh" target="_blank" rel="noreferrer">ntfy</a>, tap plus and enter the part
-        after the last slash. Messages and pictures go through the server in the address, so whoever knows it can read them. ntfy
-        can also run on a server of your own.
+        after the last slash. Messages and pictures go through the server in the address, so whoever knows it can read them. If you
+        switch off <em>With a picture</em> below, only text leaves your home, and a press on the message opens the event here. ntfy can also run on a server of
+        your own.
       {:else}
         A webhook. The address gets JSON with the event and its picture, for example a webhook of Home Assistant or n8n.
       {/if}
