@@ -339,6 +339,23 @@ impl General {
         Ok(())
     }
 
+    /// Messages about a group follow it to its new name. Tells whether there are any.
+    pub fn rename_group(&mut self, old: &str, new: &str) -> Result<bool, Problems> {
+        let mut all = self.messages()?;
+        let mut found = false;
+        let groups = all.iter_mut().filter_map(|m| m.get_mut("groups"));
+        for group in groups.filter_map(Value::as_array_mut).flatten() {
+            if group.as_str() == Some(old) {
+                *group = new.into();
+                found = true;
+            }
+        }
+        if found {
+            self.table.insert("notify".into(), Value::Array(all));
+        }
+        Ok(found)
+    }
+
     pub fn remove_message(&mut self, name: &str) -> Result<(), Problems> {
         let mut all = self.messages()?;
         all.retain(|m| !is(m, name));
@@ -699,9 +716,14 @@ mod tests {
             .set_message(Some("home"), patch(json!({ "enabled": false })))
             .unwrap();
         general.remove_message("old").unwrap();
+        assert!(!general.rename_group("Inside", "House").unwrap());
+        let about = json!({ "groups": ["Inside", "Yard"], "alarm": true });
+        general.set_message(Some("home"), patch(about)).unwrap();
+        assert!(general.rename_group("Inside", "House").unwrap());
         let config = general.save().unwrap();
         assert_eq!(config.notify.len(), 1);
         assert!(!config.notify[0].enabled);
+        assert_eq!(config.notify[0].groups, ["House", "Yard"]);
 
         let mqtt =
             json!({ "mqtt": { "server": "ha.local", "username": "me", "password": "hunter5" } });

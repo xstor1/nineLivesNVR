@@ -2643,6 +2643,10 @@ mod tests {
         dogs.rule.cameras = vec!["gone".into()];
         let day = daily::look(&f.app, &config, &dogs).await;
         assert_eq!(day.broken, ["None of its cameras is in use"]);
+        // The same for a group without cameras.
+        (dogs.rule.cameras, dogs.rule.groups) = (vec![], vec!["Gone".into()]);
+        let day = daily::look(&f.app, &config, &dogs).await;
+        assert_eq!(day.broken, ["None of its cameras is in use"]);
         assert_eq!((day.missing.len(), day.seen), (0, None));
         // Whoever has just begun is not broken.
         let begins = index::RecorderStatus {
@@ -3309,6 +3313,44 @@ mod tests {
         assert_eq!(after["cameras"][0]["name"], "yard");
         assert_eq!(after["cameras"][0]["groups"], json!([]));
         assert_eq!(after["cameras"][1]["groups"], json!(["Inside"]));
+
+        // A message about a group must not fall silent because somebody tidies up.
+        let alarm = json!({ "name": "alarm", "url": "http://127.0.0.1:9/x", "groups": ["Inside"] });
+        let (status, _) = ask(&f, "POST", "/api/settings/messages", alarm).await;
+        assert_eq!(status, 200);
+        let groups = |name: &str, was: Option<&str>| json!([{ "name": name, "cameras": ["cam"], "was": was }]);
+        let place = "/api/settings/groups";
+        let (status, no) = ask(&f, "PUT", place, groups("House", None)).await;
+        assert_eq!(status, 400);
+        assert!(no["error"].as_str().unwrap().contains("\"alarm\""), "{no}");
+        let (status, _) = ask(&f, "PUT", place, groups("House", Some("Inside"))).await;
+        assert_eq!(status, 200);
+        assert_eq!(f.app.config().notify[0].groups, ["House"]);
+
+        // Also if the browser goes away while its turn has not come yet.
+        let turn = f.app.changing.lock().await;
+        let gone = ask(&f, "PUT", place, groups("Home", Some("House")));
+        let soon = std::time::Duration::from_millis(300);
+        assert!(tokio::time::timeout(soon, gone).await.is_err());
+        drop(turn);
+        for _ in 0..100 {
+            if f.app.config().notify[0].groups == ["Home"] {
+                break;
+            }
+            tokio::time::sleep(soon / 10).await;
+        }
+        let config = f.app.config();
+        assert_eq!(config.notify[0].groups, ["Home"]);
+        assert!(config.cameras.iter().any(|c| c.groups == ["Home"]));
+
+        // Or while the camera is off: it comes back some day.
+        let cam = format!("{list}/cam");
+        for on in [false, true] {
+            let (status, _) = ask(&f, "PATCH", &cam, json!({ "enabled": on })).await;
+            assert_eq!(status, 200);
+            let (status, _) = ask(&f, "PUT", place, json!([])).await;
+            assert_eq!(status, 400);
+        }
 
         assert_eq!(ask(&f, "DELETE", &yard, json!(null)).await.0, 200);
         assert_eq!(ask(&f, "DELETE", &yard, json!(null)).await.0, 400);
@@ -4808,7 +4850,7 @@ mod tests {
             event: None,
             scene: Some(("cam".into(), T0 + n)),
             picture: None,
-            urgent: true,
+            urgent: notify::Urgent::Yes,
             details: json!(null),
         };
         let begun = std::time::Instant::now();

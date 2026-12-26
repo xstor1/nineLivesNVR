@@ -128,7 +128,7 @@
     if (groups.some((g) => g.name === name && g.name !== edited?.name))
       return void (groupProblem = "There is a group with this name already.");
     const made: Group = { name, cameras: members };
-    const next = edited ? groups.map((g) => (g.name === edited?.name ? made : g)) : [...groups, made];
+    const next = edited ? groups.map((g) => (g.name === edited?.name ? { ...made, was: g.name } : g)) : [...groups, made];
     if (await save(() => saveGroups(next))) groupDialog?.close();
     else groupProblem = problem;
   }

@@ -418,7 +418,10 @@ pub async fn rehearse(
     let look = move |db: &Events| {
         let mut events = db.list(&events::Filter {
             from_ms: Some(now_ms() - REHEARSED_MS),
-            cameras: rule.cameras.clone(),
+            // Nothing stands for all, also if a group has no camera. The rule leaves those out.
+            cameras: (rule.chosen(&config.cameras).into_iter())
+                .map(str::to_owned)
+                .collect(),
             objects: rule.objects.clone(),
             limit: MOST_REHEARSED,
             ..Default::default()
@@ -431,7 +434,7 @@ pub async fn rehearse(
             _ => first.max(now_ms() - REHEARSED_MS),
         };
         events.reverse();
-        let told = notify::rehearse(&rule, &events, second_check);
+        let told = notify::rehearse(&rule, &events, &config.cameras, second_check);
         let mut cameras: BTreeMap<&str, usize> = BTreeMap::new();
         for event in &told {
             *cameras.entry(&event.camera).or_default() += 1;

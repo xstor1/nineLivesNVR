@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { formOfRule, patchOfRule, type Rule, secretTopic, summary, trialOfRule, wordsToChoose, wrongInRule } from "./messages.ts";
+import { formOfAlarm, formOfRule, isAboutNothing, patchOfRule, type Rule, secretTopic, summary, trialOfRule, wordsToChoose, wrongInRule } from "./messages.ts";
 
 const place = { web: "http://nvr:8080", timezone: "Europe/Prague" };
 
@@ -37,6 +37,23 @@ test("a rule is told in one line", () => {
   assert.equal(text({ events: false, bookmarks: true, cameras: ["gate"], when: "home" }), "Programs and cameras on GATE when at home");
   assert.equal(text({ events: false, bookmarks: true, bookmark_texts: ["Doorbell", "Water"] }), "Doorbell, Water on all cameras");
   assert.equal(text({ when: "away" }), "Everything that is found on all cameras when away");
+});
+
+test("an alarm is about a group of cameras while nobody is there", () => {
+  const form = { ...formOfAlarm(), url: "https://ntfy.sh/x", groups: ["Inside"] };
+  assert.equal(wrongInRule(form, true), undefined);
+  const patch = patchOfRule(form, place);
+  assert.deepEqual([patch.alarm, patch.groups, patch.when, patch.objects], [true, ["Inside"], "away", ["person"]]);
+  assert.deepEqual(trialOfRule(form, "UTC")?.groups, ["Inside"]);
+  const rule: Rule = { name: "Alarm", host: null, token: false, alarm: true, groups: ["Inside"], when: "away" };
+  assert.equal(summary(rule, (n) => n, (o) => o), "Alarm: Everything that is found in Inside when away");
+  assert.match(summary({ ...rule, cameras: ["gate"] }, (n) => n, (o) => o), /in Inside and on gate/);
+  assert.deepEqual([patchOfRule(formOfRule(), place).alarm, patchOfRule(formOfRule(), place).groups], [null, null]);
+  const cameras = [{ name: "hall", groups: ["Inside"] }, { name: "gate", groups: [] }];
+  assert.equal(isAboutNothing(rule, cameras), false);
+  assert.equal(isAboutNothing({ ...rule, groups: ["Gone"] }, cameras), true, "it would be silent");
+  assert.equal(isAboutNothing({ ...rule, groups: [], cameras: ["gate"] }, cameras), false);
+  assert.equal(isAboutNothing({ ...rule, groups: undefined }, cameras), false, "all cameras");
 });
 
 test("only who comes in is told", () => {

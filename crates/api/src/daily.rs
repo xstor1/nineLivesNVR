@@ -75,10 +75,7 @@ pub async fn attempt(
 /// What is known about that time. What cannot be found out is said or left out: a
 /// message with less in it is better than none.
 pub(crate) async fn look(app: &Shared, config: &Config, due: &Due) -> Day {
-    let about = |c: &&config::Camera| {
-        let only = &due.rule.cameras;
-        only.is_empty() || only.contains(&c.name)
-    };
+    let about = |c: &&config::Camera| due.rule.covers(&c.name, &config.cameras);
     let cameras: Vec<_> = config.cameras.iter().filter(about).collect();
     let mut day = Day {
         cameras: (cameras.iter())
@@ -86,7 +83,7 @@ pub(crate) async fn look(app: &Shared, config: &Config, due: &Due) -> Day {
             .collect(),
         ..Day::default()
     };
-    if cameras.is_empty() && !due.rule.cameras.is_empty() {
+    if cameras.is_empty() && !due.rule.is_everywhere() {
         day.broken.push("None of its cameras is in use".into());
         return day;
     }
@@ -198,7 +195,9 @@ async fn seen(app: &Shared, config: &Config, due: &Due, day: &mut Day) {
     let filter = Filter {
         from_ms: Some(due.from_ms),
         to_ms: Some(due.to_ms),
-        cameras: due.rule.cameras.clone(),
+        cameras: (due.rule.chosen(&config.cameras).into_iter())
+            .map(str::to_owned)
+            .collect(),
         objects: due.rule.objects.clone(),
         zones: due.rule.zones.clone(),
         came_from: due.rule.came_from.clone(),

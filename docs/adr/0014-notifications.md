@@ -28,6 +28,11 @@ page makes up a long one, and addresses are treated as passwords: the web shows 
 ended. What it doubts is not sent, and what it recognises as something else counts as that. Nobody waits more than a
 minute: then the message goes out unchecked, because a burglar who stays is worse than a wrong message.
 
+**A rule can be about groups of cameras, and an alarm** (`groups` and `alarm`, added on 26 December 2026). A group is looked up when something happens, so a
+camera that joins it is covered at once. A group without cameras is nothing, never all cameras. Renaming a group on the page
+renames it in the rules, and one that a rule is about cannot be deleted there: an alarm must not fall silent because somebody
+tidies up. Only events are sent as alarms, with the highest priority of ntfy. Failures keep the one below.
+
 **A direction is the order of two zones** (`came_from`, added on 25 December 2026). Other recorders have lines to cross. Zones are drawn already,
 their order is stored with every event, also of the past, and somebody who stands on a line does not cross it ten times. A zone that was left
 and entered again for a second each is in the order again. At first each zone was there only once. Then somebody who came in and went out

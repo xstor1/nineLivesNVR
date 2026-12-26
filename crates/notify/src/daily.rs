@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::Message;
-use crate::rules::linked;
+use crate::rules::{Urgent, linked};
 
 /// When the computer was off at that time, it is still sent so much later.
 const LATE_MS: i64 = 3 * 3_600_000;
@@ -212,7 +212,7 @@ pub fn summed_up(due: &Due, day: &Day) -> Message {
         event: None,
         scene: None,
         picture: None,
-        urgent: false,
+        urgent: Urgent::No,
         details: json!({ "day": {
             "from_ms": from_ms,
             "to_ms": to_ms,

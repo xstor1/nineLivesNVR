@@ -22,6 +22,8 @@ export interface Rule {
   token: boolean;
   events?: boolean;
   cameras?: string[];
+  /** All cameras in these groups as well. */
+  groups?: string[];
   objects?: ObjectName[];
   zones?: string[];
   /** Zones where it was before. */
@@ -34,6 +36,8 @@ export interface Rule {
   checked?: boolean;
   pause_s?: number;
   picture?: boolean;
+  /** With the highest priority. */
+  alarm?: boolean;
   bookmarks?: boolean;
   bookmark_texts?: string[];
   troubles?: boolean;
@@ -50,6 +54,7 @@ export interface RuleForm {
   token: string;
   events: boolean;
   cameras: string[];
+  groups: string[];
   objects: ObjectName[];
   zones: string[];
   cameFrom: string[];
@@ -63,6 +68,7 @@ export interface RuleForm {
   /** Minutes. */
   pause: string;
   picture: boolean;
+  alarm: boolean;
   /** What other programs mark and what cameras tell themselves. */
   bookmarks: boolean;
   /** Only those that are called like this. */
@@ -85,6 +91,7 @@ export const formOfRule = (r?: Rule): RuleForm => ({
   token: "",
   events: r?.events ?? true,
   cameras: r?.cameras ?? [],
+  groups: r?.groups ?? [],
   objects: r ? (r.objects ?? []) : ["person"],
   zones: r?.zones ?? [],
   cameFrom: r?.came_from ?? [],
@@ -96,12 +103,20 @@ export const formOfRule = (r?: Rule): RuleForm => ({
   checked: r?.checked ?? true,
   pause: String((r?.pause_s ?? 60) / 60),
   picture: r?.picture ?? true,
+  alarm: r?.alarm ?? false,
   bookmarks: r?.bookmarks ?? false,
   texts: r?.bookmark_texts ?? [],
   troubles: r?.troubles ?? !r,
   daily: Boolean(r?.daily),
   dailyAt: r?.daily ?? "07:00",
 });
+
+/** People in the house while nobody should be there: what most want an alarm for. */
+export const formOfAlarm = (): RuleForm => ({ ...formOfRule(), name: "Alarm", when: "away", alarm: true, troubles: false });
+
+/** Its cameras or its group were removed, so it stays silent. */
+export const isAboutNothing = (r: Rule, cameras: { name: string; groups: string[] }[]): boolean =>
+  Boolean(r.cameras?.length || r.groups?.length) && !cameras.some((c) => r.cameras?.includes(c.name) || c.groups.some((g) => r.groups?.includes(g)));
 
 /** The field can be out of sight with something in it. */
 const choosesSpeed = (form: RuleForm) => (form.events || form.daily) && form.fast.trim() !== "";
@@ -130,6 +145,7 @@ export function patchOfRule(form: RuleForm, place: { web: string; timezone: stri
     format: form.format,
     events: form.events,
     cameras: form.cameras,
+    groups: form.groups.length ? form.groups : null,
     objects: form.objects,
     zones: form.zones,
     came_from: form.zones.length && form.cameFrom.length ? form.cameFrom : null,
@@ -141,6 +157,7 @@ export function patchOfRule(form: RuleForm, place: { web: string; timezone: stri
     checked: form.checked,
     pause_s: Math.round(read(form.pause) * 60),
     picture: form.picture,
+    alarm: form.events && form.alarm ? true : null,
     bookmarks: form.bookmarks,
     bookmark_texts: form.bookmarks && form.texts.length ? form.texts : null,
     troubles: form.troubles,
@@ -158,6 +175,7 @@ export function trialOfRule(form: RuleForm, timezone: string): Patch | undefined
   if (!form.events || (form.fast.trim() && !(read(form.fast) >= 1 && read(form.fast) <= 300)) || (form.hours && !(form.from && form.to)) || !(pause >= 0 && pause <= 1440)) return undefined;
   return {
     cameras: form.cameras,
+    groups: form.groups,
     objects: form.objects,
     zones: form.zones,
     ...(form.zones.length ? { came_from: form.cameFrom } : {}),
@@ -187,20 +205,22 @@ export function wordsToChoose(chosen: string[], own: string[], marked: Pick<Book
 /** In one line, what a rule does. `titles` are those of cameras. */
 export function summary(r: Rule, titles: (name: string) => string, many: (o: ObjectName) => string): string {
   const parts: string[] = [];
-  const cameras = r.cameras?.length ? (r.cameras.length > 3 ? `on ${r.cameras.length} cameras` : `on ${r.cameras.map(titles).join(", ")}`) : "on all cameras";
+  const some = r.cameras?.length ? (r.cameras.length > 3 ? `on ${r.cameras.length} cameras` : `on ${r.cameras.map(titles).join(", ")}`) : "";
+  const groups = r.groups?.length ? `in ${r.groups.join(", ")}` : "";
+  const cameras = [groups, some].filter(Boolean).join(" and ") || "on all cameras";
   const when = WHEN.find(([name]) => name === r.when && name !== "always")?.[1].toLowerCase() ?? "";
   const hours = r.from && r.to ? `from ${r.from} to ${r.to}` : "";
   const marks = r.bookmark_texts?.length ? r.bookmark_texts.join(", ") : "Programs and cameras";
   const line = (...words: string[]) => parts.push(words.filter(Boolean).join(" "));
   if (r.events ?? true) {
     const what = r.objects?.length ? r.objects.map(many).join(", ") : "Everything that is found";
-    line(what, r.zones?.length ? [r.came_from?.length ? `from ${r.came_from.join(", ")} to` : "in", r.zones.join(", ")].join(" ") : cameras, r.min_kmh ? `at ${r.min_kmh} km/h or faster` : "", when, hours);
+    line(r.alarm ? "Alarm:" : "", what, r.zones?.length ? [r.came_from?.length ? `from ${r.came_from.join(", ")} to` : "in", r.zones.join(", ")].join(" ") : cameras, r.min_kmh ? `at ${r.min_kmh} km/h or faster` : "", when, hours);
     if (r.bookmarks) line(marks);
   } else if (r.bookmarks) line(marks, cameras, when, hours);
   if (r.daily) {
     // With events it is about the same ones.
     const what = r.events === false && r.objects?.length ? `of ${r.objects.map(many).join(", ")}` : "";
-    line("Summary", what, r.events === false && r.cameras?.length ? cameras : "", `at ${r.daily}`);
+    line("Summary", what, r.events === false && (some || groups) ? cameras : "", `at ${r.daily}`);
   }
   if (r.troubles) parts.push("Failures");
   return parts.join(" · ");
