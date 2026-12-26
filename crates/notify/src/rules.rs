@@ -731,7 +731,11 @@ mod tests {
         assert_eq!(told[0].urgent, Urgent::Alarm);
         assert_eq!(told[0].json()["alarm"], true);
         let tried = trial(&f.config.notify[0]);
-        assert_eq!(tried.urgent, Urgent::Alarm, "nobody would know how it rings");
+        assert_eq!(
+            tried.urgent,
+            Urgent::Alarm,
+            "nobody would know how it rings"
+        );
         assert!(tried.title.starts_with("Alarm: "), "{}", tried.title);
         // What a doorbell or a camera that failed says is none.
         let usual = Fixture::new("", false);
