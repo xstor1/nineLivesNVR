@@ -9,6 +9,7 @@ The answer comes from docs/api.md; a test in `crates/api` compares that with the
 
 import http.server
 import json
+import os
 import pathlib
 import re
 import subprocess
@@ -54,7 +55,7 @@ def main():
         settings = (ROOT / "monitoring/homepage.yaml").read_text().replace("SERVER:8080", "127.0.0.1:18090")
         (pathlib.Path(work) / "services.yaml").write_text(settings)
         allowed = ["-e", "HOMEPAGE_ALLOWED_HOSTS=127.0.0.1:3000", "-e", f"HOMEPAGE_VAR_NINELIVES_KEY={KEY}"]
-        homepage = ["docker", "run", "-d", "--name", "try-homepage", "--network", "host", *allowed, "-v", f"{work}:/app/config"]
+        homepage = ["docker", "run", "-d", "--name", "try-homepage", "--network", "host", *allowed, "--user", f"{os.getuid()}:{os.getgid()}", "-v", f"{work}:/app/config"]
         subprocess.run([*homepage, "ghcr.io/gethomepage/homepage:latest"], check=True, stdout=subprocess.DEVNULL)
         try:
             for state, words in (
