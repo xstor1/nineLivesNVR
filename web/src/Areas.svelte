@@ -1,7 +1,7 @@
 <script lang="ts">
   /** Drawing where a camera looks for something. */
   import { tick, untrack } from "svelte";
-  import { type Area, changes, doubt, forConfig, fromConfig, isRoad, lengthOf, place, problem, removeCorner, snapped } from "./areas.ts";
+  import { type Area, changes, doubt, finely, forConfig, fromConfig, isRoad, lengthOf, newScale, place, problem, removeCorner, scaleDoubt, snapped } from "./areas.ts";
   import { getAreas, type Overview } from "./api.ts";
   import Header from "./Header.svelte";
   import { mayLeave, menu, nothing } from "./menu.svelte.ts";
@@ -131,6 +131,23 @@
     part[end] = kept(part[end] + (step[0] - step[1]) * (event.shiftKey ? 0.05 : 0.005));
     event.preventDefault();
   }
+  function dragScale(event: PointerEvent, index: number) {
+    const box = picture?.getBoundingClientRect();
+    if (!box?.width || !current?.scale || !(event.currentTarget as HTMLElement).hasPointerCapture(event.pointerId)) return;
+    current.scale[index] = [finely((event.clientX - box.left) / box.width), finely((event.clientY - box.top) / box.height)];
+  }
+  function nudgeScale(event: KeyboardEvent, index: number) {
+    const [step, point] = [STEPS[event.key], current?.scale?.[index]];
+    if (!step || !point || !current?.scale) return;
+    const by = event.shiftKey ? 0.02 : 0.002;
+    current.scale[index] = [finely(point[0] + step[0] * by), finely(point[1] + step[1] * by)];
+    event.preventDefault();
+  }
+  function scaled(a: Area) {
+    a.scale = a.scale ? undefined : newScale(a.points);
+    a.parts = undefined;
+    a.sides = ["", ""];
+  }
   function partly(a: Area) {
     a.parts = a.parts ? undefined : [
       [0.25, 0.75],
@@ -231,7 +248,9 @@
           <polygon class="under" points={corners} />
           <polygon class={[a.kind, i === chosen && "chosen"]} points={corners} />
         {/each}
-        {#if current?.parts && isRoad(current.points)}
+        {#if current?.scale}
+          <polygon class="scale" points={current.scale.map((p) => p.join()).join(" ")} />
+        {:else if current?.parts && isRoad(current.points)}
           {const area = $derived(current)}
           {#each SIDES as side (side)}
             <polyline class="measured" points={[endOf(area, side, 0), endOf(area, side, 1)].map((p) => p.join()).join(" ")} />
@@ -244,7 +263,13 @@
           <span class="name small" style:left="{x * 100}%" style:top="{y * 100}%">{label(a, i)}</span>
         {/if}
       {/each}
-      {#if current?.kind === "zone" && current.points.length === 4}
+      {#if current?.scale}
+        {const corners = $derived(current.scale)}
+        {#each ["A", "B"] as side, i (side)}
+          {const [x = 0, y = 0] = $derived(middle(corners.slice(i, i + 2)))}
+          <span class="name side small" style:left="{x * 100}%" style:top="{y * 100}%">{side}</span>
+        {/each}
+      {:else if current?.kind === "zone" && current.points.length === 4}
         {#each ["A", "B"] as side, i (side)}
           {const [x = 0, y = 0] = $derived(middle([endOf(current, SIDES[i] ?? 0, 0), endOf(current, SIDES[i] ?? 0, 1)]))}
           <span class="name side small" style:left="{x * 100}%" style:top="{y * 100}%">{side}</span>
@@ -266,7 +291,22 @@
             onkeydown={(e) => nudge(e, i)}
           ></button>
         {/each}
-        {#if current.parts && isRoad(current.points)}
+        {#each current.scale ?? [] as [x, y], i (i)}
+          <button
+            class="corner end"
+            type="button"
+            style:left="{x * 100}%"
+            style:top="{y * 100}%"
+            aria-label="Corner {i + 1} of the scale. Arrow keys move it."
+            onpointerdown={(e) => {
+              e.stopPropagation();
+              e.currentTarget.setPointerCapture(e.pointerId);
+            }}
+            onpointermove={(e) => dragScale(e, i)}
+            onkeydown={(e) => nudgeScale(e, i)}
+          ></button>
+        {/each}
+        {#if !current.scale && current.parts && isRoad(current.points)}
           {const area = $derived(current)}
           {#each SIDES as side (side)}
             {#each SIDES as end (end)}
@@ -325,7 +365,34 @@
           <label class="stay small"
             >Counts after <input class="input" inputmode="decimal" placeholder="0" bind:value={current.stay} /> seconds in it</label
           >
-          {#if current.points.length === 4 || current.sides.some(Boolean)}
+          {#if current.scale}
+            {const area = $derived(current)}
+            {const wrongBy = $derived(scaleDoubt(area))}
+            <div class="speed">
+              <p class="small mute">
+                Drag the black marks to the corners of a rectangle on the ground that you have measured, such as a parking space, and enter how long <em>A</em> and
+                <em>B</em> are. Speed follows this scale, whatever shape the zone has.
+              </p>
+              <div class="row">
+                {#each ["A", "B"] as side, i (side)}
+                  <label class="stay small">{side} <input class="input" inputmode="decimal" aria-label="Side {side} of the scale in metres" bind:value={area.sides[i]} /> m</label>
+                {/each}
+              </div>
+              {#if wrongBy > 1}
+                <p class="small red">
+                  {wrongBy === Infinity
+                    ? "By this scale a part of the zone is above the horizon. Check the marks, or make the zone smaller."
+                    : "At the edge of the zone this scale says nothing. Take a longer one, or make the zone smaller."}
+                </p>
+              {:else if wrongBy > 0.15}
+                <p class="small red">
+                  Marks that are a hair beside their place make the speed wrong by about {Math.ceil(wrongBy * 100)} % where the zone is furthest from the scale. A longer scale, or a
+                  smaller zone, is better.
+                </p>
+              {/if}
+              <button class="link small" type="button" onclick={() => scaled(area)}>Remove the scale</button>
+            </div>
+          {:else if current.points.length === 4 || current.sides.some(Boolean)}
             <div class="speed">
               <p class="small mute">
                 {current.parts
@@ -352,14 +419,15 @@
               {#if current.points.length === 4}
                 {const area = $derived(current)}
                 <button class="link small" type="button" onclick={() => partly(area)}>{area.parts ? "Enter the whole sides instead" : "Measure only a piece of each side"}</button>
+                <button class="link small" type="button" onclick={() => scaled(area)}>Use a scale in the picture instead</button>
               {/if}
             </div>
           {:else}
-            <p class="small mute">
-              {current.points.length < 4
-                ? "With exactly four corners, a rectangle on the road, a zone can also measure how fast cars drive."
-                : `Speed is measured only in zones with exactly four corners, and this one has ${current.points.length}. Add another zone for it, a rectangle on the road. It may lie over this one.`}
-            </p>
+            {const area = $derived(current)}
+            <div class="speed">
+              <p class="small mute">A zone can also measure how fast cars drive: with a scale, which is a rectangle on the ground that you have measured.</p>
+              <button class="button" type="button" disabled={area.points.length < 3} onclick={() => scaled(area)}>Add a scale</button>
+            </div>
           {/if}
         {:else}
           {const area = $derived(current)}
@@ -546,8 +614,13 @@
   .speed p {
     margin: 0;
   }
-  .speed .link {
+  .speed .link,
+  .speed > .button {
     justify-self: start;
+  }
+  .scale {
+    fill: rgb(24 24 26 / 0.25);
+    stroke-dasharray: none;
   }
   .measured {
     fill: none;

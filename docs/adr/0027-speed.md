@@ -15,6 +15,10 @@ nobody measures those. When zones of Frigate are taken over, the sides that face
 **It is enough to measure a piece of each side.** The page has two marks on both sides for that. The corners tell how lengths on the ground shrink with the distance, so
 the page works out the whole sides and saves those; the program knows nothing of pieces.
 
+**A zone of any shape can have a scale** (`scale`, added on 26 December 2026). The owner's only zone had twelve corners, so it could not measure. A scale is another
+rectangle on the same ground with the same two lengths; it may lie anywhere in the picture. One line with a length would not do, see the next paragraph. What is above the horizon by this scale has no place on the road and
+no speed. The page works out how wrong a speed gets at the corner of the zone that the scale fits worst, if its marks are beside their place as above, and says so from 15 % on.
+
 One length for the whole zone was tried and is not enough. How long the other side is would follow from the shape of the rectangle alone, if the lens draws straight lines. In a simulation of
 4000 cameras, with corners and marks beside their place by 0.0015 of the width of the picture (3 pixels of 1920), the length of the road was wrong by more than 28 % in half of the cases
 when the road led away from the camera. With one metre on each side at the near end it was wrong by 3 % in half of the cases, and by less than 8 % in nine of ten. With

@@ -1288,8 +1288,10 @@ mod tests {
         let config = Config::parse(&config, |_| None).unwrap();
         let detect = config.cameras[0].detect.as_ref().unwrap();
         assert_eq!(detect.objects[&Object::Dog], Some(0.7));
-        assert_eq!((detect.masks.len(), detect.zones.len()), (1, 2));
+        assert_eq!((detect.masks.len(), detect.zones.len()), (1, 3));
         assert_eq!(detect.zones[1].size_m, Some([6.0, 20.0]));
+        let (scale, size) = detect.zones[2].measured().unwrap();
+        assert_eq!((scale.0.len(), size), (4, [2.5, 5.0]));
         assert!(detect.ignores(Object::Car, 0.2, 0.8));
         assert!(!detect.ignores(Object::Dog, 0.2, 0.8));
     }

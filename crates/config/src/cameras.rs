@@ -711,6 +711,16 @@ mod tests {
                 "rectangle",
             ),
             (
+                json!({"detect": {"zones": [{"name": "a", "area": [[0, 0], [1, 0], [1, 1]],
+                    "scale": [[0.4, 0.4], [0.6, 0.4], [0.6, 0.6], [0.4, 0.6]]}]}}),
+                "needs size_m",
+            ),
+            (
+                json!({"detect": {"zones": [{"name": "a", "area": [[0, 0], [1, 0], [1, 1], [0, 1]],
+                    "size_m": [5, 5], "scale": [[0.4, 0.4], [0.6, 0.6], [0.6, 0.4], [0.4, 0.6]]}]}}),
+                "rectangle",
+            ),
+            (
                 json!({"detect": {"ignore": [{"objects": [], "area": [[0, 0], [1, 0], [1, 1]]}]}}),
                 "needs objects",
             ),

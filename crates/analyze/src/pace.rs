@@ -1,7 +1,8 @@
-//! How fast something drives through a zone whose sides somebody has measured.
+//! How fast something drives through a zone, where somebody has measured the ground.
 //!
-//! The four corners of the zone are a rectangle on the road. That says where on the road
-//! each point of the picture is, so the speed is right far away and close to the camera.
+//! Four corners, of the zone or of a scale beside it, are a rectangle on the road. That says
+//! where on the road each point of the picture is, so the speed is right far away and close
+//! to the camera.
 
 use std::collections::VecDeque;
 
@@ -30,13 +31,16 @@ const EDGE: f32 = 0.005;
 struct Road {
     map: [[f64; 3]; 3],
     size: [f64; 2],
+    /// On which side of the horizon the rectangle is.
+    side: f64,
 }
 
 impl Road {
-    /// `None` unless the zone has four corners and measured sides.
+    /// `None` unless there are four corners with measured sides.
     fn new(zone: &Zone) -> Option<Self> {
-        let size = zone.size_m?.map(f64::from);
-        let corners: [[f32; 2]; 4] = zone.area.0.as_slice().try_into().ok()?;
+        let (corners, size) = zone.measured()?;
+        let size = size.map(f64::from);
+        let corners: [[f32; 2]; 4] = corners.0.as_slice().try_into().ok()?;
         let [[x0, y0], [x1, y1], [x2, y2], [x3, y3]] = corners.map(|p| p.map(f64::from));
         // From a square to the corners (Heckbert 1989), and then the way back.
         let (dx1, dx2, sx) = (x1 - x2, x3 - x2, x0 - x1 + x2 - x3);
@@ -52,12 +56,16 @@ impl Road {
             [d * h - e * g, b * g - a * h, a * e - b * d],
         ];
         let sane = map.iter().flatten().all(|v| v.is_finite());
-        sane.then_some(Self { map, size })
+        let [_, _, [a, b, c]] = map;
+        let side = (a * x0 + b * y0 + c).signum();
+        sane.then_some(Self { map, size, side })
     }
 
-    fn metres(&self, x: f64, y: f64) -> [f64; 2] {
+    /// `None` at the horizon and above it, where there is no road. A zone can reach further
+    /// than the scale in it.
+    fn metres(&self, x: f64, y: f64) -> Option<[f64; 2]> {
         let [u, v, w] = self.map.map(|[a, b, c]| a * x + b * y + c);
-        [u / w * self.size[0], v / w * self.size[1]]
+        (w * self.side > 0.0).then(|| [u / w * self.size[0], v / w * self.size[1]])
     }
 }
 
@@ -102,10 +110,12 @@ impl Pace {
         if !inside || cut {
             return self.leave();
         }
+        let (x, y) = (f64::from(area.x + area.w / 2.0), f64::from(area.y + area.h));
+        let Some(at) = self.road.metres(x, y) else {
+            return self.leave();
+        };
         let gap = |last: &Step| !(1..=GAP_MS).contains(&(ms - last.ms));
         let before = self.steps.back().is_some_and(gap).then(|| self.leave());
-        let (x, y) = (f64::from(area.x + area.w / 2.0), f64::from(area.y + area.h));
-        let at = self.road.metres(x, y);
         self.steps.push_back(Step { ms, at });
         // The first that is old enough stays, so that the window is full.
         while self.steps.get(1).is_some_and(|s| ms - s.ms >= WINDOW_MS) {
@@ -185,14 +195,37 @@ mod tests {
             area: Polygon(corners.map(|(x, y)| seen(x, y)).to_vec()),
             stay_s: 0.0,
             size_m: Some([6.0, 20.0]),
+            scale: None,
+        }
+    }
+
+    /// The same road with a shape of its own, and a rectangle of 2 x 4 m in the middle of it.
+    fn odd_zone() -> Zone {
+        let shape = [
+            (-3.0, 10.0),
+            (0.0, 9.0),
+            (3.5, 11.0),
+            (3.0, 30.0),
+            (0.0, 27.0),
+            (-3.0, 30.0),
+        ];
+        let scale = [(-1.0, 14.0), (1.0, 14.0), (1.0, 18.0), (-1.0, 18.0)];
+        Zone {
+            area: Polygon(shape.map(|(x, y)| seen(x, y)).to_vec()),
+            size_m: Some([2.0, 4.0]),
+            scale: Some(Polygon(scale.map(|(x, y)| seen(x, y)).to_vec())),
+            ..zone()
         }
     }
 
     /// Drives with `kmh` away from the camera, or towards it, and somewhat to the side.
     /// The box trembles by a part of its size.
     fn drive(kmh: f64, every_ms: i64, tremble: f64) -> Option<Speed> {
-        let zone = zone();
-        let mut pace = Pace::all(std::slice::from_ref(&zone)).remove(0);
+        drive_in(&zone(), kmh, every_ms, tremble)
+    }
+
+    fn drive_in(zone: &Zone, kmh: f64, every_ms: i64, tremble: f64) -> Option<Speed> {
+        let mut pace = Pace::all(std::slice::from_ref(zone)).remove(0);
         let mut found = None;
         for i in 0..200_i64 {
             let way = kmh / 3.6 * (i * every_ms) as f64 / 1000.0;
@@ -227,7 +260,7 @@ mod tests {
             ((0.0, 20.0), [3.0, 10.0]),
         ] {
             let [x, y] = seen(across, along).map(f64::from);
-            let at = road.metres(x, y);
+            let at = road.metres(x, y).unwrap();
             let off = (at[0] - wanted[0]).hypot(at[1] - wanted[1]);
             assert!(off < 0.01, "{at:?} instead of {wanted:?}");
         }
@@ -243,6 +276,51 @@ mod tests {
             assert!(off.abs() < 0.2, "{speed:?} at {real}");
             assert_eq!(speed.zone, "road");
         }
+    }
+
+    #[test]
+    fn a_scale_measures_a_zone_of_any_shape() {
+        let zone = odd_zone();
+        assert_ne!(zone.area.0.len(), 4);
+        for kmh in [10.0, 30.0, 50.0, -30.0, -50.0] {
+            let speed = drive_in(&zone, kmh, 200, 0.0).unwrap();
+            let real = kmh.abs() * 1.0_f64.hypot(0.05);
+            assert!((speed.kmh - real).abs() < 0.3, "{speed:?} at {real}");
+            let trembling = drive_in(&zone, kmh, 200, 0.03).unwrap();
+            let off = trembling.kmh / kmh.abs() - 1.0;
+            assert!(off.abs() < 0.2, "{trembling:?} at {kmh}");
+        }
+        // Also if the zone itself has four corners.
+        let both = Zone {
+            area: super::tests::zone().area,
+            ..zone
+        };
+        assert!((drive_in(&both, 30.0, 200, 0.0).unwrap().kmh - 30.0).abs() < 0.3);
+    }
+
+    #[test]
+    fn above_the_horizon_there_is_no_road() {
+        // Its sides meet at a height of 0.45.
+        let scale = vec![[0.4, 0.6], [0.6, 0.6], [0.8, 0.9], [0.2, 0.9]];
+        let zone = Zone {
+            scale: Some(Polygon(scale)),
+            ..odd_zone()
+        };
+        let road = Road::new(&zone).unwrap();
+        assert!(road.metres(0.5, 0.46).is_some());
+        assert_eq!(road.metres(0.5, 0.44), None);
+        let mut pace = Pace::all(&[zone]).remove(0);
+        for i in 0..20 {
+            // Its feet are in the sky, moving sideways.
+            let area = Area {
+                x: 0.2 + i as f32 * 0.02,
+                y: 0.2,
+                w: 0.02,
+                h: 0.1,
+            };
+            assert_eq!(pace.see(&area, true, i * 200), None);
+        }
+        assert_eq!(pace.leave(), None);
     }
 
     #[test]
