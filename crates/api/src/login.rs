@@ -11,7 +11,7 @@ use argon2::password_hash::phc::PasswordHash;
 use argon2::password_hash::{PasswordHasher, PasswordVerifier};
 use axum::http::{HeaderMap, header};
 use base64::prelude::{BASE64_STANDARD, Engine};
-use config::{Passkey, Role, Secret, User};
+use config::{Role, Secret, User};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -19,6 +19,7 @@ use tracing::warn;
 
 use crate::code::{Checked, Tried};
 use crate::now_ms;
+use crate::passkey::Passkeys;
 
 const LIFETIME: Duration = Duration::from_secs(30 * 86_400);
 const MAX_SESSIONS: usize = 1000;
@@ -59,10 +60,9 @@ struct Session {
 
 impl Session {
     /// Whether the passkey is still there, if one was needed.
-    fn may_stay(&self, users: &[User]) -> bool {
-        let Some(id) = &self.passkey else { return true };
-        let mut of = users.iter().filter(|u| u.name == self.user);
-        of.any(|u| u.passkeys.iter().any(|k| k.id == *id))
+    fn may_stay(&self, passkeys: &Passkeys) -> bool {
+        let id = self.passkey.as_ref();
+        id.is_none_or(|id| passkeys.has(&self.user, id))
     }
 }
 
@@ -81,7 +81,7 @@ fn password_of(users: &[User], name: &str) -> Option<String> {
 
 /// Those that still hold. The people or their passwords may have been changed
 /// while nothing was running.
-fn read(path: &Path, users: &[User]) -> Sessions {
+fn read(path: &Path, users: &[User], passkeys: &Passkeys) -> Sessions {
     let text = std::fs::read(path).ok();
     let sessions = text.and_then(|text| serde_json::from_slice(&text).ok());
     let mut sessions: Sessions = sessions.unwrap_or_default();
@@ -89,7 +89,7 @@ fn read(path: &Path, users: &[User]) -> Sessions {
     sessions.retain(|_, s| {
         s.expires_ms > now
             && password_of(users, &s.user).as_ref() == Some(&s.password)
-            && s.may_stay(users)
+            && s.may_stay(passkeys)
     });
     sessions
 }
@@ -133,6 +133,7 @@ pub struct Logins {
     secure: bool,
     sessions: Mutex<Sessions>,
     codes: Mutex<Tried>,
+    pub passkeys: Passkeys,
     /// Where they outlive a restart.
     path: PathBuf,
     /// Held while the disk is busy.
@@ -148,10 +149,12 @@ pub fn random() -> Result<String> {
 
 impl Logins {
     pub fn new(users: Vec<User>, https: bool, path: PathBuf) -> Result<Self> {
+        let passkeys = Passkeys::new(path.with_file_name("passkeys.json"), &users);
         Ok(Self {
             decoy: hash_password("nobody")?,
             secure: https,
-            sessions: Mutex::new(read(&path, &users)),
+            sessions: Mutex::new(read(&path, &users, &passkeys)),
+            passkeys,
             users: Mutex::new(users),
             codes: Mutex::default(),
             path,
@@ -183,10 +186,11 @@ impl Logins {
     /// passkey a login ends there as well.
     pub fn set_users(&self, users: Vec<User>, here: Option<&HeaderMap>) {
         self.users().clone_from(&users);
+        self.passkeys.keep_only(&users);
         let here = here.and_then(token).map(digest);
         let mut changed = false;
         self.sessions().retain(|token, s| {
-            if !s.may_stay(&users) {
+            if !s.may_stay(&self.passkeys) {
                 changed = true;
                 return false;
             }
@@ -214,24 +218,13 @@ impl Logins {
         self.users().iter().any(|u| u.name == name)
     }
 
-    pub fn passkeys(&self, name: &str) -> Vec<Passkey> {
-        let users = self.users();
-        let user = users.iter().find(|u| u.name == name);
-        user.map(|u| u.passkeys.clone()).unwrap_or_default()
-    }
-
-    /// Whether the page has to offer them.
-    pub fn any_passkeys(&self) -> bool {
-        self.users().iter().any(|u| !u.passkeys.is_empty())
-    }
-
-    /// The person with this passkey.
-    pub fn whose(&self, id: &str) -> Option<(String, Passkey)> {
-        let users = self.users();
-        users.iter().find_map(|u| {
-            let key = u.passkeys.iter().find(|k| k.id == id)?;
-            Some((u.name.clone(), key.clone()))
-        })
+    /// Ends the logins whose passkey is gone.
+    pub fn end_without_passkey(&self) {
+        let before = self.sessions().len();
+        self.sessions().retain(|_, s| s.may_stay(&self.passkeys));
+        if self.sessions().len() != before {
+            self.save();
+        }
     }
 
     /// Takes a noticeable part of a second on purpose.
@@ -288,7 +281,7 @@ impl Logins {
                 expires_ms,
                 passkey,
             };
-            if !session.may_stay(&self.users()) {
+            if !session.may_stay(&self.passkeys) {
                 return Err(anyhow!("the passkey was removed"));
             }
             sessions.retain(|_, s| s.expires_ms > now);
@@ -424,7 +417,6 @@ mod tests {
             role: Role::Admin,
             cameras: None,
             code_key: None,
-            passkeys: Vec::new(),
         }
     }
 

@@ -91,6 +91,7 @@ before.
 | `data/cameras.toml`, `data/settings.toml` | what was changed on the web; they replace the same parts of `nvr.toml` |
 | `data/models.env` | the models that `install.sh` was told to use, only for the copy below |
 | `data/keys.json` | which other programs may ask; the keys themselves are not in it |
+| `data/passkeys.json` | the public halves of [passkeys](guide.md#log-in-with-a-passkey), with which nobody can log in |
 | `data/*.db` | index of recordings, events, names, bookmarks, copies, who did what. The index is rebuilt from the recordings if it is lost |
 | recordings | ordinary MP4 files by camera and day |
 | exports | parts you have saved, never deleted by the program |

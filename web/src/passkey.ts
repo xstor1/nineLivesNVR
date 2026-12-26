@@ -95,14 +95,19 @@ export async function makePasskey(offer: Offer, app: string, name: string): Prom
 
 /** Returns what to tell, or nothing after a login or if the window of the browser was closed. */
 export async function logInWithPasskey(): Promise<{ inside: boolean; trouble: string }> {
+  let challenge: string;
+  try {
+    ({ challenge } = (await (await request("/api/login/passkey")).json()) as { challenge: string });
+  } catch {
+    return { inside: false, trouble: NO_ANSWER };
+  }
   let shown: PublicKeyCredential;
   try {
-    const { challenge } = (await (await request("/api/login/passkey")).json()) as { challenge: string };
     shown = (await navigator.credentials.get({
       publicKey: { challenge: toBytes(challenge), userVerification: "required", timeout: 240_000 },
     })) as PublicKeyCredential;
   } catch (e) {
-    return { inside: false, trouble: e instanceof HttpError ? NO_ANSWER : troubleOf(e) };
+    return { inside: false, trouble: troubleOf(e) };
   }
   const answer = shown.response as AuthenticatorAssertionResponse;
   const body = JSON.stringify({
@@ -115,14 +120,13 @@ export async function logInWithPasskey(): Promise<{ inside: boolean; trouble: st
     await request("/api/login/passkey", { method: "POST", headers: { "Content-Type": "application/json" }, body });
     return { inside: true, trouble: "" };
   } catch (e) {
-    const status = e instanceof HttpError ? e.status : 0;
-    const trouble =
-      status === 401
-        ? "This passkey is not known here any more. Log in with your password."
-        : status === 429
-          ? "Too many attempts. Wait a moment and try again."
-          : NO_ANSWER;
-    return { inside: false, trouble };
+    return { inside: false, trouble: refusalOf(e instanceof HttpError ? e.status : 0) };
   }
+}
+export function refusalOf(status: number): string {
+  if (status === 401) return "This passkey is not known here any more. Log in with your password.";
+  if (status === 409) return "That took too long. Press the button again.";
+  if (status === 429) return "Too many attempts. Wait a moment and try again.";
+  return NO_ANSWER;
 }
 const NO_ANSWER = "The recorder does not answer. Try again in a moment.";

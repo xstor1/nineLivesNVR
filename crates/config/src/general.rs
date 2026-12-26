@@ -13,7 +13,7 @@ use toml::{Table, Value};
 
 use crate::cameras::{merge, write_private, wrong};
 use crate::notify::{default_topic, web_address};
-use crate::{Config, Detect, Passkey, Problems, RawConfig, Role, Storage, User, read_toml};
+use crate::{Config, Detect, Problems, RawConfig, Role, Storage, User, read_toml};
 
 const HEADER: &str = "\
 # Written by the web pages. While this file exists, the same settings in
@@ -405,22 +405,6 @@ impl General {
                 match key {
                     Some(key) => user.insert("code_key".to_owned(), key.into()),
                     None => user.remove("code_key"),
-                };
-            }
-        })
-    }
-
-    /// Replaces all passkeys of this person.
-    pub fn set_passkeys(&mut self, name: &str, keys: &[Passkey]) -> Result<(), Problems> {
-        let keys = keys.iter().map(Value::try_from);
-        let keys: Vec<_> = (keys.collect::<Result<_, _>>())
-            .map_err(|_| Problems(vec!["the passkey cannot be written".into()]))?;
-        self.change_users(|users| {
-            let user = users.iter_mut().find(|u| is(u, name));
-            if let Some(user) = user.and_then(Value::as_table_mut) {
-                match keys.is_empty() {
-                    true => user.remove("passkeys"),
-                    false => user.insert("passkeys".to_owned(), keys.into()),
                 };
             }
         })

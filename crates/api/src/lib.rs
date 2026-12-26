@@ -341,7 +341,7 @@ async fn session(State(app): State<Shared>, headers: HeaderMap) -> impl IntoResp
         "login_required": app.logins.required(),
         "user": app.logins.user(&headers),
         "watches": app.logins.only_watches(&headers),
-        "passkeys": app.logins.any_passkeys(),
+        "passkeys": app.logins.passkeys.any(),
         "limited": app.logins.required() && !app.logins.sight(&headers).all(),
     }))
 }
@@ -3649,6 +3649,7 @@ mod tests {
 
         // Who may only watch has a phone as well.
         let mut phone = passkey::tests::Device::new(-7);
+        (phone.origin, phone.host) = ("http://localhost:8080".into(), "localhost".into());
         let (new, all_mine) = ("/api/passkeys/new", "/api/passkeys");
         let right = json!({ "password": "pw" });
         // Who finds an open page must not make a way in that stays.
@@ -3669,11 +3670,13 @@ mod tests {
         );
         assert!(list.get("users").is_none() && list.get("values").is_none());
         assert!(any().await);
-        let kept = Config::load(&f.dir.path().join("nvr.toml"))
-            .unwrap()
-            .api
-            .user;
-        assert_eq!((kept[0].passkeys.len(), kept[1].passkeys.len()), (0, 1));
+        // The recorder reads the settings, so they stay as they are.
+        assert!(!f.dir.path().join("settings.toml").exists());
+        let again = || {
+            let users = f.app.config().api.user.clone();
+            passkey::Passkeys::new(f.dir.path().join("passkeys.json"), &users)
+        };
+        assert_eq!((again().of("eva").len(), again().of("ben").len()), (0, 1));
 
         let by_phone = open(&phone).await;
         assert_eq!(by_phone.status, 204);
@@ -3691,6 +3694,12 @@ mod tests {
         let id = list["passkeys"][0]["id"].as_str().unwrap();
         let mine = format!("/api/passkeys/{id}");
         assert_eq!(ask(&eva, "DELETE", &mine, json!(null)).await.0, 404);
+
+        // The program was started again while somebody looked for the finger.
+        let before = passkey::Challenges::new().unwrap();
+        let late = phone.sign(&before.ask(passkey::LOGIN, now_ms()).unwrap());
+        let late = f.send("POST", login, &[json_type], late.to_string()).await;
+        assert_eq!(late.status, 409);
 
         // A second one of the same person is not the first.
         phone.id = vec![8; 20];
@@ -3713,6 +3722,32 @@ mod tests {
         assert_eq!((code, &general["users"][1]["passkeys"]), (200, &json!(0)));
         assert_eq!(status(&by_phone, "/api/cameras").await, 401);
         assert!(!any().await);
+
+        // The password was changed after the question, and the person is replaced.
+        let right = json!({ "password": "pw" });
+        let (_, offer) = ask(&ben, "POST", new, right).await;
+        let made = phone.make(offer["challenge"].as_str().unwrap());
+        let users = |change: fn(&mut config::User)| {
+            let mut users = f.app.config().api.user.clone();
+            change(&mut users[1]);
+            f.app.logins.set_users(users, Some(&cookie_header(&ben)));
+        };
+        users(|u| u.password_hash = config::Secret::new(hash_password("new").unwrap()));
+        assert_eq!(ask(&ben, "POST", all_mine, made).await.0, 400);
+        users(|_| {});
+        let ben = password("ben").await;
+        let right = json!({ "password": "pw" });
+        let (_, offer) = ask(&ben, "POST", new, right).await;
+        let made = phone.make(offer["challenge"].as_str().unwrap());
+        assert_eq!(ask(&ben, "POST", all_mine, made).await.0, 200);
+        assert_eq!(again().of("ben").len(), 1);
+        users(|u| u.name = "another".into());
+        users(|_| {});
+        assert!(again().of("ben").is_empty() && !any().await);
+    }
+
+    fn cookie_header(cookie: &str) -> HeaderMap {
+        HeaderMap::from_iter([(header::COOKIE, cookie.parse().unwrap())])
     }
 
     fn described_interface() -> String {

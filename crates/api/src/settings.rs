@@ -511,7 +511,7 @@ fn shown(general: &General, app: &Shared) -> Result<Value, Refusal> {
     let people = general.users()?.into_iter();
     let people: Vec<_> = people
         .map(|u| {
-            json!({ "name": u.name, "role": u.role, "cameras": u.cameras, "code": u.code_key.is_some(), "passkeys": u.passkeys.len() })
+            json!({ "name": u.name, "role": u.role, "cameras": u.cameras, "code": u.code_key.is_some(), "passkeys": app.logins.passkeys.of(&u.name).len() })
         })
         .collect();
     let looks = config.cameras.iter().any(|c| c.detect.is_some());
@@ -631,7 +631,7 @@ pub async fn set_user(
     change_general(&app, &headers, "a login was set", set).await
 }
 
-pub fn has(general: &General, name: &str) -> Result<(), Refusal> {
+fn has(general: &General, name: &str) -> Result<(), Refusal> {
     let users = general.users()?;
     let there = users.iter().any(|u| u.name == name);
     there

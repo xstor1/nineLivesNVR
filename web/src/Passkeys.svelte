@@ -32,6 +32,8 @@
       onchanged();
     } catch (e) {
       problem = told(e);
+      // The window of the browser was closed, or it did not open.
+      if (!problem) note = "No passkey was added.";
     }
     busy = false;
   }
