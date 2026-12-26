@@ -69,6 +69,8 @@ also shows how to use Ollama or a server you have already.
 git pull && docker compose build && docker compose up -d
 ```
 
+This keeps settings and recordings, too. Afterwards write the new version into `.env` as above.
+
 `docker compose exec record nvr status` tells how many cameras are being recorded, and fails if the recorder does not run.
 
 `docker compose down` stops everything. Recordings, settings and databases stay in their directories until you delete
