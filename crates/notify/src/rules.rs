@@ -80,6 +80,8 @@ pub struct Rules {
     rung: HashMap<(String, String, String), i64>,
     /// Troubles that have been reported, with the first moment they were seen.
     troubles: BTreeMap<String, Trouble>,
+    /// Why recordings are not copied to another place.
+    uncopied: Option<String>,
 }
 
 /// What the analysis says about itself and about each camera.
@@ -240,6 +242,11 @@ impl Rules {
         }
     }
 
+    /// What has been wrong for a while with the copies in another place.
+    pub fn copies_fail(&mut self, why: Option<String>) {
+        self.uncopied = why;
+    }
+
     /// Messages about cameras, the recorder and the detection that stopped or work
     /// again. Without `detection` there is none. `failing_disk` is what is wrong
     /// with a disk that still works.
@@ -264,6 +271,14 @@ impl Rules {
             text: failing_disk.unwrap_or_default().to_owned(),
         };
         broken.push((failing, failing_disk.is_some()));
+        let uncopied = Broken {
+            key: UNCOPIED.into(),
+            camera: None,
+            title: "Recordings are not copied to the other place".into(),
+            again: "Recordings are copied to the other place again".into(),
+            text: self.uncopied.clone().unwrap_or_default(),
+        };
+        broken.push((uncopied, self.uncopied.is_some()));
         let mut messages = Vec::new();
         let mut tell = |title: &str, text: &str, b: &Broken, over: bool| {
             let rules = config.notify.iter().filter(|r| r.enabled && r.troubles);
@@ -324,6 +339,7 @@ const PROBLEM: &str = "disk";
 
 /// A disk that still works.
 const FAILING: &str = "failing disk";
+const UNCOPIED: &str = "copies";
 /// The analysis as a whole.
 const DETECTION: &str = "detection";
 
@@ -784,6 +800,31 @@ mod tests {
         assert_eq!(titles(told), ["Detection works again at Front gate"]);
         // Whoever does without detection hears nothing about it.
         assert_eq!(look(900, on, None), []);
+    }
+
+    #[test]
+    fn copies_that_fail_are_told() {
+        let mut f = Fixture::new("troubles = true", false);
+        let mut look = |after_s: i64, why: Option<&str>| {
+            let now = T0 + after_s * 1000;
+            let recorder = RecorderStatus {
+                heartbeat_ms: now,
+                ..Default::default()
+            };
+            f.rules.copies_fail(why.map(str::to_owned));
+            let told = f.rules.troubles(now, &f.config, &recorder, &[], None, None);
+            told.into_iter()
+                .map(|m| (m.title, m.text))
+                .collect::<Vec<_>>()
+        };
+        let why = Some("the server cannot be reached");
+        assert_eq!(look(0, why), []);
+        let told = look(130, why);
+        assert_eq!(told[0].0, "Recordings are not copied to the other place");
+        assert_eq!(Some(told[0].1.as_str()), why);
+        assert_eq!(look(200, why), []);
+        let again = "Recordings are copied to the other place again";
+        assert_eq!(look(210, None), [(again.to_owned(), String::new())]);
     }
 
     #[test]

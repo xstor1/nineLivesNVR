@@ -454,6 +454,7 @@ fn shown(general: &General, app: &Shared) -> Result<Value, Refusal> {
         "detects": looks,
         "messages": general.views()?,
         "notices": app.notices.state(),
+        "copies": app.copies.shown(),
         // Set where the server was installed.
         "fixed": {
             "recordings": config.storage.recordings,

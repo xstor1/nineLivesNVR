@@ -4,6 +4,7 @@
 //! and never repeats passwords.
 
 mod cameras;
+mod copies;
 mod detect;
 mod general;
 mod keep;
@@ -20,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 
 pub use cameras::{Settings, View, write_private};
+pub use copies::Copies;
 pub use detect::{CameraDetect, Detect, Ignored, Object, Polygon, Zone};
 pub use general::General;
 pub use keep::{Keep, KeepRules, Keeping};
@@ -72,6 +74,7 @@ pub struct Config {
     pub notify: Vec<Notify>,
     pub alive: Option<Alive>,
     pub mqtt: Option<Mqtt>,
+    pub copies: Option<Copies>,
     pub cameras: Arc<[Camera]>,
     pub others: Vec<Other>,
 }
@@ -216,6 +219,10 @@ impl Storage {
     /// Moments that people or other programs have marked. Only the web server writes to it.
     pub fn bookmarks_db(&self) -> PathBuf {
         self.data.join("bookmarks.db")
+    }
+    /// What has been copied to another place.
+    pub fn copies_db(&self) -> PathBuf {
+        self.data.join("copies.db")
     }
     /// With which other programs may ask.
     pub fn keys_file(&self) -> PathBuf {
@@ -449,6 +456,7 @@ struct RawConfig {
     notify: Vec<Notify>,
     alive: Option<Alive>,
     mqtt: Option<Mqtt>,
+    copies: Option<Copies>,
     #[serde(default)]
     camera: Vec<RawCamera>,
 }
@@ -605,6 +613,9 @@ impl Config {
         if let Some(mqtt) = &raw.mqtt {
             mqtt.check(&mut problems);
         }
+        if let Some(copies) = &raw.copies {
+            copies.check(&mut problems);
+        }
 
         let mut names = BTreeSet::new();
         let mut cameras = Vec::new();
@@ -678,6 +689,7 @@ impl Config {
                 notify: raw.notify,
                 alive: raw.alive.filter(|a| a.enabled),
                 mqtt: raw.mqtt.filter(|m| m.enabled),
+                copies: raw.copies.filter(|c| c.enabled),
                 cameras: cameras.into(),
                 others,
             })

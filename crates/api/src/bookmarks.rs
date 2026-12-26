@@ -1,13 +1,16 @@
 //! Moments that somebody has marked: a person on the page, or another program such as
 //! a doorbell or an alarm.
 
+use std::path::Path as File;
+use std::time::Duration;
+
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::{Extension, Json};
 use events::{Bookmark, Bookmarks, LONGEST_BOOKMARK_MS};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tracing::warn;
+use tracing::{error, warn};
 
 use crate::keys::Sent;
 use crate::login::Sight;
@@ -31,6 +34,31 @@ pub struct New {
     start_ms: Option<i64>,
     #[serde(default)]
     seconds: f64,
+}
+
+const LOOK_EVERY: Duration = Duration::from_secs(600);
+
+/// A damaged file is put aside. Without this nothing could be marked any more, and the
+/// recorder would not know what is worth keeping.
+fn renew(path: &File) -> bool {
+    if !path.exists() || !Bookmarks::is_damaged(path) {
+        return false;
+    }
+    error!("the bookmarks are damaged and begin anew");
+    index::put_aside(path)
+        .inspect_err(|e| warn!("cannot put the damaged bookmarks aside: {e}"))
+        .is_ok()
+}
+
+pub async fn stay_whole(app: Shared) {
+    let mut every = tokio::time::interval(LOOK_EVERY);
+    every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        every.tick().await;
+        let _turn = app.changing.lock().await;
+        let path = app.config().storage.bookmarks_db();
+        let _ = tokio::task::spawn_blocking(move || renew(&path)).await;
+    }
 }
 
 fn failed(e: &events::Error) -> Refusal {
@@ -81,7 +109,13 @@ pub async fn add(
     };
     let _turn = app.changing.lock().await;
     let path = app.config().storage.bookmarks_db();
-    let add = move || Bookmarks::open(&path)?.add(&bookmark, join_ms);
+    let add = move || {
+        let add = || Bookmarks::open(&path)?.add(&bookmark, join_ms);
+        match add() {
+            Err(_) if renew(&path) => add(),
+            other => other,
+        }
+    };
     let added = tokio::task::spawn_blocking(add).await;
     let added = added.map_err(|_| internal())?;
     let (bookmark, new) = added.map_err(|e| failed(&e))?;

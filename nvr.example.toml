@@ -14,6 +14,15 @@ min_free_gb = 50            # always leave this free
 # before_event_s = 5        # how much stays before and after them
 # after_event_s = 5
 
+# If somebody takes the computer away: recordings with events and bookmarks are
+# copied to another place by WebDAV, for example to Nextcloud or a NAS.
+# [copies]
+# url = "https://nas.example/dav/cameras"
+# username = "nvr"
+# password = "change me"
+# keep_days = 30            # older copies are deleted there
+# max_mbit = 100            # no faster than this
+
 [api]
 listen = "127.0.0.1:8080"
 # To reach the web from other computers, add a user and listen on all addresses.

@@ -216,6 +216,18 @@ A computer without power or internet cannot send a message about it. It can now 
 works, and a service elsewhere tells when that stops. Tested with a server of our own, that it is asked only while something is
 recorded. **Not tested** with healthchecks.io, Uptime Kuma or a real power cut.
 
+### A recorder that is taken away
+
+Recordings with events and bookmarks are copied to another place by WebDAV, see [ADR 0020](adr/0020-copies.md). Tests cover an
+outage of hours, a restart in the middle, a full place, files that are gone or too short and wrong passwords. For every change
+Apache takes the copies as a real server. A review found that a clock running ahead would have deleted all copies, that a file
+finished late or refused once was never copied, and that one refused file held up everything older. This is corrected and tested.
+
+Tried as a whole with three simulated cameras in 4K and a small server on the same computer: a copy was there 3 seconds after
+its file was finished, at most 8. The server was away for three minutes; 45 seconds after it came back nothing was missing.
+29 recordings that were deleted here were put back from the copies. All of them were known again after a start, and one was
+played. **Not tried:** Nextcloud, a NAS, a line to the internet, real cameras, and more than some dozen files.
+
 ### A disk that is about to fail
 
 The disk at home had three commands that it did not answer in time, and nobody was told. `nvr api` now reads the lists that

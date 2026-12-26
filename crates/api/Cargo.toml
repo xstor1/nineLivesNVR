@@ -16,6 +16,7 @@ argon2 = "0.6"
 base64 = "0.22"
 axum = { version = "0.8", features = ["ws"] }
 config = { path = "../config" }
+copies = { path = "../copies" }
 events = { path = "../events" }
 futures = "0.3"
 getrandom = "0.4"

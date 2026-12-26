@@ -6,7 +6,7 @@ import type { Entry } from "./finder.ts";
 export type Item = [name: string, title: string, words: string];
 
 export const SETTINGS = [
-  ["recordings", "Recordings", "days keep delete disk"],
+  ["recordings", "Recordings", "days keep delete disk copy backup nas webdav"],
   ["detection", "Detection", "objects faces plates sure"],
   ["search", "Search and descriptions", "language model llm"],
   ["notifications", "Notifications", "messages phone ntfy mqtt home assistant"],

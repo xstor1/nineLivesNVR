@@ -60,6 +60,29 @@ time-lapse.
 If recordings have a disk of their own and it is missing, recording stops with a message instead of filling the system
 disk.
 
+### Copies in another place
+
+Somebody who breaks in can take the computer with the recordings along. *Settings → Recordings → Copies in another place* sends
+recordings with events and bookmarks to a folder somewhere else, some seconds after they were made. With a camera that rarely
+sends keyframes it can take up to five minutes.
+
+1. Make a folder for it on a server that speaks WebDAV, best with an account that can do nothing else. In Nextcloud the
+   address is `https://YOUR-CLOUD/remote.php/dav/files/USER/FOLDER`, and a password for it is made under *Security → App
+   passwords*. On a NAS, WebDAV often has to be switched on first.
+2. Enter the address, the name and the password. Some seconds after saving, the page says whether it works.
+
+If the other place cannot be reached, what is missing follows later, the latest first. When it does not work for ten minutes,
+phones that hear about failures are told. Copies are deleted after 30 days or as many as you say, and earlier if there is no
+space left.
+
+**To see copies**, open them there: they are ordinary MP4 files of a few seconds, by camera, day and hour. The hours are in UTC.
+**To have them back**, copy the directories of the cameras into the directory for recordings while the program is stopped.
+They are as old as they were, so on a full disk they are the first to be deleted again. Leave more space free before, or
+look at them where they are.
+
+Whoever has the computer also has the password for the copies and could delete them, so a place that keeps deleted files for a
+while is better. The copies are not encrypted.
+
 ## Detection
 
 People, cars, trucks, buses, bicycles, motorcycles, dogs and cats are found on all cameras with a small stream. Birds,
