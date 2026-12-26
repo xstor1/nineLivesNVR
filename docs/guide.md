@@ -422,7 +422,21 @@ Enter your broker in *Settings → Notifications → MQTT*. Home Assistant with 
 whether it records, whether it may be covered, whether somebody is there, and the last event as a picture and in words. It also learns whether somebody
 is at home. If you have chosen [what a camera notices itself](#what-cameras-notice-themselves), it has a *Doorbell* and
 *Noticed by the camera* there, which can start an automation. As with bookmarks, a second ring within 30 seconds is not told again.
-A camera that you remove goes away there as well. For other programs, below the topic you have chosen:
+A camera that you remove goes away there as well.
+
+**Messages through the app of Home Assistant.** They reach your phone away from home as well, if Home Assistant does, and need no ntfy. The automation is ready:
+
+1. In Home Assistant open *Settings → Automations & scenes → Blueprints → Import blueprint* and enter
+   `https://github.com/xstor1/nineLivesNVR/blob/main/home-assistant/message.yaml`.
+2. Press *Create automation* there and choose your phones. Everything else can stay as it is.
+
+You get a message with the picture as soon as somebody is seen. If events are described or faces recognised, the same message is completed
+without a second sound. It can be limited to cameras, zones, kinds of objects and whatever Home Assistant knows, for example that *Home or away* is
+*away*, and it can also turn on a light. With *Address of Ninelives* a tap plays the video. Home Assistant keeps
+only the last picture of each camera: if you look late, it can already be that of the next visitor, and a message that is completed after somebody else came
+has none. Whoever was there already when Ninelives started again is not told.
+
+For other programs, below the topic you have chosen:
 
 | topic | |
 |---|---|
@@ -436,11 +450,12 @@ A camera that you remove goes away there as well. For other programs, below the 
 | `CAMERA/picture` | JPEG of the last event |
 | `CAMERA/doorbell` | `{ "event_type": "ring", "start_ms": … }` whenever the bell of the camera rings |
 | `CAMERA/noticed` | the same with `person`, `motion`, `input`, … whenever the camera itself notices something else |
-| `CAMERA/last` | JSON: `text` (the description, or the kind of object until there is one), `object`, `start_ms`, `zones`, `person`, `plate` |
+| `CAMERA/last` | JSON: `text` (the description, or the kind of object until there is one), `event_id`, `picture` (whether `CAMERA/picture` is of this event), `object`, `start_ms`, `zones`, `person`, `plate` |
 
 An event is `{ "type": "…", "camera_title": "…", "event": { "id": 7, "camera": "gate", "object": "person", … } }`. The types
-are `new`, `end`, `resumed` (somebody came back within ten minutes and the same event goes on), `described` and
-`recognised`. Nothing can be switched over MQTT. It is tried with Home Assistant
+are `new`, `end`, `resumed` (somebody came back within ten minutes and the same event goes on), `entered` (it came into a
+zone), `changed` (it was taken for something else before), `described` and `recognised`. Beside it, `earlier` lists the kinds and zones that were told of this event already, so a
+program that waits for a person in a zone can see whether this is the first message that fits. Nothing can be switched over MQTT. It is tried with Home Assistant
 2026.12.3 whenever this part of the program changes, with invented events and without real cameras.
 
 **Encrypted:** without it, everybody in the network could read along, the password as well. Your broker has to offer it, usually at port 8883; for

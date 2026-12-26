@@ -59,7 +59,7 @@ them. Cameras are added on the page: it shows those that it finds in the network
 - **Tells what happened while nobody was there**, on the first page when you come home. If events are described, the model
   chooses up to four things worth knowing.
 - **Tells you** on your phone through [ntfy](https://ntfy.sh), by a webhook, or through MQTT, where Home Assistant finds the
-  cameras by itself. Other things at home than away, if you like: it notices when the last phone has left the Wi-Fi. Only who
+  cameras by itself and a ready-made automation sends you the picture. Other things at home than away, if you like: it notices when the last phone has left the Wi-Fi. Only who
   comes in, and not who goes out. A new rule is tried on the last week first, so you know how often it would ring. Or one message
   a day with what happened and whether everything was recorded.
 - **Tells you when it does not work itself:** a camera that is not recorded, was covered or turned, detection that has stopped, a disk

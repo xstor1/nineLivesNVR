@@ -10,7 +10,7 @@ something is wrong or has changed, please [tell us](https://github.com/xstor1/ni
   Hailo, Apple, Rockchip and others. Ninelives detects on NVIDIA only.
 - **You want something proven.** Frigate has had years and many users. Ninelives has run in one home since 23 December 2026.
 - **You want [Home Assistant](https://docs.frigate.video/integrations/home-assistant) at the centre.** Frigate has an
-  integration of its own with cameras, recordings and switches. Ninelives offers only sensors, pictures and the words about an event over MQTT.
+  integration of its own with cameras, recordings and switches. Ninelives offers only sensors, pictures and the words about an event over MQTT, and one automation that sends messages.
 - **You want to talk through the camera**, or a live view with [almost no delay](https://docs.frigate.video/configuration/live)
   over WebRTC.
 - **You need one of the things in the last table.**
@@ -62,7 +62,7 @@ repository, so anybody can repeat it.
 | | |
 |---|---|
 | Other hardware for detection | the largest difference; nothing is planned before NVIDIA works for weeks |
-| Integration for Home Assistant | sensors, the last picture, what happened in words and the bell of a camera come over MQTT, and live video with its *Generic Camera*; no recordings there and no switches |
+| Integration for Home Assistant | sensors, the last picture, what happened in words and the bell of a camera come over MQTT, a ready-made automation sends messages with a picture, and live video comes with its *Generic Camera*; no recordings there and no switches |
 | Talking through the camera, WebRTC | |
 | [Recognising sounds](https://docs.frigate.video/configuration/audio_detectors) and transcription | sound is only recorded |
 | [Following with a camera that turns](https://docs.frigate.video/configuration/autotracking) | turning by hand and saved positions exist |

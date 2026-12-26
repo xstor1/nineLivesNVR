@@ -38,6 +38,7 @@ A change that improves one at the cost of an earlier one will not be accepted.
 | `crates/notify`, `crates/onvif`, `crates/import` | messages and MQTT; finding and turning cameras and what they notice themselves; settings of Frigate |
 | `crates/copies` | copies of recordings in another place |
 | `crates/api`, `crates/machine`, `web` | HTTP interface; how busy the computer is; pages in Svelte |
+| `home-assistant` | [an automation that people import into Home Assistant](docs/guide.md#home-assistant-and-mqtt), tried by `testbed/home-assistant.py` |
 | `crates/testkit`, `testbed` | [simulated cameras, faults and measurements](testbed/README.md) |
 | `models` | export of models and measuring of their accuracy; the only Python |
 | `docs/api.md` | what other programs can ask for; tested against the program |

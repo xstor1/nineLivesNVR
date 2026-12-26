@@ -236,8 +236,9 @@ impl Link {
                 continue;
             }
             let base = format!("{topic}/{}", event.camera);
-            states.insert(format!("{base}/last"), summary(event));
-            if let Some(picture) = pictures.get(&event.id) {
+            let picture = pictures.get(&event.id);
+            states.insert(format!("{base}/last"), summary(event, picture.is_some()));
+            if let Some(picture) = picture {
                 states.insert(format!("{base}/picture"), picture.clone());
             }
         }
@@ -312,11 +313,14 @@ fn is_last(last: &mut Last, event: &events::Event) -> bool {
     *last == this
 }
 
-fn summary(event: &events::Event) -> Vec<u8> {
+/// `picture`: whether that of the camera is of this event.
+fn summary(event: &events::Event, picture: bool) -> Vec<u8> {
     let said = event.description.as_ref().filter(|d| d.confirmed);
     let text = said.map_or_else(|| title(event.object), |d| d.text.clone());
     json!({
         "text": text,
+        "event_id": event.id,
+        "picture": picture,
         "object": event.object,
         "start_ms": event.start_ms,
         "zones": event.zones,
@@ -352,18 +356,22 @@ fn gone(
     gone
 }
 
-fn told(config: &Config, News { what, event }: &News) -> Value {
+fn told(config: &Config, news: &News) -> Value {
+    let event = &news.event;
     let camera = config.cameras.iter().find(|c| c.name == event.camera);
     json!({
-        "type": match what {
+        "type": match news.what {
             What::Began => "new",
             What::Ended => "end",
             What::Resumed => "resumed",
+            What::Entered => "entered",
+            What::Changed => "changed",
             What::Described => "described",
             What::Recognised => "recognised",
         },
         "camera_title": camera.map(|c| &c.title),
         "event": event,
+        "earlier": news.earlier,
     })
 }
 
@@ -653,7 +661,7 @@ mod tests {
                 confirmed: text != "A bush.",
             });
             is_last(&mut last, &event).then(|| {
-                let told: Value = serde_json::from_slice(&summary(&event)).unwrap();
+                let told: Value = serde_json::from_slice(&summary(&event, true)).unwrap();
                 told["text"].as_str().unwrap().to_owned()
             })
         };
@@ -811,5 +819,26 @@ mod tests {
             let found = all.contains(part);
             assert!(found, "{part} missing");
         }
+    }
+
+    #[test]
+    fn it_is_told_what_was_known_earlier() {
+        let mut event = crate::follow::tests::event(1, 1_798_061_400_000);
+        event.zones = vec!["Street".into(), "Yard".into()];
+        let news = News {
+            what: What::Entered,
+            event,
+            earlier: vec![crate::follow::Earlier {
+                object: config::Object::Dog,
+                zones: vec!["Street".into()],
+            }],
+        };
+        let told = super::told(&config(1883), &news);
+        assert_eq!(told["type"], "entered");
+        assert_eq!(
+            told["earlier"],
+            json!([{ "object": "dog", "zones": ["Street"] }])
+        );
+        assert_eq!(told["event"]["zones"], json!(["Street", "Yard"]));
     }
 }
