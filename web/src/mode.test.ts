@@ -29,7 +29,7 @@ test("the menu tells the state in a word", () => {
   const now = at(5, 22);
   assert.equal(modeName(mode(), now), "At home");
   assert.equal(modeName(mode({ away: true }), now), "Away");
-  assert.equal(modeName(mode({ matters: false }), now), "Messages");
+  assert.equal(modeName(mode({ matters: false, away: true }), now), "Away");
   assert.equal(modeName(mode({ away: true, quiet_until_ms: at(6, 7) }), now), "Paused");
   assert.equal(modeName(mode({ quiet_until_ms: now }), now), "At home");
 });
@@ -39,4 +39,5 @@ test("a pause says when it ends and what still comes", () => {
   assert.equal(modeText(mode({ quiet_until_ms: at(6, 7) }), now), "No messages about events until 07:00 tomorrow. Failures are still told.");
   assert.match(modeText(mode({ quiet_until_ms: at(5, 23) }), now), /until 23:00\. /);
   assert.match(modeText(mode(), now), /as they are set up/);
+  assert.match(modeText(mode({ matters: false }), now), /No message depends on it yet/);
 });

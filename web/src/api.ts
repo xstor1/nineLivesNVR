@@ -103,13 +103,13 @@ export interface Overview {
   } | null;
   /** Events that this person has not seen; at most 100 are counted. */
   new: { until_ms: number; count: number } | null;
-  /** Missing while nobody is told about events. */
+  /** Missing for people who see only some cameras. */
   mode: {
     away: boolean;
     since_ms: number;
     /** Until then only failures are told. */
     quiet_until_ms: number | null;
-    /** Something depends on whether somebody is at home. */
+    /** A message depends on whether somebody is at home. */
     matters: boolean;
     /** What switches it. */
     by: By;

@@ -5225,7 +5225,12 @@ mod tests {
             let all = f.get("/api/cameras").await.body;
             serde_json::from_str::<serde_json::Value>(&all).unwrap()["mode"].clone()
         };
-        assert!(mode().await.is_null(), "nobody is told anything");
+        // The switch is there even while nobody is told anything.
+        let now = mode().await;
+        assert_eq!(
+            (&now["away"], &now["matters"]),
+            (&json!(false), &json!(false))
+        );
         let f = Fixture::new("[[notify]]\nname='a'\nurl='http://127.0.0.1:9'\nwhen='away'");
         let (status, now) = ask(&f, "PUT", "/api/mode", json!({ "away": true })).await;
         assert_eq!(
@@ -5254,7 +5259,8 @@ mod tests {
         let f = Fixture::new("");
         let place = "/api/settings/home";
         let (_, home) = ask(&f, "GET", place, json!(null)).await;
-        assert_eq!((&home["by"], &home["mode"]), (&json!("hand"), &json!(null)));
+        let matters = &home["mode"]["matters"];
+        assert_eq!((&home["by"], matters), (&json!("hand"), &json!(false)));
         let every = json!([{ "days": [0, 1, 2, 3, 4, 5, 6], "from": "08:00", "to": "16:30" }]);
         let plan = json!({ "by": "week", "week": every, "timezone": "Europe/Prague" });
         let (status, home) = ask(&f, "PUT", place, plan).await;

@@ -229,7 +229,7 @@ pets*). Press one and say which it is. The name then stands in events, filters a
 
 *Settings → Notifications* sends a message with a picture through [ntfy](https://ntfy.sh). Install its app, press *Add*,
 and the page makes up a topic to subscribe to. Whoever knows the topic can read the messages, so keep it to yourself; ntfy
-can also run on a server of your own. If a message cannot be sent, for example while the router starts again, it is tried
+can also run on a server of your own. Switch off *With a picture* in a rule, and only text leaves your home: a press on the message opens the event on your own page. If a message cannot be sent, for example while the router starts again, it is tried
 again for an hour.
 
 Each rule has its own objects, cameras, zones and hours, and can tell you when a camera, the recording or the detection has
@@ -272,7 +272,7 @@ camera. Let the service expect it every minute and wait for five more before it 
 The service learns that this address was asked for and from where, nothing else.
 
 **At home and away.** A rule can be for *When away* only, so that the garden tells you about people while nobody is there and
-stays silent while children play in it. Then the menu shows *At home* or *Away* at the bottom, on a phone under *More*;
+stays silent while children play in it. The menu shows *At home* or *Away* at the bottom, on a phone under *More*;
 press it to switch. What began before you pressed *Away* is left out, so you may still walk past the cameras. It is the same
 for everybody who uses this installation.
 
