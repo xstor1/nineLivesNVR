@@ -1,4 +1,4 @@
-# Whether Prometheus and Grafana understand the files that people take from here.
+# Whether Prometheus, Grafana and Homepage understand the files that people take from here.
 name: Monitoring
 on:
   workflow_dispatch:
@@ -7,6 +7,7 @@ on:
       - monitoring/**
       - crates/api/src/metrics.rs
       - testbed/monitoring.py
+      - testbed/homepage.py
       - .github/workflows/monitoring.yml
 permissions:
   contents: read
@@ -23,4 +24,17 @@ jobs:
         with:
           name: overview
           path: overview.png
+          if-no-files-found: ignore
+  homepage:
+    name: Tile in Homepage
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: testbed/homepage.py homepage.png
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: homepage
+          path: homepage.png
           if-no-files-found: ignore

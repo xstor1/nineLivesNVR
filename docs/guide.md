@@ -473,6 +473,9 @@ what only they share, such as a switch or a wireless link, is then the first thi
 not recorded, and an overview. In Grafana open *Dashboards → New → Import*, choose `grafana.json`. Your Prometheus and the installation are chosen at the top of the overview. The alerts are sent by
 the Alertmanager of Prometheus, not by Ninelives; its own [messages](#messages-to-your-phone) need none of this.
 
+**Homepage**, the start page for a server at home, shows how many cameras are being recorded and whether the detection runs. Put
+[`monitoring/homepage.yaml`](../monitoring/homepage.yaml) into its `services.yaml`; what to change stands at the top.
+
 ## When something does not work
 
 | | |

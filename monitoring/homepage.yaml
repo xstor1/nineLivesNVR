@@ -1,0 +1,23 @@
+# For services.yaml of Homepage (gethomepage.dev). Write the address of your server instead of
+# SERVER:8080, twice.
+#
+# With a login in Ninelives, make a key that may read in Settings > Accounts > Keys for other
+# programs and give it to the container of Homepage as HOMEPAGE_VAR_NINELIVES_KEY.
+- Cameras:
+    - Ninelives:
+        href: http://SERVER:8080
+        description: Security cameras
+        widget:
+          type: customapi
+          url: http://SERVER:8080/api/cameras
+          headers:
+            Authorization: "Bearer {{HOMEPAGE_VAR_NINELIVES_KEY}}"
+          mappings:
+            - { field: cameras, label: Cameras, format: size }
+            - { field: recorded, label: Recorded now, format: number }
+            - field: recorder.running
+              label: Recorder
+              remap: [{ value: true, to: Runs }, { any: true, to: Stands still }]
+            - field: analyzer.running
+              label: Detection
+              remap: [{ value: true, to: Runs }, { value: false, to: Stands still }, { any: true, to: "Off" }]

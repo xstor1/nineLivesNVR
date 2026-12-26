@@ -37,6 +37,7 @@ All cameras and how they are.
 {
   "now_ms": 1767225600000,
   "version": "0.2.0",
+  "recorded": 1,
   "recorder": { "running": true, "error": null },
   "analyzer": { "running": true, "error": null },
   "cameras": [
@@ -69,6 +70,7 @@ All cameras and how they are.
 | `oldest_ms`, `newest_ms` | from when to when there are recordings, with gaps perhaps |
 | `detect` | `null` if nothing is looked for there; `present` is what it sees right now, `unusual_ms` since when it may be covered or turned |
 | `own_events` | `null` if nobody wants to know what the camera notices itself; `on` is whether it is connected, `last` what it told last and when, or `null` |
+| `recorded` | how many of these cameras are being recorded now |
 | `analyzer` | `null` if detection is switched off |
 
 ### `GET /api/cameras/NAME/picture.jpg`
