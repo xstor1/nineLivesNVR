@@ -7,11 +7,14 @@ export async function copyText(text: string): Promise<boolean> {
     const field = document.createElement("textarea");
     field.value = text;
     field.style.cssText = "position:fixed;opacity:0";
-    document.body.append(field);
+    const before = document.activeElement;
+    // While a dialog is open, nothing outside of it can be selected.
+    (document.querySelector("dialog[open]") ?? document.body).append(field);
     field.select();
     // Outdated, but the only way that works there.
     const done = document.execCommand("copy");
     field.remove();
+    if (before instanceof HTMLElement) before.focus();
     return done;
   }
 }

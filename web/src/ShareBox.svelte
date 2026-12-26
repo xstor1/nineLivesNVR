@@ -1,6 +1,7 @@
 <script lang="ts">
   /** Makes a link with which somebody without a login can watch one export, or ends it. */
   import type { Export } from "./api.ts";
+  import { copyText } from "./copy.ts";
   import { reaches, titleOf } from "./exports.ts";
   import { time } from "./now.svelte.ts";
   import { endLink, makeLink, sentence } from "./setup.ts";
@@ -48,11 +49,7 @@
       [made, until] = ["", null];
     });
   async function copy() {
-    // Browsers allow it only over HTTPS and on the same computer.
-    copied = await navigator.clipboard.writeText(made).then(
-      () => "Copied",
-      () => "This browser does not allow copying here. Select the text instead.",
-    );
+    copied = (await copyText(made)) ? "Copied" : "This browser does not allow copying here. Select the text instead.";
   }
   const DAYS = [
     [1, "1 day"],
