@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Points } from "./api.ts";
-import { around, type Area, changes, forConfig, fromConfig, isAside, place, problem, snapped } from "./areas.ts";
+import { type Area, around, changes, doubt, forConfig, fromConfig, isAside, isRoad, type Part, place, problem, snapped } from "./areas.ts";
 
 const corners: [number, number][] = [[0, 0.5], [1, 0.5], [0.33333, 1.2]];
 const zone = (name: string): Area => ({ kind: "zone", name, points: corners, stay: "", sides: ["", ""], objects: [] });
@@ -73,11 +73,42 @@ test("speed needs a rectangle on the road and both sides", () => {
   assert.deepEqual(forConfig([good], false).zones[0]?.size_m, [6, 20.5]);
   assert.deepEqual(fromConfig(forConfig([good], false))[0]?.sides, ["6", "20.5"]);
   assert.equal("size_m" in (forConfig([zone("yard")], false).zones[0] ?? {}), false);
-  assert.match(problem([measured(road, ["6", ""])]) ?? "", /both sides/);
-  assert.match(problem([measured(road, ["6", "x"])]) ?? "", /both sides/);
+  assert.match(problem([measured(road, ["6", ""])]) ?? "", /how long both/);
+  assert.match(problem([measured(road, ["6", "x"])]) ?? "", /how long both/);
+  assert.match(problem([measured(road, ["6", "2000"])]) ?? "", /from 1 to 1000/);
   assert.match(problem([measured(road.slice(0, 3), ["6", "20"])]) ?? "", /four corners/);
   const [a, b, c, d] = road as [[number, number], [number, number], [number, number], [number, number]];
   // Crossed, and with a corner that goes inwards.
   assert.match(problem([measured([a, c, b, d], ["6", "20"])]) ?? "", /four corners/);
   assert.match(problem([measured([a, b, [0.5, 0.4], d], ["6", "20"])]) ?? "", /four corners/);
+});
+
+test("a measured part of a side tells how long the whole side is", () => {
+  // A camera 4 m above the road that looks down a little and turned by 0.3, and a rectangle of 5 x 16 m before it.
+  const [down, turned] = [0.3, 0.3];
+  const seen = (x: number, y: number): [number, number] => {
+    const [right, ahead] = [x * Math.cos(turned) - y * Math.sin(turned), x * Math.sin(turned) + y * Math.cos(turned)];
+    const far = ahead * Math.cos(down) + 4 * Math.sin(down);
+    return [0.5 + (0.8 * right) / far, 0.5 + (1.4 * (4 * Math.cos(down) - ahead * Math.sin(down))) / far];
+  };
+  const [x, y] = [-1, 8];
+  const road: Points = [seen(x, y), seen(x + 5, y), seen(x + 5, y + 16), seen(x, y + 16)];
+  assert.ok(isRoad(road));
+  const between = ([a, b]: [number, number], [c, d]: [number, number], [e, f]: [number, number]) => Math.hypot(e - a, f - b) / Math.hypot(c - a, d - b);
+  const [first, second, third] = road as [[number, number], [number, number], [number, number]];
+  const parts: [Part, Part] = [
+    [between(first, second, seen(x + 1, y)), between(first, second, seen(x + 2, y))],
+    // Entered from the far end to the near one.
+    [between(second, third, seen(x + 5, y + 4)), between(second, third, seen(x + 5, y + 2))],
+  ];
+  const area = { ...zone("road"), points: road, sides: ["1", "2"] as [string, string], parts };
+  assert.equal(problem([area]), undefined);
+  assert.deepEqual(forConfig([area], false).zones[0]?.size_m, [5, 16]);
+  // In the picture these 2 of 16 metres take up half as much again, because they are close.
+  assert.ok(Math.abs(parts[1][0] - parts[1][1]) > 1.5 * (2 / 16));
+  // A shorter piece, or one further away, is less certain.
+  const far: Part = [between(second, third, seen(x + 5, y + 12)), between(second, third, seen(x + 5, y + 14))];
+  assert.ok(doubt(road, 1, far) > 2 * doubt(road, 1, parts[1]));
+  assert.ok(doubt(road, 1, [0, 1]) < 0.02);
+  assert.match(problem([{ ...area, parts: [[0.5, 0.5], parts[1]] }]) ?? "", /from 1 to 1000/);
 });

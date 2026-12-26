@@ -228,6 +228,10 @@ message comes when the system reports errors of a disk that this program uses, w
 measure two sides of it and enter them: *A* and *B* stand on the picture. From then on, events of cars, trucks, buses, motorcycles and bicycles in this zone have a speed, people never. Events can be
 filtered by it, and a rule can tell you only about those who were faster than you say. The highest speed over one and a half seconds counts.
 
+If you cannot measure whole sides, press *Measure only a piece of each side*. Measure one piece along *A* and one along *B*, a metre is enough close to the camera, and drag the black marks to
+their ends. The whole sides are worked out from the shape of the zone, and that is only right if its corners really are a rectangle. One piece alone is not enough: how long the other
+side is cannot be seen well.
+
 It is an estimate and no evidence against anybody. How good it is depends on your measuring:
 
 - The longer the zone, the better. Somebody has to be seen in it at least three times: at 50 km/h and five pictures a second that takes 10 m, and 20 m is better.
