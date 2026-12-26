@@ -3327,6 +3327,31 @@ mod tests {
         assert_eq!(status, 200);
         assert_eq!(f.app.config().notify[0].groups, ["House"]);
 
+        // Also if the browser goes away while its turn has not come yet.
+        let turn = f.app.changing.lock().await;
+        let gone = ask(&f, "PUT", place, groups("Home", Some("House")));
+        let soon = std::time::Duration::from_millis(300);
+        assert!(tokio::time::timeout(soon, gone).await.is_err());
+        drop(turn);
+        for _ in 0..100 {
+            if f.app.config().notify[0].groups == ["Home"] {
+                break;
+            }
+            tokio::time::sleep(soon / 10).await;
+        }
+        let config = f.app.config();
+        assert_eq!(config.notify[0].groups, ["Home"]);
+        assert!(config.cameras.iter().any(|c| c.groups == ["Home"]));
+
+        // Or while the camera is off: it comes back some day.
+        let cam = format!("{list}/cam");
+        for on in [false, true] {
+            let (status, _) = ask(&f, "PATCH", &cam, json!({ "enabled": on })).await;
+            assert_eq!(status, 200);
+            let (status, _) = ask(&f, "PUT", place, json!([])).await;
+            assert_eq!(status, 400);
+        }
+
         assert_eq!(ask(&f, "DELETE", &yard, json!(null)).await.0, 200);
         assert_eq!(ask(&f, "DELETE", &yard, json!(null)).await.0, 400);
         // Its recordings stay until they are old.

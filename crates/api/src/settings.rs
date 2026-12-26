@@ -217,40 +217,56 @@ pub async fn group(
     headers: HeaderMap,
     Json(groups): Json<Vec<Group>>,
 ) -> Result<Json<Value>, Refusal> {
-    let stays = |name: &String| {
-        let same = |g: &Group| g.name.trim() == name || g.was.as_ref() == Some(name);
-        groups.iter().any(same)
-    };
-    let config = app.config();
-    let known = |name: &&String| config.cameras.iter().any(|c| c.groups.contains(name));
-    for rule in &config.notify {
-        if let Some(gone) = rule.groups.iter().filter(known).find(|g| !stays(g)) {
-            let name = &rule.name;
-            return Err(refuse(&format!(
-                "the message {name:?} is about the group {gone:?}; change that message first"
-            )));
-        }
-    }
-    let renamed: Vec<_> = (groups.iter())
-        .filter_map(|g| Some((g.was.clone()?, g.name.trim().to_owned())))
-        .filter(|(was, name)| was != name && config.notify.iter().any(|r| r.groups.contains(was)))
-        .collect();
-    let groups: Vec<_> = groups.into_iter().map(|g| (g.name, g.cameras)).collect();
-    let group = move |s: &mut Settings| {
-        s.group(&groups);
-        Ok(())
-    };
-    let answer = change(&app, &headers, "the groups were changed", group).await?;
-    if !renamed.is_empty() {
-        let follow = move |g: &mut General| {
-            for (was, name) in &renamed {
-                g.rename_group(was, name)?;
-            }
-            Ok(())
+    let mine = app.clone();
+    // All of it in one turn: a browser that goes away in the middle must not leave
+    // messages about a name that no group has any more.
+    let work = move |path: &FilePath| -> Result<_, Refusal> {
+        let mut settings = Settings::open(path)?;
+        let now = mine.config();
+        let rules = &now.notify;
+        let stays = |name: &String| {
+            let same = |g: &Group| g.name.trim() == name || g.was.as_ref() == Some(name);
+            groups.iter().any(same)
         };
-        let Json(_) = change_general(&app, &headers, "messages follow a group", follow).await?;
-    }
-    Ok(answer)
+        // Also of cameras that are switched off just now.
+        let cameras = settings.views();
+        let known = |name: &&String| cameras.iter().any(|c| c.groups.contains(name));
+        for rule in rules {
+            if let Some(gone) = rule.groups.iter().filter(known).find(|g| !stays(g)) {
+                let name = &rule.name;
+                return Err(refuse(&format!(
+                    "the message {name:?} is about the group {gone:?}; change that message first"
+                )));
+            }
+        }
+        let renamed: Vec<_> = (groups.iter())
+            .filter_map(|g| Some((g.was.clone()?, g.name.trim().to_owned())))
+            .filter(|(was, name)| was != name && rules.iter().any(|r| r.groups.contains(was)))
+            .collect();
+        let groups: Vec<_> = groups.into_iter().map(|g| (g.name, g.cameras)).collect();
+        settings.group(&groups);
+        let mut before = Settings::open(path)?;
+        let mut config = settings.save()?;
+        if !renamed.is_empty() {
+            let follow = || {
+                let mut general = General::open(path)?;
+                for (was, name) in &renamed {
+                    general.rename_group(was, name)?;
+                }
+                general.save()
+            };
+            config = match follow() {
+                Ok(config) => config,
+                Err(e) => {
+                    before.save()?;
+                    return Err(e.into());
+                }
+            };
+        }
+        Ok((settings, config))
+    };
+    let settings = apply(&app, &headers, "the groups were changed", work).await?;
+    Ok(Json(answer(&app, &settings)))
 }
 
 #[derive(Deserialize)]

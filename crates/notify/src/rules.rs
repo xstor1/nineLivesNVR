@@ -59,18 +59,36 @@ impl Message {
     }
 }
 
-/// To see whether messages arrive.
+/// To see whether messages arrive. That of an alarm sounds like one, because whoever sets
+/// one up wants to know whether it would wake them.
 pub fn trial(rule: &Notify) -> Message {
+    let title = format!("{} can reach you", config::TITLE);
     Message {
         rule: rule.clone(),
-        title: format!("{} can reach you", config::TITLE),
+        title: titled(rule, title),
         text: "This is a trial. Events will look like this.".into(),
         link: rule.web.clone(),
         event: None,
         scene: None,
         picture: None,
-        urgent: Urgent::No,
+        urgent: urgency(rule),
         details: json!({}),
+    }
+}
+
+fn titled(rule: &Notify, title: String) -> String {
+    if rule.alarm {
+        format!("Alarm: {title}")
+    } else {
+        title
+    }
+}
+
+fn urgency(rule: &Notify) -> Urgent {
+    if rule.alarm {
+        Urgent::Alarm
+    } else {
+        Urgent::No
     }
 }
 
@@ -560,11 +578,7 @@ fn about(rule: &Notify, event: &Event, config: &Config) -> Message {
     }
     Message {
         rule: rule.clone(),
-        title: if rule.alarm {
-            format!("Alarm: {name} at {camera}")
-        } else {
-            format!("{name} at {camera}")
-        },
+        title: titled(rule, format!("{name} at {camera}")),
         text,
         link: linked(
             rule,
@@ -573,11 +587,7 @@ fn about(rule: &Notify, event: &Event, config: &Config) -> Message {
         event: Some(event.id),
         scene: None,
         picture: None,
-        urgent: if rule.alarm {
-            Urgent::Alarm
-        } else {
-            Urgent::No
-        },
+        urgent: urgency(rule),
         details: json!({ "event": details }),
     }
 }
@@ -720,11 +730,15 @@ mod tests {
         assert_eq!(told[0].title, "Alarm: Person at Front gate");
         assert_eq!(told[0].urgent, Urgent::Alarm);
         assert_eq!(told[0].json()["alarm"], true);
+        let tried = trial(&f.config.notify[0]);
+        assert_eq!(tried.urgent, Urgent::Alarm, "nobody would know how it rings");
+        assert!(tried.title.starts_with("Alarm: "), "{}", tried.title);
         // What a doorbell or a camera that failed says is none.
         let usual = Fixture::new("", false);
         let message = about(&usual.config.notify[0], &event(1, T0), &usual.config);
         assert_eq!(message.urgent, Urgent::No);
         assert_eq!(message.title, "Person at Front gate");
+        assert_eq!(trial(&usual.config.notify[0]).urgent, Urgent::No);
     }
 
     #[test]
