@@ -25,6 +25,12 @@ docker compose run --rm record check
 docker compose up -d
 ```
 
+To see at the bottom of the menu which version runs, write the commit into `.env` before the last command, also after each update:
+
+```bash
+sed -i '/^NVR_BUILD=/d' .env && echo "NVR_BUILD=$(git log -1 --format=%h)" >> .env
+```
+
 `check` names mistakes in the settings. The page is at <http://localhost:8080>.
 
 ## Opening it to other devices

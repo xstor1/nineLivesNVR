@@ -126,7 +126,7 @@ jobs:
           recorder() {
             docker inspect -f "$1" "$(docker ps -aq -f label=com.docker.compose.service=record -f label=com.docker.compose.oneoff=False)" || true
           }
-          # Versions before 0.3 have no `nvr status`.
+          # Versions before 25 December 2026 have no `nvr status`.
           mkdir old && cat > old/old.sh <<'X'
           if [ "$1" = status ]; then exit 2; fi
           exec nvr "$@"
@@ -134,7 +134,7 @@ jobs:
           printf 'FROM nvr:local\nCOPY old.sh /old.sh\nENTRYPOINT ["sh", "/old.sh"]\n' > old/Dockerfile
           docker build -t nvr:local old && rm -r old
           docker compose up -d
-          docker compose run --no-deps -T record --version
+          docker compose run --no-deps -T record check
           before=$(recorder '{{.Image}}')
           sleep 5
           if ./install.sh --yes > output 2>&1; then cat output; echo "it said nothing"; exit 1; fi

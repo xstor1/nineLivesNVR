@@ -110,7 +110,7 @@
     {#if onlogout}
       <button class="item" type="button" onclick={onlogout}><Icon name="logout" size={20} /><span>Log out</span></button>
     {/if}
-    <p class="version digits"><span>Version&nbsp;</span>{overview.version}{#if overview.build}<span>, {overview.build}</span>{/if}</p>
+    {#if overview.version}<p class="version digits"><span>Version&nbsp;</span>{overview.version}</p>{/if}
   </div>
 {/snippet}
 

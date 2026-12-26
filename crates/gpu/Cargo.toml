@@ -1,7 +1,6 @@
 [package]
 name = "gpu"
 description = "Safe interface to CUDA, NVDEC and ONNX Runtime"
-version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true

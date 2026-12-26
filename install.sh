@@ -800,7 +800,7 @@ build_and_start() {
   # Only to something that worked.
   if [[ " ${previous[*]} " == *" nvr:local "* ]] && answers "$port" && was=$(recorded); then back=1; else was=0; fi
 
-  # The page shows it beside the version.
+  # The page shows it as the version.
   build=$(env_value .env NVR_BUILD)
   if [ -d .git ]; then set_env NVR_BUILD "$(git log -1 --format=%h)"; fi
 

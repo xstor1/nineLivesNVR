@@ -1,7 +1,6 @@
 [package]
 name = "copies"
 description = "Keeps copies of important recordings in another place"
-version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true

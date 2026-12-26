@@ -1,7 +1,6 @@
 [package]
 name = "api"
 description = "HTTP interface and web server"
-version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true

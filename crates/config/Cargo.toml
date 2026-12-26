@@ -1,7 +1,6 @@
 [package]
 name = "config"
 description = "Configuration file shared by all processes"
-version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true

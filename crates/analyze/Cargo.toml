@@ -1,7 +1,6 @@
 [package]
 name = "analyze"
 description = "Finds and follows objects in the substreams of cameras"
-version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true

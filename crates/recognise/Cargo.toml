@@ -1,7 +1,6 @@
 [package]
 name = "recognise"
 description = "Reads number plates and recognises faces"
-version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true

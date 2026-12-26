@@ -710,10 +710,8 @@ async fn cameras(
         .collect();
     Ok(Json(json!({
         "now_ms": now_ms(),
-        "version": env!("CARGO_PKG_VERSION"),
-        // The commit, if the installer told it. There may be many between two versions.
-        "build": std::env::var("NVR_BUILD").ok().filter(|b| !b.is_empty()),
-        // For programs that can show a number but not count.
+        // The commit, if the installer told it. There are no other versions.
+        "version": std::env::var("NVR_BUILD").ok().filter(|b| !b.is_empty()),
         "recorded": recorded,
         "recorder": {
             "running": records,
@@ -1945,7 +1943,8 @@ mod tests {
         assert_eq!(camera["newest_ms"], T0 + 10_000);
         assert_eq!(camera["state"], "connecting");
         assert_eq!(value["recorder"]["seen_ms"], 0);
-        assert_eq!(value["version"], env!("CARGO_PKG_VERSION"));
+        // Here nobody has told the commit.
+        assert!(value["version"].is_null() && value.get("version").is_some());
     }
 
     #[tokio::test]
