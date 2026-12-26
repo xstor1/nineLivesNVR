@@ -539,7 +539,7 @@ title, and one that was lost during the trial was told with its gap, then as not
 ### Speed in zones
 
 On 26 December 2026 zones learned to measure how fast vehicles drive (ADR 0027). A simulated camera five metres above a road was used in the tests: without trembling the speed is
-right within 0.2 km/h from 10 to 90 km/h, with boxes that tremble by 3 % of their size within 10 % from 20 to 70 km/h. **Not tested:** a real car with a known speed.
+right within 0.2 km/h from 10 to 90 km/h, with boxes that tremble by 3 % of their size within 10 % from 20 to 70 km/h. A measured piece of each side is enough; how exact that is was simulated only. **Not tested:** a real car with a known speed.
 
 ### Prometheus and Grafana
 

@@ -11,9 +11,13 @@ export interface Area {
   stay: string;
   /** Metres between the first corner and the second, and on to the third. Both empty: no speed. */
   sides: [string, string];
+  /** The metres are for these parts of the two sides, from 0 to 1 in the picture. Missing: for the whole sides. */
+  parts?: [Part, Part];
   /** What is ignored here. Everything if there are none. */
   objects: ObjectName[];
 }
+
+export type Part = [from: number, to: number];
 
 export const fromConfig = ({ zones, masks, ignore }: Areas): Area[] => [
   ...zones.map(({ name, area, stay_s, size_m }): Area => ({
@@ -36,6 +40,36 @@ export const snapped = (n: number): number => (n < 0.02 ? 0 : n > 0.98 ? 1 : pla
 
 const number = (text: string): number => Number(text.trim().replace(",", ".") || 0);
 const seconds = (a: Area): number => number(a.stay);
+/** How much further away the end of a side is than its beginning. Four corners of a rectangle on the ground tell that. */
+function further(points: Points, side: 0 | 1): number {
+  const [[x0, y0], [x1, y1], [x2, y2], [x3, y3]] = points as [[number, number], [number, number], [number, number], [number, number]];
+  const [dx1, dx2, sx] = [x1 - x2, x3 - x2, x0 - x1 + x2 - x3];
+  const [dy1, dy2, sy] = [y1 - y2, y3 - y2, y0 - y1 + y2 - y3];
+  const all = dx1 * dy2 - dx2 * dy1;
+  const [g, h] = [(sx * dy2 - dx2 * sy) / all, (dx1 * sy - sx * dy1) / all];
+  return side === 0 ? 1 + g : (1 + g + h) / (1 + g);
+}
+/** Which share of the side on the ground a part of it in the picture is. What is further away looks smaller. */
+export function shareOf(points: Points, side: 0 | 1, [from, to]: Part): number {
+  const by = further(points, side);
+  const ground = (t: number) => t / (by * (1 - t) + t);
+  return Math.abs(ground(to) - ground(from));
+}
+/** How wrong the length usually gets, if each end is marked wrongly by 0.0015 of the picture. Nobody points better. */
+export function doubt(points: Points, side: 0 | 1, part: Part): number {
+  const [a, b] = [points[side], points[side + 1]];
+  if (!a || !b) return 1;
+  const step = 0.0015 / Math.max(Math.hypot(b[0] - a[0], b[1] - a[1]), 0.001);
+  const share = shareOf(points, side, part);
+  const moved = [[part[0] + step, part[1]], [part[0], part[1] + step]].map((p) => shareOf(points, side, p as Part) - share);
+  return share > 0 ? Math.hypot(...moved) / share : 1;
+}
+/** The whole side in metres, to the centimetre. */
+export function lengthOf(a: Area, side: 0 | 1): number {
+  const metres = number(a.sides[side]);
+  if (!a.parts || !isRoad(a.points)) return metres;
+  return Math.round((metres / shareOf(a.points, side, a.parts[side])) * 100) / 100;
+}
 const measures = (a: Area): boolean => a.kind === "zone" && a.sides.some((s) => s.trim() !== "");
 
 /** Four corners of which none goes inwards. That is how a rectangle on the ground looks from everywhere. */
@@ -48,6 +82,16 @@ export function isRoad(points: Points): boolean {
   return turns.every((t) => t > 1e-5) || turns.every((t) => t < -1e-5);
 }
 
+/** Takes a corner away, and what was measured if that no longer fits. */
+export function removeCorner(area: Area, index: number): void {
+  area.points.splice(index, 1);
+  // The next corner comes last. So the numbers would stand for other sides than those measured,
+  // unless it was the last one: then the first corners stay what they were.
+  if (index >= area.points.length) return;
+  area.sides = ["", ""];
+  area.parts = undefined;
+}
+
 export function problem(areas: Area[]): string | undefined {
   if (areas.some((a) => a.points.length < 3)) return "Every area needs at least three corners.";
   const names = areas.filter((a) => a.kind === "zone").map((a) => a.name.trim());
@@ -56,7 +100,8 @@ export function problem(areas: Area[]): string | undefined {
   if (areas.some((a) => !(seconds(a) >= 0 && seconds(a) <= 3600))) return "The seconds in a zone have to be a number up to 3600.";
   const roads = areas.filter(measures);
   if (roads.some((a) => !isRoad(a.points))) return "To measure speed, a zone needs exactly four corners, a rectangle on the road.";
-  if (roads.some((a) => a.sides.some((s) => !(number(s) >= 1 && number(s) <= 1000)))) return "Enter both sides of the road in metres, from 1 to 1000.";
+  if (roads.some((a) => a.sides.some((s) => !(number(s) > 0)))) return "Enter how long both are, in metres.";
+  if (roads.some((a) => ([0, 1] as const).some((i) => !(lengthOf(a, i) >= 1 && lengthOf(a, i) <= 1000)))) return "Both sides of the road have to be from 1 to 1000 metres long.";
   return undefined;
 }
 
@@ -75,7 +120,7 @@ export function forConfig(areas: Area[], onlyZones: boolean): Areas {
       name: z.name.trim(),
       area: points(z.points),
       ...(seconds(z) ? { stay_s: seconds(z) } : {}),
-      ...(measures(z) ? { size_m: [number(z.sides[0]), number(z.sides[1])] as [number, number] } : {}),
+      ...(measures(z) ? { size_m: [lengthOf(z, 0), lengthOf(z, 1)] as [number, number] } : {}),
     })),
   };
 }

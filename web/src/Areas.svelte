@@ -1,7 +1,7 @@
 <script lang="ts">
   /** Drawing where a camera looks for something. */
   import { tick, untrack } from "svelte";
-  import { type Area, changes, forConfig, fromConfig, place, problem, snapped } from "./areas.ts";
+  import { type Area, changes, doubt, forConfig, fromConfig, isRoad, lengthOf, place, problem, removeCorner, snapped } from "./areas.ts";
   import { getAreas, type Overview } from "./api.ts";
   import Header from "./Header.svelte";
   import { mayLeave, menu, nothing } from "./menu.svelte.ts";
@@ -102,11 +102,41 @@
       const by = event.shiftKey ? 0.05 : 0.005;
       current.points[index] = [place(point[0] + step[0] * by), place(point[1] + step[1] * by)];
     } else if (event.key === "Delete" || event.key === "Backspace") {
-      current.points.splice(index, 1);
-      // The next corner comes last, so the numbers would stand for other sides than those measured.
-      if (index < current.points.length) current.sides = ["", ""];
+      removeCorner(current, index);
     } else return;
     event.preventDefault();
+  }
+  const SIDES = [0, 1] as const;
+  /** Where on the picture an end of the measured part is. */
+  function endOf(a: Area, side: 0 | 1, end: 0 | 1): [number, number] {
+    const [[x0, y0] = [0, 0], [x1, y1] = [0, 0]] = a.points.slice(side, side + 2);
+    const t = a.parts?.[side][end] ?? end;
+    return [x0 + (x1 - x0) * t, y0 + (y1 - y0) * t];
+  }
+  const kept = (t: number) => Math.min(1, Math.max(0, t));
+  /** It stays on its side of the zone, wherever the finger goes. */
+  function slide(event: PointerEvent, side: 0 | 1, end: 0 | 1) {
+    const box = picture?.getBoundingClientRect();
+    const [a, b] = [current?.points[side], current?.points[side + 1]];
+    if (!box?.width || !current?.parts || !a || !b || !(event.currentTarget as HTMLElement).hasPointerCapture(event.pointerId)) return;
+    const [dx, dy] = [(b[0] - a[0]) * box.width, (b[1] - a[1]) * box.height];
+    const [px, py] = [event.clientX - box.left - a[0] * box.width, event.clientY - box.top - a[1] * box.height];
+    current.parts[side][end] = kept((px * dx + py * dy) / Math.max(dx * dx + dy * dy, 1));
+  }
+  function push(event: KeyboardEvent, side: 0 | 1, end: 0 | 1) {
+    const step = STEPS[event.key];
+    const part = current?.parts?.[side];
+    if (!step || !part) return;
+    // Up and right are towards the next corner.
+    part[end] = kept(part[end] + (step[0] - step[1]) * (event.shiftKey ? 0.05 : 0.005));
+    event.preventDefault();
+  }
+  function partly(a: Area) {
+    a.parts = a.parts ? undefined : [
+      [0.25, 0.75],
+      [0.25, 0.75],
+    ];
+    a.sides = ["", ""];
   }
   /** For the keyboard: begins in the middle and is moved with the arrows. */
   async function corner() {
@@ -201,6 +231,12 @@
           <polygon class="under" points={corners} />
           <polygon class={[a.kind, i === chosen && "chosen"]} points={corners} />
         {/each}
+        {#if current?.parts && isRoad(current.points)}
+          {const area = $derived(current)}
+          {#each SIDES as side (side)}
+            <polyline class="measured" points={[endOf(area, side, 0), endOf(area, side, 1)].map((p) => p.join()).join(" ")} />
+          {/each}
+        {/if}
       </svg>
       {#each areas as a, i (i)}
         {#if a.points.length > 2}
@@ -210,7 +246,7 @@
       {/each}
       {#if current?.kind === "zone" && current.points.length === 4}
         {#each ["A", "B"] as side, i (side)}
-          {const [x = 0, y = 0] = $derived(middle(current.points.slice(i, i + 2)))}
+          {const [x = 0, y = 0] = $derived(middle([endOf(current, SIDES[i] ?? 0, 0), endOf(current, SIDES[i] ?? 0, 1)]))}
           <span class="name side small" style:left="{x * 100}%" style:top="{y * 100}%">{side}</span>
         {/each}
       {/if}
@@ -230,6 +266,27 @@
             onkeydown={(e) => nudge(e, i)}
           ></button>
         {/each}
+        {#if current.parts && isRoad(current.points)}
+          {const area = $derived(current)}
+          {#each SIDES as side (side)}
+            {#each SIDES as end (end)}
+              {const [x, y] = $derived(endOf(area, side, end))}
+              <button
+                class="corner end"
+                type="button"
+                style:left="{x * 100}%"
+                style:top="{y * 100}%"
+                aria-label="{end ? "End" : "Beginning"} of the measured part of {side ? "B" : "A"}. Arrow keys move it."
+                onpointerdown={(e) => {
+                  e.stopPropagation();
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                }}
+                onpointermove={(e) => slide(e, side, end)}
+                onkeydown={(e) => push(e, side, end)}
+              ></button>
+            {/each}
+          {/each}
+        {/if}
       {/if}
     </div>
 
@@ -271,14 +328,38 @@
           {#if current.points.length === 4 || current.sides.some(Boolean)}
             <div class="speed">
               <p class="small mute">
-                To measure how fast cars drive here, let the corners be a rectangle on the road, and enter how long its sides are.
+                {current.parts
+                  ? "Drag the black marks to both ends of what you have measured, one piece along A and one along B, and enter how long it is. The rest is worked out."
+                  : "To measure how fast cars drive here, let the corners be a rectangle on the road, and enter how long its sides are."}
               </p>
               <div class="row">
                 {#each ["A", "B"] as side, i (side)}
                   <label class="stay small">{side} <input class="input" inputmode="decimal" aria-label="Side {side} in metres" bind:value={current.sides[i]} /> m</label>
                 {/each}
               </div>
+              {#if current.parts && isRoad(current.points)}
+                {const area = $derived(current)}
+                {const [a, b] = $derived([lengthOf(area, 0), lengthOf(area, 1)])}
+                {const wrongBy = $derived(Math.ceil(Math.max(...SIDES.map((s) => doubt(area.points, s, area.parts?.[s] ?? [0, 1]))) * 100))}
+                {#if a > 0 && b > 0 && Number.isFinite(a * b)}<p class="small">The whole sides are then {a.toFixed(1)} m and {b.toFixed(1)} m.</p>{/if}
+                {#if wrongBy > 8}
+                  <p class="small red">
+                    A piece is very short in the picture. A mark that is a hair beside it makes the speed wrong by {wrongBy > 50 ? "more than 50" : wrongBy} %. Take a longer piece, or
+                    one closer to the camera.
+                  </p>
+                {/if}
+              {/if}
+              {#if current.points.length === 4}
+                {const area = $derived(current)}
+                <button class="link small" type="button" onclick={() => partly(area)}>{area.parts ? "Enter the whole sides instead" : "Measure only a piece of each side"}</button>
+              {/if}
             </div>
+          {:else}
+            <p class="small mute">
+              {current.points.length < 4
+                ? "With exactly four corners, a rectangle on the road, a zone can also measure how fast cars drive."
+                : `Speed is measured only in zones with exactly four corners, and this one has ${current.points.length}. Add another zone for it, a rectangle on the road. It may lie over this one.`}
+            </p>
           {/if}
         {:else}
           {const area = $derived(current)}
@@ -408,6 +489,12 @@
     outline-offset: -4px;
     border-radius: 50%;
   }
+  .end::before {
+    inset: 10px;
+    border: 2px solid #fff;
+    border-radius: 3px;
+    background: #18181a;
+  }
   aside {
     display: grid;
     gap: 14px;
@@ -458,6 +545,15 @@
   }
   .speed p {
     margin: 0;
+  }
+  .speed .link {
+    justify-self: start;
+  }
+  .measured {
+    fill: none;
+    stroke: #fff;
+    stroke-width: 6px;
+    vector-effect: non-scaling-stroke;
   }
   .kinds {
     display: grid;
