@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::path::Path as File;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use axum::Json;
@@ -85,7 +85,8 @@ impl Log {
         let key = format!(
             "{:?}",
             (
-                &e.who, e.program, &e.device, e.kind, &e.about, &e.cameras, e.from_ms, e.to_ms
+                &e.who, e.program, &e.device, e.kind, &e.what, &e.about, &e.cameras, e.from_ms,
+                e.to_ms
             )
         );
         let mut lately = self.lately.lock().unwrap_or_else(PoisonError::into_inner);
@@ -108,21 +109,39 @@ impl Log {
 /// Lets a handler say what the address does not tell. Never a value of a setting: that
 /// could be a password.
 #[derive(Clone, Default)]
-pub struct Told(Arc<Mutex<(String, Option<String>)>>);
+pub struct Told(Arc<Mutex<More>>);
+
+#[derive(Clone, Default)]
+struct More {
+    about: String,
+    camera: Option<String>,
+    nothing: bool,
+}
 
 impl Told {
+    fn more(&self) -> MutexGuard<'_, More> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
     pub fn about(&self, name: &str) {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).0 = name.to_owned();
+        name.clone_into(&mut self.more().about);
     }
     pub fn camera(&self, name: &str) {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).1 = Some(name.to_owned());
+        self.more().camera = Some(name.to_owned());
+    }
+    /// It was only a question.
+    pub fn nothing(&self) {
+        self.more().nothing = true;
     }
 }
 
 #[derive(Deserialize, Default)]
-struct Period {
+struct Asked {
     from: Option<i64>,
     to: Option<i64>,
+    /// The page only shows it.
+    play: Option<String>,
+    /// The page was asked for the file.
+    download: Option<String>,
 }
 
 /// What a request does, if it is worth noting. Everything that is new and changes
@@ -130,14 +149,24 @@ struct Period {
 pub fn deed(request: &Request, params: &RawPathParams) -> Option<Entry> {
     let method = request.method();
     let route = request.extensions().get::<MatchedPath>()?.as_str();
+    let asked = Query::<Asked>::try_from_uri(request.uri());
+    let asked = asked.map(|Query(asked)| asked).unwrap_or_default();
     let kind = match *method {
         Method::HEAD | Method::OPTIONS => return None,
         Method::GET => match route {
             "/api/cameras/{camera}/live" | "/api/cameras/{camera}/live.mp4" => Deed::Live,
-            "/api/cameras/{camera}/playlist.m3u8" => Deed::Watched,
-            "/api/cameras/{camera}/clip.mp4"
-            | "/api/exports/{id}/video.mp4"
-            | "/api/shared/{token}/video.mp4" => Deed::Saved,
+            // A list can be two hours long, so its parts tell for how long somebody watched.
+            "/api/cameras/{camera}/playlist.m3u8" | "/api/cameras/{camera}/segments/{file}" => {
+                Deed::Watched
+            }
+            "/api/cameras/{camera}/clip.mp4" if asked.play.is_some() => Deed::Watched,
+            "/api/cameras/{camera}/clip.mp4" => Deed::Saved,
+            "/api/exports/{id}/video.mp4" | "/api/shared/{token}/video.mp4" => {
+                match asked.download {
+                    Some(_) => Deed::Saved,
+                    None => Deed::Watched,
+                }
+            }
             _ => return None,
         },
         _ if NO_CHANGE.contains(&route) => return None,
@@ -154,15 +183,16 @@ pub fn deed(request: &Request, params: &RawPathParams) -> Option<Entry> {
     // The link itself is a secret.
     if route.starts_with("/api/shared/") {
         entry.what = "link".into();
+    } else if route == "/api/exports/{id}/video.mp4" {
+        entry.what = "export".into();
     }
     if kind == Deed::Changed {
         let route = route.trim_start_matches("/api/");
         entry.what = format!("{method} {route}");
     }
-    if kind == Deed::Saved
-        && let Ok(Query(period)) = Query::<Period>::try_from_uri(request.uri())
-    {
-        (entry.from_ms, entry.to_ms) = (period.from, period.to);
+    // Elsewhere it means nothing, and somebody could make up one line after the other.
+    if kind == Deed::Saved && route.ends_with("/clip.mp4") {
+        (entry.from_ms, entry.to_ms) = (asked.from, asked.to);
     }
     Some(entry)
 }
@@ -172,11 +202,14 @@ pub fn finish(app: &Shared, mut entry: Entry, told: &Told, status: StatusCode) {
     if !status.is_success() && status != StatusCode::SWITCHING_PROTOCOLS {
         return;
     }
-    let (about, camera) = told
-        .0
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone();
+    let More {
+        about,
+        camera,
+        nothing,
+    } = told.more().clone();
+    if nothing {
+        return;
+    }
     if !about.is_empty() {
         entry.about = about;
     }
@@ -212,26 +245,31 @@ pub fn run(app: &Shared) {
         };
         let config = app.config();
         let path = config.storage.log_db();
-        let mut write = || {
-            let db = match &mut log {
+        let write = |log: &mut Option<events::Log>| {
+            let db = match log {
                 Some(db) => db,
                 none => none.insert(events::Log::open(&path)?),
             };
-            if let Some(entry) = &next {
-                db.add(entry, JOIN_MS)?;
-            }
-            let now = now_ms();
-            if (now - looked_ms).abs() >= 3_600_000 {
-                looked_ms = now;
-                db.forget(now - i64::from(config.api.log_days) * DAY_MS)?;
-            }
-            events::Result::Ok(())
+            next.as_ref().map_or(Ok(()), |entry| db.add(entry, JOIN_MS))
         };
-        if let Err(e) = write() {
+        // Once more, or what was done while the file was busy or damaged is lost.
+        for last in [false, true] {
+            let Err(e) = write(&mut log) else { break };
             warn!("cannot write who did what: {e}");
             log = None;
             if index::Index::is_corrupt(&e) {
                 renew(&path);
+            } else if !last {
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        }
+        let now = now_ms();
+        if let Some(db) = &mut log
+            && (now - looked_ms).abs() >= 3_600_000
+        {
+            match db.forget(now - i64::from(config.api.log_days) * DAY_MS) {
+                Ok(_) => looked_ms = now,
+                Err(e) => warn!("cannot forget who did what long ago: {e}"),
             }
         }
     }

@@ -452,6 +452,7 @@ pub async fn frigate(
         };
         return change(&app, &headers, "cameras of Frigate were added", add).await;
     }
+    told.nothing();
     let path = app.place.config.clone();
     let settings = tokio::task::spawn_blocking(move || Settings::open(&path)).await;
     let settings = settings.map_err(|_| internal())??;

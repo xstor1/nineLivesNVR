@@ -213,18 +213,32 @@ impl Logins {
         }
     }
 
-    /// Creates a session and returns the cookie to set.
+    #[cfg(test)]
     pub fn open(&self, user: &str) -> Result<String> {
+        self.open_as(user, self.proof(user).as_ref())
+    }
+
+    /// What somebody needs to log in now, to notice if that changes during a login.
+    pub fn proof(&self, user: &str) -> Option<String> {
+        password_of(&self.users(), user)
+    }
+
+    /// Creates a session and returns the cookie to set. The proof is from before the
+    /// password was checked.
+    pub fn open_as(&self, user: &str, proof: Option<&String>) -> Result<String> {
         let token = random()?;
-        let password = password_of(&self.users(), user);
         let now = now_ms();
-        let session = Session {
-            user: user.into(),
-            password: password.ok_or_else(|| anyhow!("the person was removed"))?,
-            expires_ms: now.saturating_add(i64::try_from(LIFETIME.as_millis())?),
-        };
+        let expires_ms = now.saturating_add(i64::try_from(LIFETIME.as_millis())?);
         {
+            // Held first: whoever changes the people looks through the sessions
+            // afterwards, and finds this one or has changed them before.
             let mut sessions = self.sessions();
+            let password = self.proof(user).filter(|now| Some(now) == proof);
+            let session = Session {
+                user: user.into(),
+                password: password.ok_or_else(|| anyhow!("the person was changed or removed"))?,
+                expires_ms,
+            };
             sessions.retain(|_, s| s.expires_ms > now);
             if sessions.len() >= MAX_SESSIONS {
                 let oldest = sessions.iter().min_by_key(|(_, s)| s.expires_ms);
@@ -424,6 +438,16 @@ mod tests {
         // The file is damaged, so everybody has to log in again.
         std::fs::write(&file, &text[..text.len() / 2]).unwrap();
         assert!(start(&users).user(&phone).is_none());
+    }
+
+    #[test]
+    fn a_login_under_way_does_not_outlive_a_change() {
+        let l = logins();
+        let proof = l.proof("eva");
+        l.set_users(vec![eva("jiné heslo")], None);
+        assert!(l.open_as("eva", proof.as_ref()).is_err());
+        assert!(l.open_as("eva", l.proof("eva").as_ref()).is_ok());
+        assert!(l.open_as("adam", l.proof("adam").as_ref()).is_err());
     }
 
     #[test]

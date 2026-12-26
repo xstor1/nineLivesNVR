@@ -23,24 +23,28 @@
   }
   async function act(work: (id: string) => Promise<void>) {
     if (!chosen || busy) return;
+    const { id } = chosen;
     [busy, problem] = [true, ""];
     try {
-      await work(chosen.id);
+      await work(id);
       await onchanged();
     } catch (e) {
-      problem = sentence(e);
+      if (chosen?.id === id) problem = sentence(e);
     }
     busy = false;
   }
   const make = () =>
     act(async (id) => {
       const link = await makeLink(id, days);
+      // The box may show another one by now.
+      if (chosen?.id !== id) return;
       made = `${location.origin}/#watch/${link.token}`;
       [until, copied] = [link.until_ms, ""];
     });
   const end = () =>
     act(async (id) => {
       await endLink(id);
+      if (chosen?.id !== id) return;
       [made, until] = ["", null];
     });
   async function copy() {

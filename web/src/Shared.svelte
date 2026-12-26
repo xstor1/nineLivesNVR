@@ -47,7 +47,7 @@
           <p class="mute">{detailsOf(shared, now)}</p>
           <p class="small mute">The link works until {moment(shared.until_ms, now)}.</p>
         </div>
-        <a class="button main" href={sharedUrl(token, "video.mp4")} download={nameOfFile(shared)}>Download</a>
+        <a class="button main" href="{sharedUrl(token, "video.mp4")}?download=1" download={nameOfFile(shared)}>Download</a>
       </div>
     {:else}
       <div class="empty mute">

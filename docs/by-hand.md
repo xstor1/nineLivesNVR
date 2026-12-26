@@ -77,6 +77,9 @@ them. Databases are only ever brought forward. A version that changes one leaves
 copies in the place of the databases, delete the files ending in `-wal` and `-shm`, and start the older version. What was
 found or named since then is not in the copies. Recordings are added again by themselves.
 
+An older version refuses settings that came later, such as `code_key`, and then it does not record. `docker compose logs record` names them. Take
+them out of `nvr.toml`, `data/settings.toml` and `data/cameras.toml`.
+
 `install.sh` does this alone if no camera is recorded or the web does not answer after an update, but only if both worked
 before.
 

@@ -23,6 +23,7 @@ use axum::extract::{Path, Request, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
+use futures::StreamExt;
 use index::{Index, Segment};
 use media::Clip;
 use serde::{Deserialize, Serialize};
@@ -32,7 +33,7 @@ use tower::ServiceExt;
 use tower_http::services::ServeFile;
 use tracing::{info, warn};
 
-use crate::clip::Stopped;
+use crate::clip::{Pace, Stopped};
 use crate::log::Told;
 use crate::login::Sight;
 use crate::{
@@ -632,10 +633,35 @@ pub async fn video(
     Path(id): Path<String>,
     request: Request,
 ) -> Result<Response, Failure> {
+    let pace = app.pace.clone();
+    send(&app, &told, &id, request, pace, ()).await
+}
+
+/// Mostly this is read from the disk of the recorder, so not faster than the pace. What
+/// is held is let go with the last byte, or when nobody wants more.
+pub async fn send(
+    app: &Shared,
+    told: &Told,
+    id: &str,
+    request: Request,
+    pace: Pace,
+    held: impl Send + 'static,
+) -> Result<Response, Failure> {
     let directory = app.exports.directory()?;
-    check_id(&id)?;
-    tell_which(&app, &told, &id).await;
-    Ok(serve(directory.join(format!("{id}.mp4")), request).await)
+    check_id(id)?;
+    tell_which(app, told, id).await;
+    let whole = serve(directory.join(format!("{id}.mp4")), request).await;
+    Ok(whole.map(|body| {
+        let pieces = body.into_data_stream().then(move |piece| {
+            let _ = &held;
+            let pace = pace.clone();
+            async move {
+                pace.turn(piece.as_ref().map_or(0, Bytes::len)).await;
+                piece
+            }
+        });
+        Body::from_stream(pieces)
+    }))
 }
 
 pub async fn show_picture(

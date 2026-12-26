@@ -20,7 +20,12 @@ for each kind of change, and a test compares them with the addresses the server 
 somebody has it, because people type the password into the wrong field.
 
 **The same again within 30 minutes is one line** with the first and the last time. Whoever looks at ten cameras has one line with ten names.
-A player asks every few seconds, so watching is written at most once a minute for each camera.
+A player asks for a new part every few seconds, so watching is written at most once a minute for each camera.
+
+**Watched is not downloaded.** Previews and playing on the page count as watched, only the links to save a file as downloaded. It is what the page says: whoever
+has watched something can also have kept it in another way.
+
+**A right password without a code** from the phone gets a line if nothing follows for five minutes: somebody knows the password.
 
 **Nothing waits for it.** A thread of its own writes. If it cannot keep up, entries are left out and the log of the program says so. A
 database that is damaged is put aside, and a new one begins.
@@ -34,6 +39,6 @@ Only people who may change everything see it. Keys for programs do not.
 
 - It is no proof. Whoever can write to the files of the server can change it.
 - Not in it: how long somebody watched live, only when it began. Changes of files by hand. What cameras or phones do by themselves.
-  A change whose sender hung up before the answer.
+  A change whose sender hung up before the answer. Attempts to log in are noted also then.
 - Behind a reverse proxy, the address is the one of the proxy.
 - It is not in the [copy beside the recordings](0023-settings-beside-recordings.md): it belongs to the old installation and is not needed to go on.

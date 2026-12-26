@@ -30,6 +30,8 @@ this person for ten minutes. Who gets that far knows the password, so *Who did w
 - The key is in the settings in clear, because the server has to compute the same codes. The file is readable for the server only, but the
   [copy beside the recordings](0023-settings-beside-recordings.md) has it as well.
 - The clock of the server has to be right within half a minute. If it is wrong by more, codes do not fit and somebody has to correct it.
+- Who knows the password can keep its owner from logging in by entering wrong codes again and again. *Who did what* shows it. Then the
+  password has to be changed, not only the code switched off.
 - A false page that asks for the code can still use it at once.
 - `hmac` computes the codes and `qrcodegen` draws the picture for the phone. Both are small, have no further dependencies and run only when somebody
   logs in or sets it up, so their speed does not matter.

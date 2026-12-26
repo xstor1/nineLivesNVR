@@ -105,6 +105,7 @@ pub async fn change(
         "it could not be remembered",
     );
     let mine = app.clone();
+    let (turned, paused) = (wanted.away.is_some(), wanted.quiet_until_ms.is_some());
     let change = move || mine.mode.change(wanted, now_ms());
     let mode = match tokio::task::spawn_blocking(change).await {
         Ok(Ok(mode)) => mode,
@@ -115,6 +116,12 @@ pub async fn change(
         Err(_) => return Err(failed),
     };
     info!(mode = mode.name(), "messages were switched");
-    told.about(mode.name());
+    let pause = if mode.is_quiet(now_ms()) {
+        "paused"
+    } else {
+        "resumed"
+    };
+    let done = [turned.then(|| mode.name()), paused.then_some(pause)];
+    told.about(&done.into_iter().flatten().collect::<Vec<_>>().join(", "));
     Ok(Json(state(&app.config(), &mode, app.home.by())))
 }

@@ -31,7 +31,12 @@ test("an entry is one sentence", () => {
   assert.equal(told({ kind: "watched", cameras: ["gate", "yard"] }), "Watched recordings: Front gate and yard");
   assert.equal(told({ kind: "live", cameras: ["a", "b", "c", "d", "e"] }), "Watched live: a, b, c and 2 more");
   assert.equal(told({ kind: "saved", cameras: ["gate"], from_ms: 1, to_ms: 2 }), "Downloaded a recording of Front gate");
-  assert.equal(told({ kind: "saved", cameras: ["gate"], about: "Parcel" }), "Downloaded the export Parcel of Front gate");
+  assert.equal(told({ kind: "saved", what: "export", cameras: ["gate"], about: "Parcel" }), "Downloaded the export Parcel of Front gate");
+  assert.equal(told({ kind: "saved", what: "link", cameras: ["gate"] }), "Downloaded an export of Front gate");
+  assert.equal(told({ kind: "watched", what: "link", cameras: ["gate"], about: "Parcel" }), "Watched the export Parcel of Front gate");
+  assert.match(told({ kind: "refused", what: "no code" }), /Right password, but no code/);
+  assert.equal(told({ what: "PUT mode", about: "paused" }), "Paused messages about events");
+  assert.equal(told({ what: "PUT mode", about: "home, resumed" }), "Switched to Home. Ended the pause of messages");
   assert.equal(told({ what: "PATCH settings/cameras/{camera}", cameras: ["gate"], about: "password, detect.min_score" }), "Changed the camera Front gate: password, detect min score");
   assert.equal(told({ what: "PUT mode", about: "away" }), "Switched to Away");
   assert.equal(told({ what: "DELETE exports/{id}", cameras: ["gate"] }), "Deleted the export of Front gate");
@@ -39,7 +44,7 @@ test("an entry is one sentence", () => {
   assert.equal(told({ what: "POST people", about: "$& #1" }), "Added the person $& #1");
   assert.equal(told({ what: "POST something/new", about: "x" }), "Changed something: POST something/new x");
   assert.equal(whoOf(entry({ who: null, kind: "refused" })), "Unknown name");
-  assert.equal(whoOf(entry({ who: null, kind: "saved", what: "link" })), "With a link");
+  assert.equal(whoOf(entry({ who: null, kind: "watched", what: "link" })), "With a link");
 });
 
 test("it is told when, how often and from where", () => {
@@ -66,4 +71,9 @@ test("there are words for everything that can be changed", () => {
     for (const [, method] of route.matchAll(/\b(post|put|patch|delete)\(/g)) can.add(`${method!.toUpperCase()} ${path.replace("/api/", "")}`);
   }
   assert.deepEqual([...can].sort(), Object.keys(CHANGES).sort());
+});
+
+test("a day is one group, also if entries are not quite in order", () => {
+  const list = [entry({ start_ms: at(0, 1) }), entry({ start_ms: at(23, 59, 24) }), entry({ start_ms: at(0, 0) }), entry({ start_ms: at(23, 58, 24) })];
+  assert.deepEqual(byDay(list, at(12)).map((d) => [d.day, d.list.length]), [["Today", 2], ["Yesterday", 2]]);
 });
