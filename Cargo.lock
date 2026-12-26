@@ -13,7 +13,7 @@ dependencies = [
 
 [[package]]
 name = "analyze"
-version = "0.2.0"
+version = "0.0.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -107,7 +107,7 @@ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
 name = "api"
-version = "0.2.0"
+version = "0.0.0"
 dependencies = [
  "anyhow",
  "argon2",
@@ -461,7 +461,7 @@ checksum = "8f7f11958434c85b6efac08f8299dc08bd263184ce080232e2168940cda4368e"
 
 [[package]]
 name = "config"
-version = "0.2.0"
+version = "0.0.0"
 dependencies = [
  "jiff",
  "rustls-pki-types",
@@ -489,7 +489,7 @@ dependencies = [
 
 [[package]]
 name = "copies"
-version = "0.2.0"
+version = "0.0.0"
 dependencies = [
  "base64 0.22.1",
  "config",
@@ -735,7 +735,7 @@ dependencies = [
 
 [[package]]
 name = "events"
-version = "0.2.0"
+version = "0.0.0"
 dependencies = [
  "config",
  "index",
@@ -949,7 +949,7 @@ dependencies = [
 
 [[package]]
 name = "gpu"
-version = "0.2.0"
+version = "0.0.0"
 dependencies = [
  "anyhow",
  "libloading 0.9.1",
@@ -1244,7 +1244,7 @@ dependencies = [
 
 [[package]]
 name = "import"
-version = "0.2.0"
+version = "0.0.0"
 dependencies = [
  "config",
  "serde-saphyr",
@@ -1254,7 +1254,7 @@ dependencies = [
 
 [[package]]
 name = "index"
-version = "0.2.0"
+version = "0.0.0"
 dependencies = [
  "jiff",
  "machine",
@@ -1429,7 +1429,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "machine"
-version = "0.2.0"
+version = "0.0.0"
 dependencies = [
  "rustix",
  "serde",
@@ -1473,7 +1473,7 @@ dependencies = [
 
 [[package]]
 name = "media"
-version = "0.2.0"
+version = "0.0.0"
 dependencies = [
  "h264-reader",
  "index",
@@ -1576,7 +1576,7 @@ dependencies = [
 
 [[package]]
 name = "notify"
-version = "0.2.0"
+version = "0.0.0"
 dependencies = [
  "base64 0.22.1",
  "config",
@@ -1671,7 +1671,7 @@ dependencies = [
 
 [[package]]
 name = "nvr"
-version = "0.2.0"
+version = "0.0.0"
 dependencies = [
  "analyze",
  "anyhow",
@@ -1707,7 +1707,7 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "onvif"
-version = "0.2.0"
+version = "0.0.0"
 dependencies = [
  "base64 0.22.1",
  "config",
@@ -1994,7 +1994,7 @@ dependencies = [
 
 [[package]]
 name = "receive"
-version = "0.2.0"
+version = "0.0.0"
 dependencies = [
  "config",
  "futures",
@@ -2006,7 +2006,7 @@ dependencies = [
 
 [[package]]
 name = "recognise"
-version = "0.2.0"
+version = "0.0.0"
 dependencies = [
  "anyhow",
  "gpu",
@@ -2018,7 +2018,7 @@ dependencies = [
 
 [[package]]
 name = "record"
-version = "0.2.0"
+version = "0.0.0"
 dependencies = [
  "anyhow",
  "config",
@@ -2291,7 +2291,7 @@ dependencies = [
 
 [[package]]
 name = "search"
-version = "0.2.0"
+version = "0.0.0"
 dependencies = [
  "anyhow",
  "gpu",
@@ -2626,7 +2626,7 @@ dependencies = [
 
 [[package]]
 name = "testkit"
-version = "0.2.0"
+version = "0.0.0"
 dependencies = [
  "anyhow",
  "clap",

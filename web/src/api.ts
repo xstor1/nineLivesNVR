@@ -74,9 +74,8 @@ export interface Found {
 
 export interface Overview {
   now_ms: number;
-  version: string;
   /** The commit it was made from, if that is known. */
-  build: string | null;
+  version: string | null;
   recorder: { running: boolean; seen_ms: number; /** Null for those who see only some cameras. */ free_bytes: number | null; error: string | null };
   /** Missing if detection is switched off. */
   analyzer: {

@@ -31,12 +31,12 @@ address of your choice, or with [MQTT](guide.md#home-assistant-and-mqtt).
 
 ### `GET /api/cameras`
 
-All cameras and how they are.
+All cameras and how they are. `version` is the commit the program was made from, or `null` if nobody has told it.
 
 ```json
 {
   "now_ms": 1767225600000,
-  "version": "0.2.0",
+  "version": "d66f450",
   "recorder": { "running": true, "error": null },
   "analyzer": { "running": true, "error": null },
   "cameras": [

@@ -1,7 +1,6 @@
 [package]
 name = "import"
 description = "Reads the cameras out of the configuration of other recorders"
-version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
