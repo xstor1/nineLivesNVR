@@ -160,6 +160,7 @@ Whether and what you may record, and how you have to tell people, depends on whe
 - Pull requests are welcome from anybody. How it is built and how to send a change:
   [CONTRIBUTING.md](CONTRIBUTING.md), and [AGENTS.md](AGENTS.md) for coding agents.
   Why it is built like this: [decisions](docs/adr). What was measured: [reports](docs/reports).
+- It is free. If it is useful to you, you can [buy me a coffee](https://buymeacoffee.com/xstor).
 
 [Apache-2.0](LICENSE). Components of others: [THIRD_PARTY.md](THIRD_PARTY.md). The pictures on this page show simulated
 cameras that play clips of the [MEVA dataset](https://mevadata.org) by Kitware Inc. and IARPA,
