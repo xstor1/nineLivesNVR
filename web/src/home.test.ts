@@ -24,6 +24,7 @@ test("the time without anybody at home is told once", () => {
   assert.equal(alone(back, NOW + DAY, 0), undefined);
   assert.equal(alone(mode({ past_ms: [NOW - 5 * MINUTE, NOW] }), NOW, 0), undefined);
   assert.equal(alone(null, NOW, 0), undefined);
+  assert.deepEqual(alone({ ...back, matters: false }, NOW, 0)?.over, true, "the switch is there without any message too");
 });
 
 test("whoever is away sees what is new since they looked", () => {
