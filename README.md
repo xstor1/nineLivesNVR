@@ -25,8 +25,8 @@ and prints the address of the web page. If Docker or the NVIDIA Container Toolki
 them. Cameras are added on the page: enter the address and the login, and *Find streams* asks the camera for the rest.
 **Coming from Frigate?** Give the page your `config.yml`.
 
-- **To update**, run the same command again. Settings and recordings stay. If the new version
-  does not record, the one before comes back.
+- **To update**, run the same command again. Settings and recordings stay. If the new version does not record, the one
+  before comes back by itself.
 - **Without questions:** `./install.sh --yes --user me --recordings /mnt/disk`, `./install.sh --help` lists the rest.
 - **By hand**, with Docker Compose only: [docs/by-hand.md](docs/by-hand.md).
 
@@ -47,6 +47,8 @@ them. Cameras are added on the page: enter the address and the login, and *Find 
 - **Searches by a description**, such as "person with a red backpack", in English, or for what looks like an event or
   like anything you draw around. Say what is the same, and see where it was and when. People are compared by their
   figure as well, which works without a face but is still rough.
+- **Offers to ignore what is never there.** If the language model doubts the same thing at the same place again and again,
+  such as a coat taken for a person, one click ignores this kind of object there and nowhere else.
 - **Searches a part of the picture:** draw over a door or a car and see every time something moved there, or when the car
   came and when it was gone, with pictures from before and after.
 - **Describes events in a sentence** with a language model that runs on your card, and has it doubt wrong detections.
@@ -57,8 +59,10 @@ them. Cameras are added on the page: enter the address and the login, and *Find 
 - **Tells what happened while nobody was there**, on the first page when you come home. If events are described, the model
   chooses up to four things worth knowing.
 - **Tells you** on your phone through [ntfy](https://ntfy.sh), by a webhook, or through MQTT, where Home Assistant finds the
-  cameras by itself. Other things at home than away, if you like: it notices when
-  the last phone has left the Wi-Fi. A new rule is tried on the last week first, so you know how often it would ring. It also tells you when a camera has stopped working.
+  cameras by itself. Other things at home than away, if you like: it notices when the last phone has left the Wi-Fi. A new
+  rule is tried on the last week first, so you know how often it would ring.
+- **Tells you when it does not work itself:** a camera that is not recorded, detection that has stopped, a disk that reports
+  errors. If the whole computer is gone, an outside service can notice, such as [healthchecks.io](https://healthchecks.io).
 - **Plays back with a time bar** that shows pictures while you move over it, up to eight times faster, and shows what the
   other cameras saw at that moment. Or play them together: quiet times are left out, and the camera that sees something
   becomes large by itself. Any part can be saved as MP4, from all of them at once, faster as well.
