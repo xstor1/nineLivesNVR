@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use tracing::{error, warn};
 
 use crate::keys::Sent;
+use crate::log::Told;
 use crate::login::Sight;
 use crate::settings::{Refusal, internal, refuse};
 use crate::{Failure, NOT_FOUND, Shared, now_ms};
@@ -185,12 +186,17 @@ pub async fn camera(app: &Shared, id: &str) -> Option<String> {
 
 pub async fn remove(
     State(app): State<Shared>,
+    Extension(told): Extension<Told>,
     Path(id): Path<i64>,
 ) -> Result<Json<Value>, Refusal> {
     let _turn = app.changing.lock().await;
     let path = app.config().storage.bookmarks_db();
     if !path.exists() {
         return Err(gone());
+    }
+    if let Ok(Some(b)) = app.bookmarks.query(move |db| db.get(id)).await {
+        told.about(&b.text);
+        told.camera(&b.camera);
     }
     let remove = move || Bookmarks::open(&path)?.remove(id);
     let removed = tokio::task::spawn_blocking(remove).await;

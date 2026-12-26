@@ -6,15 +6,16 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, Method, StatusCode, header};
+use axum::{Extension, Json};
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tracing::{info, warn};
 
+use crate::log::Told;
 use crate::login::{Sight, digest, random};
 use crate::settings::{Refusal, internal, refuse};
 use crate::{Shared, now_ms};
@@ -202,6 +203,7 @@ pub async fn list(State(app): State<Shared>) -> Json<Value> {
 /// The only answer that contains the key.
 pub async fn create(
     State(app): State<Shared>,
+    Extension(told): Extension<Told>,
     Json(wanted): Json<Wanted>,
 ) -> Result<Json<Value>, Refusal> {
     let words: Vec<_> = wanted.name.split_whitespace().collect();
@@ -248,6 +250,7 @@ pub async fn create(
         .await
         .map_err(|_| internal())??;
     info!("a key for the program {:?} was added", key.name);
+    told.about(&key.name);
     let mut answer = key.shown();
     answer["key"] = json!(secret);
     Ok(Json(answer))

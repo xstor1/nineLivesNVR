@@ -13,6 +13,7 @@ mod found;
 mod home;
 mod keys;
 mod live;
+mod log;
 mod login;
 mod metrics;
 mod mode;
@@ -40,7 +41,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use axum::body::Body;
-use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Query, Request, State, WebSocketUpgrade};
+use axum::extract::{
+    ConnectInfo, DefaultBodyLimit, FromRequestParts, Path, Query, RawPathParams, Request, State,
+    WebSocketUpgrade,
+};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -48,8 +52,7 @@ use axum::routing::{get, post, put};
 use axum::{Extension, Json, Router};
 use config::{Camera, Config, Object, Watch};
 use database::Database;
-use events::DetectState;
-use events::Events;
+use events::{Deed, DetectState, Events};
 use index::{CameraStatus, Index, Segment};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -97,6 +100,8 @@ struct App {
     people: Arc<Database<events::People>>,
     bookmarks: Arc<Database<events::Bookmarks>>,
     keys: Arc<Keys>,
+    entries: Arc<Database<events::Log>>,
+    log: log::Log,
     /// The same again for adding up, which takes longer.
     disk: Arc<Database<Index>>,
     usage: storage::Known,
@@ -141,6 +146,11 @@ impl App {
             Sent::Known(key) => key.sight(),
         }
     }
+    fn note(&self, entry: events::Entry) {
+        if self.config().api.log_days > 0 {
+            self.log.note(entry);
+        }
+    }
     fn cameras(&self) -> Arc<[Camera]> {
         self.config().cameras.clone()
     }
@@ -169,7 +179,10 @@ fn now_ms() -> i64 {
     i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
 }
 
-async fn guard(State(app): State<Shared>, mut request: Request, next: Next) -> Response {
+async fn guard(State(app): State<Shared>, request: Request, next: Next) -> Response {
+    let (mut parts, body) = request.into_parts();
+    let params = RawPathParams::from_request_parts(&mut parts, &()).await;
+    let mut request = Request::from_parts(parts, body);
     let path = request.uri().path();
     let open = !path.starts_with("/api/") || matches!(path, "/api/session" | "/api/login");
     let key = app.keys.of(request.headers());
@@ -210,7 +223,21 @@ async fn guard(State(app): State<Shared>, mut request: Request, next: Next) -> R
             app.keys.used(&key.name);
         }
         request.extensions_mut().insert(sight.clone());
-        next.run(request).await
+        let told = log::Told::default();
+        request.extensions_mut().insert(told.clone());
+        let mut deed = params.ok().and_then(|p| log::deed(&request, &p));
+        if let Some(entry) = &mut deed {
+            entry.device = request.extensions().get().map(device);
+            (entry.who, entry.program) = match key {
+                Sent::Known(key) => (Some(key.name), true),
+                _ => (app.logins.user(request.headers()), false),
+            };
+        }
+        let response = next.run(request).await;
+        if let Some(entry) = deed {
+            log::finish(&app, entry, &told, response.status());
+        }
+        response
     };
     let headers = response.headers_mut();
     for (name, value) in [
@@ -321,6 +348,11 @@ struct Credentials {
 
 type Connection = Option<Extension<ConnectInfo<SocketAddr>>>;
 
+/// The address of who asks, as it is noted.
+fn device(ConnectInfo(peer): &ConnectInfo<SocketAddr>) -> String {
+    peer.ip().to_canonical().to_string()
+}
+
 /// So many logins of one device may wait. With more it could take all turns, and
 /// nobody else would get in.
 const MOST_LOGINS: usize = 3;
@@ -393,9 +425,19 @@ async fn log_in(
     Json(given): Json<Credentials>,
 ) -> Result<Response, Failure> {
     let name = given.name.clone();
+    let note = |kind| {
+        let mut entry = events::Entry::new(kind, now_ms());
+        // Some type the password into the wrong field.
+        entry.who = app.logins.knows(&name).then(|| name.clone());
+        entry.device = connection.as_ref().map(|Extension(c)| device(c));
+        app.note(entry);
+    };
     match check_password(&app, &connection, given.name, given.password).await {
-        Some(true) => {}
-        Some(false) => return Err(Failure(StatusCode::UNAUTHORIZED, "wrong name or password")),
+        Some(true) => note(Deed::Login),
+        Some(false) => {
+            note(Deed::Refused);
+            return Err(Failure(StatusCode::UNAUTHORIZED, "wrong name or password"));
+        }
         None => return Err(Failure(StatusCode::TOO_MANY_REQUESTS, "too many attempts")),
     }
     let open = tokio::task::spawn_blocking(move || app.logins.open(&name));
@@ -772,6 +814,8 @@ fn router(config: Config, place: Place, web: &FilePath) -> Result<(Router, Share
             events::Bookmarks::open_read_only,
         ),
         keys: Arc::new(Keys::new(config.storage.keys_file())),
+        entries: Database::new(config.storage.log_db(), events::Log::open_read_only),
+        log: log::Log::default(),
         disk: Database::new(config.storage.recorder_db(), Index::open_read_only),
         usage: storage::Known::default(),
         events: Database::new(config.storage.events_db(), Events::open_read_only),
@@ -839,6 +883,7 @@ fn router(config: Config, place: Place, web: &FilePath) -> Result<(Router, Share
         )
         .route("/api/settings/order", put(settings::arrange))
         .route("/api/settings/mistakes", get(mistakes))
+        .route("/api/settings/log", get(log::list))
         .route("/api/settings/groups", put(settings::group))
         .route("/api/settings/try", post(settings::attempt))
         .route("/api/settings/find", post(settings::find))
@@ -994,6 +1039,10 @@ pub async fn run(config: Config, watch: Watch, place: Place, web: PathBuf) -> Re
     std::thread::Builder::new()
         .name("backup".into())
         .spawn(move || backup::run(&kept))?;
+    let noted = app.clone();
+    std::thread::Builder::new()
+        .name("log".into())
+        .spawn(move || log::run(&noted))?;
     let router = router.into_make_service_with_connect_info::<SocketAddr>();
     let listener = tokio::net::TcpListener::bind(address)
         .await
@@ -3540,6 +3589,102 @@ mod tests {
             let refused = f.send("GET", path, &key, "").await.status;
             assert_eq!(refused, StatusCode::FORBIDDEN);
         }
+    }
+
+    #[tokio::test]
+    async fn it_is_known_who_has_done_what() {
+        let hash = hash_password("pw").unwrap();
+        let users = format!(
+            "{}\n[[api.user]]\nname='ben'\npassword_hash='{hash}'\nrole='viewer'",
+            with_user()
+        );
+        let f = Fixture::build("exports='{root}/exports'", &users);
+        let noted = f.app.clone();
+        std::thread::spawn(move || log::run(&noted));
+        let kind = ("content-type", "application/json");
+        let log_in = async |name: &str, password: &str| {
+            let given = json!({ "name": name, "password": password }).to_string();
+            f.send("POST", "/api/login", &[kind], given).await
+        };
+        assert_eq!(log_in("eva", "hunter2").await.status, 401);
+        // Typed into the wrong field.
+        assert_eq!(log_in("hunter2", "").await.status, 401);
+        let cookie = |a: &Answer| {
+            let all = a.headers[header::SET_COOKIE].to_str().unwrap();
+            all.split(';').next().unwrap().to_owned()
+        };
+        let eva = cookie(&log_in("eva", "pw").await);
+        let ben = cookie(&log_in("ben", "pw").await);
+        let eva = [("cookie", eva.as_str()), kind];
+        let ben = [("cookie", ben.as_str())];
+
+        let playlist = format!(
+            "/api/cameras/cam/playlist.m3u8?from={T0}&to={}",
+            T0 + 60_000
+        );
+        for _ in 0..3 {
+            assert_eq!(f.send("GET", &playlist, &ben, "").await.status, 200);
+        }
+        let patch = json!({ "password": "hunter2", "detect": { "fps": 4 } }).to_string();
+        let camera = "/api/settings/cameras/cam";
+        let answer = f.send("PATCH", camera, &eva, patch).await;
+        assert_eq!(answer.status, 200, "{}", answer.body);
+        // What did not happen is not told.
+        let wrong = json!({ "nonsense": 1 }).to_string();
+        assert_eq!(f.send("PATCH", camera, &eva, wrong).await.status, 400);
+        let person = json!({ "name": "Petr" }).to_string();
+        let made = f.send("POST", "/api/people", &eva, person).await;
+        let id = serde_json::from_str::<serde_json::Value>(&made.body).unwrap()["id"].to_string();
+        let uri = format!("/api/people/{id}");
+        assert_eq!(f.send("DELETE", &uri, &eva, "").await.status, 204);
+
+        let ask = async |uri: &str| f.send("GET", uri, &eva, "").await;
+        let all = async |uri: &str| {
+            let answer = ask(uri).await;
+            assert_eq!(answer.status, 200, "{}", answer.body);
+            assert!(!answer.body.contains("hunter2"), "{}", answer.body);
+            serde_json::from_str::<serde_json::Value>(&answer.body).unwrap()
+        };
+        let mut found = json!(null);
+        for _ in 0..100 {
+            found = all("/api/settings/log").await;
+            if found["entries"].as_array().unwrap().len() == 8 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let shown: Vec<_> = found["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| json!([e["who"], e["kind"], e["what"], e["about"], e["cameras"]]))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                json!(["eva", "changed", "DELETE people/{id}", "Petr", []]),
+                json!(["eva", "changed", "POST people", "Petr", []]),
+                json!([
+                    "eva",
+                    "changed",
+                    "PATCH settings/cameras/{camera}",
+                    "password, detect.fps",
+                    ["cam"]
+                ]),
+                json!(["ben", "watched", "", "", ["cam"]]),
+                json!(["ben", "login", "", "", []]),
+                json!(["eva", "login", "", "", []]),
+                json!([null, "refused", "", "", []]),
+                json!(["eva", "refused", "", "", []]),
+            ]
+        );
+        let some = all("/api/settings/log?kinds=login,refused").await;
+        assert_eq!(some["entries"].as_array().unwrap().len(), 4);
+        assert_eq!(ask("/api/settings/log?kinds=x").await.status, 400);
+        // Who only watches does not see what others do.
+        let refused = f.send("GET", "/api/settings/log", &ben, "").await;
+        assert_eq!(refused.status, StatusCode::FORBIDDEN);
+        assert!(!refused.body.contains("eva"));
     }
 
     /// A camera whose bell rings with the second question, and who has asked it.

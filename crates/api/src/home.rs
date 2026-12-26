@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tracing::{info, warn};
 
+use crate::log::Told;
 use crate::settings::{Refusal, internal, refuse};
 use crate::{Connection, Shared, now_ms};
 
@@ -432,11 +433,13 @@ const ELSEWHERE: &str = "this device is not in the network of the server. Open t
 
 pub async fn add(
     State(app): State<Shared>,
+    Extension(told): Extension<Told>,
     connection: Connection,
     headers: HeaderMap,
     Json(new): Json<New>,
 ) -> Result<Json<Value>, Refusal> {
     let own = asking(&connection, &headers);
+    told.about(new.name.trim());
     let work = move |app: &Shared| {
         let address = new.address.or(own).ok_or_else(|| refuse(ELSEWHERE))?;
         let find = |address: Ipv4Addr| near().into_iter().find(|(a, _)| *a == address);

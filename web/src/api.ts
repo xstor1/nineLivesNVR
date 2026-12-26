@@ -4,6 +4,7 @@ import type { Part as Place } from "./motion.ts";
 import type { Range } from "./time.ts";
 import type { By } from "./home.ts";
 import type { Bookmark, ProgramKey } from "./bookmarks.ts";
+import type { Deed, LogPage } from "./log.ts";
 import { bytesOf, spotPicture } from "./spot.ts";
 import { extended } from "./together.ts";
 
@@ -451,6 +452,12 @@ export async function deleteBookmark(id: number): Promise<void> {
   await request(`/api/bookmarks/${id}`, { method: "DELETE" });
 }
 
+/** The latest first. No deeds stand for all. */
+export async function getLog(deeds: Deed[], before?: number): Promise<LogPage> {
+  const wanted = new URLSearchParams({ kinds: deeds.join(",") });
+  if (before !== undefined) wanted.set("before", String(before));
+  return (await request(`/api/settings/log?${wanted}`)).json();
+}
 export const getKeys = async (): Promise<ProgramKey[]> => (await (await request("/api/settings/keys")).json()).keys;
 /** Returns the key, which nobody can read again later. */
 export async function addKey(name: string, reads: boolean, cameras: string[] | null): Promise<string> {
