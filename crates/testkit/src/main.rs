@@ -23,7 +23,7 @@ use clap::{Parser, Subcommand};
 use crate::config::{Clips, Scenario};
 
 #[derive(Parser)]
-#[command(about, version)]
+#[command(about)]
 struct Cli {
     #[command(subcommand)]
     command: Cmd,
