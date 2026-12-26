@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Points } from "./api.ts";
-import { type Area, around, changes, doubt, forConfig, fromConfig, isAside, isRoad, type Part, place, problem, snapped } from "./areas.ts";
+import { type Area, around, changes, doubt, forConfig, fromConfig, isAside, isRoad, type Part, place, problem, removeCorner, snapped } from "./areas.ts";
 
 const corners: [number, number][] = [[0, 0.5], [1, 0.5], [0.33333, 1.2]];
 const zone = (name: string): Area => ({ kind: "zone", name, points: corners, stay: "", sides: ["", ""], objects: [] });
@@ -81,6 +81,22 @@ test("speed needs a rectangle on the road and both sides", () => {
   // Crossed, and with a corner that goes inwards.
   assert.match(problem([measured([a, c, b, d], ["6", "20"])]) ?? "", /four corners/);
   assert.match(problem([measured([a, b, [0.5, 0.4], d], ["6", "20"])]) ?? "", /four corners/);
+});
+
+test("lengths of pieces never turn into lengths of whole sides", () => {
+  const points: Points = [[0.2, 0.8], [0.8, 0.8], [0.6, 0.2], [0.4, 0.2]];
+  const road = (): Area => ({ ...zone("road"), points: [...points], sides: ["1", "2"], parts: [[0.1, 0.3], [0, 0.2]] });
+  const saved = (area: Area) => forConfig([area], false).zones[0]?.size_m;
+  const before = saved(road());
+  assert.ok(before);
+  // One corner too many, and it is taken away again.
+  const area = road();
+  area.points.push([0.1, 0.5]);
+  removeCorner(area, 4);
+  assert.deepEqual(saved(area), before);
+  // Without one of the others the sides are not those that were measured.
+  removeCorner(area, 1);
+  assert.deepEqual([area.sides, area.parts], [["", ""], undefined]);
 });
 
 test("a measured part of a side tells how long the whole side is", () => {

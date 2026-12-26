@@ -1,7 +1,7 @@
 <script lang="ts">
   /** Drawing where a camera looks for something. */
   import { tick, untrack } from "svelte";
-  import { type Area, changes, doubt, forConfig, fromConfig, isRoad, lengthOf, place, problem, snapped } from "./areas.ts";
+  import { type Area, changes, doubt, forConfig, fromConfig, isRoad, lengthOf, place, problem, removeCorner, snapped } from "./areas.ts";
   import { getAreas, type Overview } from "./api.ts";
   import Header from "./Header.svelte";
   import { mayLeave, menu, nothing } from "./menu.svelte.ts";
@@ -102,10 +102,7 @@
       const by = event.shiftKey ? 0.05 : 0.005;
       current.points[index] = [place(point[0] + step[0] * by), place(point[1] + step[1] * by)];
     } else if (event.key === "Delete" || event.key === "Backspace") {
-      current.points.splice(index, 1);
-      // The next corner comes last, so the numbers would stand for other sides than those measured.
-      if (index < current.points.length) current.sides = ["", ""];
-      current.parts = undefined;
+      removeCorner(current, index);
     } else return;
     event.preventDefault();
   }

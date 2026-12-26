@@ -82,6 +82,16 @@ export function isRoad(points: Points): boolean {
   return turns.every((t) => t > 1e-5) || turns.every((t) => t < -1e-5);
 }
 
+/** Takes a corner away, and what was measured if that no longer fits. */
+export function removeCorner(area: Area, index: number): void {
+  area.points.splice(index, 1);
+  // The next corner comes last. So the numbers would stand for other sides than those measured,
+  // unless it was the last one: then the first corners stay what they were.
+  if (index >= area.points.length) return;
+  area.sides = ["", ""];
+  area.parts = undefined;
+}
+
 export function problem(areas: Area[]): string | undefined {
   if (areas.some((a) => a.points.length < 3)) return "Every area needs at least three corners.";
   const names = areas.filter((a) => a.kind === "zone").map((a) => a.name.trim());
