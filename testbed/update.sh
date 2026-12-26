@@ -3,7 +3,7 @@
 # install.sh, Docker and systemd. Needs only bash and git. Linux only.
 #
 # What `part` sets is used by install.sh, which shellcheck cannot see here.
-# shellcheck disable=SC2016,SC2030,SC2031,SC2034
+# shellcheck disable=SC2016,SC2030,SC2031,SC2034,SC2317,SC2329
 set -Eeuo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -19,10 +19,11 @@ wrong() { echo "WRONG in \"$case\": $*" >&2; cat "$here/update/state" "$here/upd
 same() { [ "$1" = "$2" ] || wrong "\"$1\" instead of \"$2\""; }
 told() { sed -n "s/^$1=//p" "$here/update/state"; }
 
-# Docker says where it is, and nothing else.
+# Docker says where it is, and notes what else it is told.
 mkdir "$work/bin"
-printf '#!/bin/sh\necho /\n' >"$work/bin/docker"
-printf '#!/bin/sh\necho "$@" >>"%s/systemctl"\n[ "$2" != is-enabled ] || test -e "%s/enabled"\n' "$work" "$work" >"$work/bin/systemctl"
+printf '#!/bin/sh\n[ "$1" = compose ] || { echo /; exit; }\necho "$@" >>"%s/docker"\n' "$work" >"$work/bin/docker"
+printf '#!/bin/sh\ntest ! -e "%s/no-group"\n' "$work" >"$work/bin/systemd-run"
+printf '#!/bin/sh\necho "$@" >>"%s/systemctl"\n[ ! -e "%s/gone" ] || exit 1\ncase " $* " in *" is-enabled "*) test -e "%s/enabled" ;; esac\n' "$work" "$work" "$work" >"$work/bin/systemctl"
 printf '#!/bin/sh\necho linger >>"%s/systemctl"\n' "$work" >"$work/bin/loginctl"
 chmod +x "$work/bin/"*
 PATH=$work/bin:$PATH
@@ -35,7 +36,7 @@ git init -q "$source"
 cd "$source"
 mkdir update
 cp "$root/update/helper.sh" "$root/update/.gitignore" update/
-printf '.env\n/data\n/update.log\n/seen\n' >.gitignore
+printf '.env\n/data\n/update.log\n/seen\n/.way-back\n/.install.lock\n' >.gitignore
 cat >install.sh <<'X'
 #!/bin/sh
 echo "$@" >>seen
@@ -48,7 +49,7 @@ git clone -q --depth 1 "file://$source" "$here"
 cd "$here"
 mkdir data
 first=$(git log -1 --format=%h)
-echo "NVR_BUILD=$first" >.env
+printf 'NVR_BUILD=%s\nNVR_PAGE_UPDATES=yes\n' "$first" >.env
 helper() { "$here/update/helper.sh"; }
 
 case="nothing new"
@@ -102,6 +103,17 @@ same "$(told count) $(told tried) $(told newest)" "1 $third $third"
 helper
 same "$(told failed)" "The version from before runs again. No camera = none"
 
+case="something else came since it was looked"
+cd "$source"
+sed -i 's/^exit 1/git pull -q; exit 1/' install.sh && git commit -q -am "Still broken"
+cd "$here" && git pull -q
+cd "$source"
+echo 3 >three && git add three && git commit -q -m "Later" && fourth=$(git log -1 --format=%h)
+cd "$here"
+: >data/update-start
+helper
+same "$(told tried) $(told newest)" "$fourth $fourth"
+
 case="no room"
 : >data/update-start
 rm seen
@@ -113,6 +125,23 @@ echo "running=5" >>update/state
 helper
 case $(told failed) in "It was interrupted"*) ;; *) wrong "it says nothing" ;; esac
 same "$(told running)" ""
+grep -qx "compose start record" "$work/docker" || wrong "nobody starts the recorder"
+
+case="it was cut off after the new version was started"
+cat >install.sh <<'X'
+#!/bin/sh
+echo "$@" >seen
+rm .way-back
+X
+echo "running=5" >>update/state && : >.way-back
+helper
+same "$(cat seen) $(told running)$(told failed)" "--finish "
+
+case="somebody updates with the command"
+rm seen && : >.way-back
+(flock 9; helper) 9>.install.lock
+[ ! -e seen ] || wrong "it disturbs"
+rm .way-back
 
 case="a signal gets to install.sh"
 cat >install.sh <<'X'
@@ -135,7 +164,19 @@ case="nobody answers"
 git remote set-url origin "file://$work/gone"
 helper
 same "$(told problem)" "The place with new versions could not be reached."
+# What runs is known even so.
+sed -i "s/^NVR_BUILD=.*/NVR_BUILD=$fourth/" .env
+helper
+same "$(told count)" 0
 git remote set-url origin "file://$source"
+
+case="switched off, but systemd does not know"
+sed -i 's/^NVR_PAGE_UPDATES=.*/NVR_PAGE_UPDATES=no/' .env
+rm update/state && : >data/update-start
+helper
+[ ! -e update/state ] || wrong "the page offers it again"
+[ ! -e data/update-start ] || wrong "systemd starts it again and again"
+sed -i '/^NVR_PAGE_UPDATES=/d' .env
 
 # ------------------------------------------------- what install.sh sets up
 
@@ -157,7 +198,36 @@ case="nobody was asked"
 yes=1 part offer_updates
 [ ! -e "$units" ] || wrong "it was set up"
 
+case="systemd starts programs of root without HOME"
+as_systemd() { id() { echo 0; }; unset HOME XDG_CONFIG_HOME; which_systemd; systemd_can || echo "$why"; echo "$units $after"; }
+same "$(part as_systemd)" "/etc/systemd/system After=docker.service"
+
+# finish START AGE: how it goes on if the new version starts (true) or not (false)
+finish() {
+  tries=$1
+  start() { "$tries"; }
+  web_port() { :; }
+  go_back() { echo "back to $build, ${previous[*]}, $was cameras"; exit 1; }
+  keep_new() { echo "keeps it, without $replaced"; }
+  begun=$(($(date +%s) - $2)) build=abc was=16 silent='' previous=(nvr:local nvr-analyze:local) replaced=$'sha256:1\nsha256:2' new=''
+  cd "$here"
+  note_way_back
+  build='' was='' previous=() replaced=''
+  finish_update | tail -n 1
+  ls .way-back 2>/dev/null
+}
+case="the new version is looked at after the computer was off"
+same "$(part finish true 60 || true)" $'keeps it, without sha256:1 sha256:2\n.way-back'
+same "$(part finish false 60 || true)" $'back to abc, nvr:local nvr-analyze:local, 16 cameras\n.way-back'
+same "$(part finish false 90000 || true)" ""
+rm -f .way-back
+
 if [ "$(id -u)" -ne 0 ]; then
+  case="the group docker is too new"
+  : >"$work/no-group"
+  WANTED=yes part offer_updates | grep -q "Restart the computer" || wrong "it says nothing"
+  rm "$work/no-group"
+
   case="it is set up"
   WANTED=yes part offer_updates
   grep -qxF "ExecStart=/usr/bin/env bash \"$here/update/helper.sh\"" "$units/ninelives-update.service" || wrong "another script"
@@ -181,6 +251,13 @@ if [ "$(id -u)" -ne 0 ]; then
   WANTED=no part offer_updates
   grep -qx "NVR_PAGE_UPDATES=no" .env || wrong "it is not remembered"
   grep -q "disable --now ninelives-update.path ninelives-update.timer" "$work/systemctl" || wrong "it still runs"
+  [ ! -e update/state ] || wrong "the page still offers it"
+
+  case="no more, but systemd cannot be reached"
+  sed -i 's/^NVR_PAGE_UPDATES=.*/NVR_PAGE_UPDATES=yes/' .env
+  : >update/state && : >"$work/gone"
+  WANTED=no part offer_updates | grep -q "cannot be reached" || wrong "it says nothing"
+  grep -qx "NVR_PAGE_UPDATES=no" .env || wrong "it is not remembered"
   [ ! -e update/state ] || wrong "the page still offers it"
 fi
 echo "All as it should be."

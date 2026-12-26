@@ -261,6 +261,21 @@ jobs:
           state | jq -e '.count == 2 and .version != .newest' >/dev/null
           test -z "$(docker images -q '*:before-update')"
 
+          # The computer goes off while the broken version is started: the helper brings back the other one.
+          sed -i 's/= check \]/= record ]/' /tmp/next/testbed/broken.sh && grep -q '= record' /tmp/next/testbed/broken.sh
+          publish "Off"
+          press '{"start":true}'
+          for _ in $(seq 900); do [ -f .way-back ] && break; sleep 1; done
+          systemctl --user kill --signal=KILL --kill-whom=all ninelives-update.service
+          docker compose stop
+          grep -q '^running=.' update/state
+          systemctl --user reset-failed ninelives-update.service || true
+          systemctl --user start ninelives-update.service
+          await 60 '.running_ms == null and .failed != null'
+          test ! -e .way-back
+          test "$(docker image inspect -f '{{.Id}}' nvr:local)" = "$before"
+          curl -fsS -b cookies $url/cameras | jq -e '.recorder.running' >/dev/null
+
           ./install.sh --yes --no-page-updates || true
           state | jq -e '.possible | not' >/dev/null
           if systemctl --user is-enabled ninelives-update.path; then exit 1; fi

@@ -29,9 +29,10 @@ const DEAF_MS = 30_000;
 export type Step = "none" | "done" | "running" | "deaf" | "new" | "newest" | "unknown";
 /** `before` is the version that this page belongs to. */
 export function stepOf(s: UpdateState, before: string | null): Step {
+  // The new version answers before it is known whether it records.
+  if (s.possible && s.running_ms !== null) return "running";
   if (s.version !== before) return "done";
   if (!s.possible) return "none";
-  if (s.running_ms !== null) return "running";
   const waiting = s.asked_ms ?? s.looking_ms;
   if (waiting !== null && s.now_ms - waiting > DEAF_MS) return "deaf";
   if (s.asked_ms !== null) return "running";

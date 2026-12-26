@@ -23,6 +23,13 @@ Then the helper asks the place with the source once a day whether there is somet
 **systemd and not another container**, because a container that can use Docker would be replaced by the update that it runs, and would be one more way to become root. The
 units belong to the user who installed, so no password is needed.
 
+**The computer may go off in the middle.** `install.sh` notes what ran before in `.way-back` until the new version has shown that it records. The helper finds the note after the
+start, looks whether the new version records, and otherwise brings back the one from before. After more than a day it only starts what stands still, because what
+was found and named since then is worth more.
+
+**`install.sh` touches nothing in the data on the computer itself**, except that the helper removes requests. The web could have left a link there to any other place. What
+has to be written there is written in a container.
+
 **With less than 10 GB free it does not begin.** Building takes much space, and the databases of the recorder may be on the same disk.
 
 ## Consequences

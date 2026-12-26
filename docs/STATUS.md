@@ -200,8 +200,8 @@ stores images. **Not tested:** with real cameras, and with a version whose web a
 
 Since 26 December 2026 the page can show a new version and start the update (ADR 0030), if `install.sh` was allowed to set that up. GitHub tries it at every change with a real
 systemd and Docker: an update that works, and one that does not record and is taken back. `testbed/update.sh` tries the helper with made-up repositories: old requests, requests with something
-in them, no space, a computer that shuts down. The page was looked at in Chrome with a simulated server. **Not tested:** with cameras, with detection, as root, and on other systems than
-Ubuntu and Debian.
+in them, no space, a computer that shuts down or was off, a new version that comes in between, and links that a taken over web could leave in the data. The page was looked at in Chrome with a simulated server. **Not tested:** with cameras, with detection, as root, a real power cut, and on other systems
+than Ubuntu and Debian.
 
 ### Using it
 

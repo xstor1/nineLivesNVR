@@ -47,10 +47,12 @@ part() {
     nvidia-smi() { [ -n "${CARD:-}" ] || return 1; echo "RTX, 550.1, $CARD"; }
     card_works() { true; }
     uid=$(id -u) gid=$(id -g) profiles=${PROFILES-analyze} memory=${CARD:-0} copy=''
-    recordings=${RECORDINGS:-}
+    recordings=${RECORDINGS:-} compose=(in_container) log=$work/log
     "${run[@]}"
   ) >"$work/output" 2>&1 || { cat "$work/output" >&2; return 1; }
 }
+# What runs in the container, with the data of $here.
+in_container() { while [ "$1" != sh ]; do shift; done; "${@:1:$#-1}" data/models.env; }
 restore() { choose_disk; offer_copy; if [ -n "$copy" ]; then use_copy; else echo anew; fi; write_environment; }
 line() { grep -E "^$1 *=" "$here/nvr.toml.new" || true; }
 
@@ -147,5 +149,15 @@ mkdir data && printf 'DETECTOR=rfdetr-m\n' >.env
 part remember_models
 same "$(cat data/models.env)" "$(printf 'DETECTOR=rfdetr-m\nDESCRIBER=')"
 same "$(stat -c %a data/models.env)" 600
+# The web can write there and may leave something else.
+mkdir -m 755 "$work/victim"
+ln -sfn "$work/victim" data/models.env
+part remember_models
+[ ! -L data/models.env ] || wrong "the link is still there"
+[ -f data/models.env ] || wrong "there is no file"
+same "$(stat -c %a "$work/victim") $(ls "$work/victim")" "755 "
+rm data/models.env && mkfifo data/models.env
+part remember_models
+[ -f data/models.env ] || wrong "it waits for ever"
 
 echo "install.sh brings settings back as it should"

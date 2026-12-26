@@ -8,6 +8,7 @@
 /exports
 /install.log
 /.install.lock
+/.way-back
 /update.log
 .env
 .env.new

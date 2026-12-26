@@ -28,7 +28,8 @@ test("an update is followed from the offer to the new version", () => {
   assert.equal(step({ newest: "bbb2222", count: 2 }), "new");
   assert.equal(step({ count: 2, asked_ms: now - 1000 }), "running");
   assert.equal(step({ count: 2, running_ms: now - 600_000 }), "running");
-  assert.equal(step({ version: "bbb2222", running_ms: now - 600_000 }), "done");
+  assert.equal(step({ version: "bbb2222", running_ms: now - 600_000 }), "running");
+  assert.equal(step({ version: "bbb2222" }), "done");
   // The server has come back without the helper.
   assert.equal(stepOf({ possible: false, version: "bbb2222" }, "aaa1111"), "done");
 });

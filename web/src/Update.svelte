@@ -15,7 +15,8 @@
   let { version }: { version: string | null } = $props();
   // What is loaded later comes from another one.
   // svelte-ignore state_referenced_locally
-  const before = version;
+  first ??= version;
+  const before = first;
   const FIRST = 6;
 
   let known = $state.raw<UpdateState>();
@@ -63,7 +64,7 @@
         page may do that from then on.
       </p>
     {:else if step === "done"}
-      <p role="status">Updated{#if known.version}{" "}to <span class="digits">{known.version}</span>{/if}. This page is still the one from before.</p>
+      <p role="status">{#if known.version}Version <span class="digits">{known.version}</span>{:else}Another version{/if} runs now. This page is still the one from before.</p>
       <button class="button main" type="button" onclick={() => location.reload()}>Load the new page</button>
     {:else}
       {#if known.possible && known.failed && step !== "running"}
