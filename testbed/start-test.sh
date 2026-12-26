@@ -18,7 +18,7 @@ of_recorder() { printf '%s\n' "$ends"; }
 compose=(true) log=/dev/null port=1 was=1
 
 # The one before said something in the very second in which it was replaced. The new one never does.
-beat=1000400 ends=0
+beat=1000400 ends=0 problem=""
 # Like `nvr status --since`, which counts what is not older than that second.
 recorded() {
   [ "$beat" -ge "$(($2 * 1000))" ] || return 1
