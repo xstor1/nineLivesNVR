@@ -202,8 +202,10 @@ async fn guard(State(app): State<Shared>, request: Request, next: Next) -> Respo
         || matches!(path, "/api/session" | "/api/login");
     let key = app.keys.of(request.headers());
     let sight = app.sight(request.headers());
+    // Home and away belong to no camera. What a key may do there is asked before.
+    let everywhere = matches!(key, Sent::Known(_)) && path == "/api/mode";
     // Asked last, because it may need a database.
-    let hidden = async |path: String| match open {
+    let hidden = async |path: String| match open || everywhere {
         true => None,
         false => within(&app, &sight, &path).await.err(),
     };
@@ -1071,7 +1073,7 @@ fn router(config: Config, place: Place, web: &FilePath) -> Result<(Router, Share
             axum::routing::delete(bookmarks::remove),
         )
         .route("/api/seen", put(seen::mark))
-        .route("/api/mode", put(mode::change))
+        .route("/api/mode", get(mode::show).put(mode::change))
         .route("/api/exports", get(exports::list).post(exports::create))
         .route(
             "/api/exports/{id}",
@@ -3584,6 +3586,98 @@ mod tests {
         assert_eq!(ask(bell, "GET", "/api/cameras", json!(null)).await.0, 401);
     }
 
+    #[tokio::test]
+    async fn a_program_switches_between_home_and_away_if_it_may() {
+        let hash = hash_password("pw").unwrap();
+        let f = Fixture::new(&format!(
+            "[[api.user]]\nname='eva'\npassword_hash='{hash}'\n\
+             [[api.user]]\nname='ben'\npassword_hash='{hash}'\nrole='viewer'\ncameras=['cam']"
+        ));
+        let json_type = ("content-type", "application/json");
+        let log_in = async |name: &str| {
+            let body = json!({ "name": name, "password": "pw" }).to_string();
+            let answer = f.send("POST", "/api/login", &[json_type], &body).await;
+            answer.headers[header::SET_COOKIE.as_str()]
+                .to_str()
+                .unwrap()
+                .split(';')
+                .next()
+                .unwrap()
+                .to_owned()
+        };
+        let (eva, ben) = (log_in("eva").await, log_in("ben").await);
+        let (eva, ben) = (("cookie", eva.as_str()), ("cookie", ben.as_str()));
+        let ask = async |who: (&str, &str), method: &str, uri: &str, body: serde_json::Value| {
+            let headers = [who, json_type];
+            let a = f.send(method, uri, &headers, &body.to_string()).await;
+            let value = serde_json::from_str(&a.body).unwrap_or(json!(null));
+            (a.status.as_u16(), value)
+        };
+        let key = async |wanted: serde_json::Value| {
+            let (status, made) = ask(eva, "POST", "/api/settings/keys", wanted).await;
+            assert_eq!(status, 200, "{made}");
+            format!("Bearer {}", made["key"].as_str().unwrap())
+        };
+        let alarm = key(json!({ "name": "Alarm", "switches": true, "cameras": ["cam"] })).await;
+        let reader = key(json!({ "name": "Reader", "reads": true })).await;
+        let some = key(json!({ "name": "Some", "reads": true, "cameras": ["cam"] })).await;
+        let [alarm, reader, some] = [&alarm, &reader, &some].map(|k| ("authorization", k.as_str()));
+        let mode = "/api/mode";
+
+        // Nothing depends on it yet, but whoever switches wants to see that it worked.
+        let (status, now) = ask(alarm, "PUT", mode, json!({ "away": true })).await;
+        assert_eq!((status, &now["away"]), (200, &json!(true)), "{now}");
+        let since = now["since_ms"].clone();
+        let again = ask(alarm, "PUT", mode, json!({ "away": true })).await.1;
+        assert_eq!(again["since_ms"], since);
+        for who in [alarm, reader, eva] {
+            let (status, now) = ask(who, "GET", mode, json!(null)).await;
+            assert_eq!((status, &now["away"]), (200, &json!(true)));
+        }
+        for who in [some, ben] {
+            assert_eq!(ask(who, "GET", mode, json!(null)).await.0, 403);
+        }
+        for who in [reader, some, ben] {
+            let home = json!({ "away": false });
+            assert_eq!(ask(who, "PUT", mode, home).await.0, 403);
+        }
+        // It neither silences messages nor does anything else.
+        for wrong in [
+            json!({ "quiet_until_ms": now_ms() + 60_000 }),
+            json!({ "away": false, "quiet_until_ms": 0 }),
+        ] {
+            assert_eq!(ask(alarm, "PUT", mode, wrong).await.0, 403);
+        }
+        for (method, uri) in [
+            ("GET", "/api/cameras"),
+            ("PUT", "/api/seen"),
+            ("GET", "/api/settings/home"),
+        ] {
+            assert_eq!(ask(alarm, method, uri, json!({})).await.0, 403, "{uri}");
+        }
+        assert!(f.app.mode.now().away);
+        assert_eq!(
+            ask(alarm, "PUT", mode, json!({ "away": false })).await.0,
+            200
+        );
+        assert!(!f.app.mode.now().away);
+
+        // Keys that were made before this was possible still count, and cannot do it.
+        let file = f.dir.path().join("keys.json");
+        let text = std::fs::read_to_string(&file).unwrap();
+        let old = text
+            .replace("\"switches\":true,", "")
+            .replace("\"switches\":false,", "");
+        assert!(!old.contains("switches"));
+        std::fs::write(&file, old).unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(header::AUTHORIZATION, alarm.1.parse().unwrap());
+        let Sent::Known(key) = keys::Keys::new(file).of(&headers) else {
+            panic!("the key is lost");
+        };
+        assert!(key.may(&Method::POST, "/api/bookmarks") && !key.may(&Method::PUT, mode));
+    }
+
     fn described_interface() -> String {
         let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/api.md");
         std::fs::read_to_string(file).unwrap()
@@ -3735,7 +3829,7 @@ mod tests {
             is_like(&shown, &answer, path);
             compared += 1;
         }
-        assert_eq!(compared, 9);
+        assert_eq!(compared, 10);
         // Asking a camera where it looks logs in there, which counts if it is wrong.
         let turn = "/api/cameras/cam/turn";
         for path in ["/api/settings", "/api/settings/cameras", turn] {

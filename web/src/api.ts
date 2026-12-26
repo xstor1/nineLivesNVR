@@ -473,8 +473,8 @@ export async function getLog(deeds: Deed[], before?: number): Promise<LogPage> {
 }
 export const getKeys = async (): Promise<ProgramKey[]> => (await (await request("/api/settings/keys")).json()).keys;
 /** Returns the key, which nobody can read again later. */
-export async function addKey(name: string, reads: boolean, cameras: string[] | null): Promise<string> {
-  const body = JSON.stringify({ name, reads, cameras });
+export async function addKey(name: string, reads: boolean, switches: boolean, cameras: string[] | null): Promise<string> {
+  const body = JSON.stringify({ name, reads, switches, cameras });
   return (await (await request("/api/settings/keys", { method: "POST", headers: JSON_BODY, body })).json()).key;
 }
 export async function deleteKey(name: string): Promise<void> {
