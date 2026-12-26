@@ -12,7 +12,8 @@ settings for those who prefer a file. What the page saves replaces the same part
 ## Finding your way
 
 - **Find** in the menu, or `Ctrl K` or `/`, leads anywhere from one field: the name of a camera, a page, `14:30` or
-  `gate yesterday 9:05` for a recording, `people last night` for events. Anything else is searched in the pictures.
+  `gate yesterday 9:05` for a recording, `people last night` for events, `Anna yesterday` for somebody you have
+  [given a name](#number-plates-and-faces). Anything else is searched in the pictures.
 - **Look closer:** turn the wheel over the picture of a camera, spread two fingers or press twice. Drag to move. It works
   live and in recordings; a saved picture is always the whole one. The wheel and two fingers also work with several cameras,
   in *Pictures only* and *Side by side*, where pressing a picture opens its camera.
@@ -133,6 +134,11 @@ If mistakes come from many places, raise the certainty for that object.
 The page of events finds pictures by a description in English, such as "man with a red backpack". It runs on the
 processor, and new events can be searched after some seconds. The best matches come first; the page says when nothing
 seems to fit.
+
+**Somebody by name.** Write the name of a person, a cat or a dog, there or in *Find*: `Anna`, `Anna yesterday`, `Anna garage` or
+`Anna with a red bag`. The name comes first, accents do not matter, and *garage* is a camera or a group. It finds the events in which the face or the
+animal was recognised, so it misses those where it was not to be seen well. To search the pictures for that word instead, press the
+line below the field.
 
 **A part of the picture.** Open a camera, press the button with the dashed frame (or `A`, on a phone *Search a part*) and
 draw over a place: a door, a parked car, a parcel. The page then shows, instead of the other cameras:

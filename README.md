@@ -80,7 +80,7 @@ Installed with Docker Compose only, or want to go back to an older version: [doc
   came and when it was gone, with pictures from before and after.
 - **Describes events in a sentence** with a language model that runs on your card, and has it doubt wrong detections.
   [Which model, with examples](docs/language-model.md).
-- **Reads number plates and recognises people** you have added. Both are off until you switch them on. A blurred face, or
+- **Reads number plates and recognises people** you have added, and finds them when you type their name. Both are off until you switch them on. A blurred face, or
   one on a television, can be deleted. Recognising people is still weak: in one home a third of the faces has no name, and
   some get the wrong one.
 - **Knows your cats and dogs by name**, if you switch it on and say on a few pictures which one it is. Similar ones can be mixed up.

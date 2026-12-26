@@ -504,6 +504,12 @@ of cats from the cameras of the owner on the reference server: its numbers agree
 a name, correcting a wrong one, the filter and the switch, light, dark and on the width of a phone.
 **Not tested:** how often a name is right, because nobody has named the cats yet, more than two animals, and dogs.
 
+### Searching by name
+
+On 26 December 2026 the field on the page of events and *Find* learned the names of people, cats and dogs, also with a time, a camera or a
+description. Tried with tests and on the page with an imitated server, light, dark and on the width of a phone. It uses the filter for people that was
+there before. **Not tested:** a name together with a description on real recordings.
+
 ### Passkeys
 
 Log in with a finger, a face or the PIN of a device ([ADR 0028](adr/0028-passkeys.md), [how to](guide.md#log-in-with-a-passkey)). Tests cover all three
