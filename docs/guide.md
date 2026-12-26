@@ -415,7 +415,7 @@ rest_command:
 An automation then calls `rest_command.nvr_bookmark` with `camera: gate` and `text: Doorbell`.
 
 <a id="home-and-away-from-other-programs"></a>**Home and away from other programs.** An alarm that is armed, a smart lock or Home Assistant can switch it, so that nobody has to press it here as well.
-Make a key and switch on *Switch between home and away*. Then this is *Away*, and with `false` it is *At home*:
+Make a key in *Settings → Accounts* and switch on *Switch between home and away*. Then this is *Away*, and with `false` it is *At home*:
 
 ```bash
 curl -X PUT http://SERVER:8080/api/mode \

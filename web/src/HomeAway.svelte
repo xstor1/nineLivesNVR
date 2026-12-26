@@ -1,5 +1,7 @@
 <script lang="ts">
   /** What switches between home and away: a hand, the phones in the network, or a plan of the week. */
+  import { switchExample } from "./bookmarks.ts";
+  import { copyText } from "./copy.ts";
   import { type By, BY, DAY_NAMES, FIRST_SPAN, type HomeState, isAddress, type Span, wrongInWeek } from "./home.ts";
   import Icon from "./Icon.svelte";
   import { time } from "./now.svelte.ts";
@@ -57,6 +59,10 @@
       [name, address, other] = ["", "", false];
     });
   }
+  /** The key itself is shown only once, where it is made. */
+  const command = switchExample(location.origin, "YOUR_KEY");
+  let copied = $state("");
+  const copyIt = async () => (copied = (await copyText(command)) ? "Copied." : "This browser does not allow copying here. Select the text instead.");
   const mine = $derived(home?.phones.some((p) => p.mine) ?? false);
 </script>
 
@@ -158,6 +164,21 @@
     {/if}
   {/if}
   {#if problem}<p class="red" role="alert">{problem}</p>{/if}
+  <div class="api">
+    <h3>From another program, by the API</h3>
+    <p class="small mute">
+      An alarm, a smart lock or Home Assistant can switch it as well.
+      <a href="#settings/people">Make a key under Accounts</a> with <i>Switch between home and away</i> on, and put it in here:
+    </p>
+    <pre>{command}</pre>
+    <p class="small mute">
+      <code>true</code> is away and <code>false</code> is at home. It counts like the button in the menu{home && home.by !== "hand" ? ", and the last one that switches wins" : ""}.
+    </p>
+    <div class="row">
+      <button class="button" type="button" onclick={copyIt}>Copy command</button>
+      {#if copied}<span class="small" role="status">{copied}</span>{/if}
+    </div>
+  </div>
 </section>
 
 <style>
@@ -184,6 +205,34 @@
     gap: 12px;
     padding: 10px 0;
     border-bottom: 1px solid var(--line);
+  }
+  .api {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: start;
+    gap: 10px;
+    width: 100%;
+    padding-top: 16px;
+    border-top: 1px solid var(--line);
+  }
+  h3 {
+    margin: 0;
+    font-size: 15px;
+    font-weight: 500;
+  }
+  pre {
+    max-width: 100%;
+    margin: 0;
+    overflow-x: auto;
+    font-family: ui-monospace, monospace;
+    font-size: 13px;
+    line-height: 20px;
+    user-select: all;
+    -webkit-user-select: all;
+  }
+  a {
+    text-decoration: underline;
+    text-underline-offset: 3px;
   }
   .about {
     display: grid;
