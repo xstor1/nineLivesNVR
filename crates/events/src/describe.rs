@@ -79,6 +79,7 @@ impl Events {
         if let Some(object) = object {
             let sql = "UPDATE event SET object = ? WHERE id = ?";
             tx.execute(sql, params![object.name(), event])?;
+            crate::speed::only_vehicles(&tx, event)?;
         }
         tx.commit()
     }

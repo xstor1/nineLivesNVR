@@ -225,7 +225,7 @@ message comes when the system reports errors of a disk that this program uses, w
 *System* shows them for a week. No error is no proof that a disk is well: only its own test (SMART) tells more.
 
 **How fast cars drive.** Draw a zone with exactly four corners that are a rectangle on the road, such as both edges of the road at two lamp posts. Then
-measure two sides of it and enter them: *A* and *B* stand on the picture. From then on, events of vehicles in this zone have a speed. Events can be
+measure two sides of it and enter them: *A* and *B* stand on the picture. From then on, events of cars, trucks, buses, motorcycles and bicycles in this zone have a speed, people never. Events can be
 filtered by it, and a rule can tell you only about those who were faster than you say. The highest speed over one and a half seconds counts.
 
 It is an estimate and no evidence against anybody. How good it is depends on your measuring:
@@ -233,6 +233,7 @@ It is an estimate and no evidence against anybody. How good it is depends on you
 - The longer the zone, the better. Somebody has to be seen in it at least three times: at 50 km/h and five pictures a second that takes 10 m, and 20 m is better.
 - The road should be even and straight there, and nothing should hide the wheels.
 - Measure on the ground, not on a map, and to the points that you have drawn. If a side is 10 % too long, so is every speed along it.
+- Some cameras count their own time wrongly, for example because they send fewer pictures than they say. Then every speed is wrong by the same share.
 - Drive through it yourself once and compare. If it is always too much by the same share, change the sides by that share.
 
 **Who comes in, but not who goes out.** Draw two zones on the same camera, one on each side of the gate, such as *Street* and *Yard*.
@@ -470,7 +471,7 @@ For other programs, below the topic you have chosen:
 | `CAMERA/picture` | JPEG of the last event |
 | `CAMERA/doorbell` | `{ "event_type": "ring", "start_ms": … }` whenever the bell of the camera rings |
 | `CAMERA/noticed` | the same with `person`, `motion`, `input`, … whenever the camera itself notices something else |
-| `CAMERA/last` | JSON: `text` (the description, or the kind of object until there is one), `event_id`, `picture` (whether `CAMERA/picture` is of this event), `object`, `start_ms`, `zones`, `person`, `plate` |
+| `CAMERA/last` | JSON: `text` (the description, or the kind of object until there is one), `event_id`, `picture` (whether `CAMERA/picture` is of this event), `object`, `start_ms`, `zones`, `person`, `plate`, `kmh` |
 
 An event is `{ "type": "…", "camera_title": "…", "event": { "id": 7, "camera": "gate", "object": "person", … } }`. The types
 are `new`, `end`, `resumed` (somebody came back within ten minutes and the same event goes on), `entered` (it came into a

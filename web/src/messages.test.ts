@@ -106,6 +106,16 @@ test("a rule for speed is kept, checked and told", () => {
     assert.match(wrongInRule({ ...form, fast }, false) ?? "", /speed/);
     assert.equal(trialOfRule({ ...form, fast }, "UTC"), undefined);
   }
+  // It would stay silent for ever.
+  assert.match(wrongInRule({ ...form, objects: ["person"] }, false) ?? "", /vehicles/);
+  for (const objects of [[], ["person", "bicycle"]] as (typeof form.objects)[]) assert.equal(wrongInRule({ ...form, objects }, false), undefined);
+  // The summary of the day is limited as well, other messages are not.
+  const day = { ...form, events: false, daily: true };
+  assert.match(wrongInRule({ ...day, fast: "fast" }, false) ?? "", /speed/);
+  assert.equal(patchOfRule(day, place).min_kmh, 50);
+  const troubles = { ...form, events: false, troubles: true, fast: "500" };
+  assert.equal(wrongInRule(troubles, false), undefined);
+  assert.equal(patchOfRule(troubles, place).min_kmh, null);
   const text = summary({ name: "a", host: null, token: false, min_kmh: 50 }, (n) => n, (o) => o);
   assert.match(text, /at 50 km\/h or faster/);
 });

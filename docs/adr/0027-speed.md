@@ -27,4 +27,6 @@ It is kept with the event and costs nothing on the graphics card.
 
 - An estimate. With a simulated camera and boxes that tremble by 3 % of their size, it was wrong by less than 10 % from 20 to 70 km/h. No real car with a known speed was tried.
 - Hills and curves inside the zone make it wrong, and nothing notices that.
+- It uses the time that the camera gives its pictures, because their arrival trembles. A camera that counts wrongly makes all speeds wrong by the same
+  share, and if its clock is put right while somebody drives through, that one speed can be wrong by some 20 %.
 - Only km/h. The page has no other units anywhere.

@@ -112,9 +112,12 @@ fn wants(rule: &Notify, event: &Event) -> bool {
     any(&rule.cameras, &event.camera)
         && any(&rule.objects, &event.object)
         && event.passed(&rule.came_from, &rule.zones)
-        && rule
-            .min_kmh
-            .is_none_or(|least| event.speed.as_ref().is_some_and(|s| s.kmh >= least))
+        && rule.min_kmh.is_none_or(|least| {
+            event
+                .speed
+                .as_ref()
+                .is_some_and(|s| s.kmh >= f64::from(least))
+        })
 }
 
 /// Which of these events, the oldest first, would have been told. Whether
@@ -519,7 +522,13 @@ fn about(rule: &Notify, event: &Event, config: &Config) -> Message {
         zones => format!("Seen at {time} in {}.", zones.join(", ")),
     };
     if let Some(speed) = &event.speed {
-        seen = format!("{seen} About {:.0} km/h.", speed.kmh);
+        // While it is still there, it may become faster.
+        let about = if event.end_ms.is_some() {
+            "About"
+        } else {
+            "At least"
+        };
+        seen = format!("{seen} {about} {:.0} km/h.", speed.kmh);
     }
     let known = &event.recognised;
     if let Some(plate) = &known.plate {
@@ -740,7 +749,8 @@ mod tests {
     #[test]
     fn only_who_drives_fast_is_told() {
         let mut f = Fixture::new("min_kmh = 50", false);
-        let drove = |kmh: f32| Event {
+        let drove = |kmh: f64| Event {
+            object: Object::Car,
             speed: Some(events::Speed {
                 kmh,
                 zone: "Road".into(),
@@ -753,8 +763,17 @@ mod tests {
         assert_eq!(f.look(T0 + 2000), []);
         put(&mut f.db, drove(61.6));
         let messages = f.look(T0 + 3000);
-        assert_eq!(messages[0].text, "Seen at 21:30. About 62 km/h.");
+        assert_eq!(messages[0].text, "Seen at 21:30. At least 62 km/h.");
         assert_eq!(f.look(T0 + 4000), []);
+        let through = Event {
+            id: 2,
+            start_ms: T0 + 600_000,
+            end_ms: Some(T0 + 604_000),
+            ..drove(61.6)
+        };
+        put(&mut f.db, through);
+        let messages = f.look(T0 + 605_000);
+        assert_eq!(messages[0].text, "Seen at 21:40. About 62 km/h.");
     }
 
     #[test]

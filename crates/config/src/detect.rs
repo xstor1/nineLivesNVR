@@ -142,7 +142,7 @@ impl Polygon {
 
     /// Whether it has four corners and none of them goes inwards, as a rectangle on the
     /// ground looks from everywhere.
-    fn is_road(&self) -> bool {
+    pub fn is_road(&self) -> bool {
         let Ok(p): Result<[[f32; 2]; 4], _> = self.0.as_slice().try_into() else {
             return false;
         };

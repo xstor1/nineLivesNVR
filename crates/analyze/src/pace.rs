@@ -147,9 +147,8 @@ impl Pace {
         let way = metres_per_s * time(last);
         let kmh = metres_per_s * 3.6;
         let good = (SLOWEST_KMH..=FASTEST_KMH).contains(&kmh) && squares.sqrt() <= UNEVEN * way;
-        #[allow(clippy::cast_possible_truncation, reason = "checked above")]
         good.then(|| Speed {
-            kmh: (kmh * 10.0).round() as f32 / 10.0,
+            kmh: (kmh * 10.0).round() / 10.0,
             zone: self.zone.clone(),
         })
     }
@@ -240,7 +239,7 @@ mod tests {
             let speed = drive(kmh, 200, 0.0).unwrap();
             // It also goes one metre to the side on twenty.
             let real = kmh.abs() * 1.0_f64.hypot(0.05);
-            let off = f64::from(speed.kmh) - real;
+            let off = speed.kmh - real;
             assert!(off.abs() < 0.2, "{speed:?} at {real}");
             assert_eq!(speed.zone, "road");
         }
@@ -250,7 +249,7 @@ mod tests {
     fn a_trembling_box_changes_little() {
         for kmh in [20.0, 30.0, 50.0, -50.0, 70.0] {
             let speed = drive(kmh, 200, 0.03).unwrap();
-            let off = f64::from(speed.kmh) / kmh.abs() - 1.0;
+            let off = speed.kmh / kmh.abs() - 1.0;
             assert!(off.abs() < 0.1, "{speed:?} at {kmh}");
         }
         // A parked car trembles as well.

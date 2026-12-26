@@ -61,6 +61,11 @@ export const platesIn = ({ events }: Visit): string =>
   [...new Set(events.flatMap((e) => (e.recognised.plate_name ? [] : (e.recognised.plate ?? []))))].join(", ");
 
 /** `52 km/h`, or nothing if it was not measured. */
+/** Only these are measured. */
+export const VEHICLES: ObjectName[] = ["car", "truck", "bus", "bicycle", "motorcycle"];
+/** Of several that belong together it is the fastest that somebody wants to know. */
+export const fastest = <T extends Pick<Found, "speed">>(events: T[]): T | undefined =>
+  events.filter((e) => e.speed).sort((a, b) => (b.speed?.kmh ?? 0) - (a.speed?.kmh ?? 0))[0];
 export const speedText = ({ speed }: Pick<Found, "speed">): string => (speed ? `${Math.round(speed.kmh)} km/h` : "");
 
 /** Playback starts a little earlier, to see where the object came from. */

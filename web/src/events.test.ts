@@ -35,6 +35,7 @@ import {
   update,
   visits,
   zonesBefore,
+  fastest,
   speedText,
 } from "./events.ts";
 
@@ -361,4 +362,7 @@ test("fast vehicles can be chosen", () => {
   assert.deepEqual(["fast=x", "fast=-3", "fast=0"].map((a) => parseChoice(a).fast), [undefined, undefined, undefined]);
   assert.equal(speedText({ speed: { kmh: 51.6, zone: "Road" } }), "52 km/h");
   assert.equal(speedText({ speed: null }), "");
+  const drove = [30, undefined, 80, 50].map((kmh) => ({ speed: kmh ? { kmh, zone: "Road" } : null }));
+  assert.equal(fastest(drove)?.speed?.kmh, 80);
+  assert.equal(fastest([{ speed: null }]), undefined);
 });

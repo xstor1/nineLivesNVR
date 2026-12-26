@@ -30,6 +30,7 @@
     update,
     type Visit,
     visits,
+    fastest,
     speedText,
   } from "./events.ts";
   import EventPicture from "./EventPicture.svelte";
@@ -336,6 +337,7 @@
   {const plates = $derived(platesIn(visit))}
   {const first = $derived(events.at(-1) ?? best)}
   {const last = $derived(events[0] ?? best)}
+  {const fast = $derived(fastest(events))}
   <EventPicture event={best} recorded={hasRecording(best, cameras.get(best.camera)?.oldest_ms)} {now} />
   <span class={["text", searching && "long"]}>
     <b>{namesOf(visit)}{#if last.start_ms > seen}<span class="dot" title="New"><span class="hidden">, new</span></span>{/if}</b>
@@ -344,7 +346,7 @@
         ? `–${clock(last.last_ms, false)}`
         : ""}</span
     >
-    <span class="small mute place">{cameras.get(best.camera)?.title ?? best.camera}{best.zones.length ? `, ${[...new Set(best.zones)].join(", ")}` : ""}{best.speed ? `, ${speedText(best)}` : ""}</span>
+    <span class="small mute place">{cameras.get(best.camera)?.title ?? best.camera}{best.zones.length ? `, ${[...new Set(best.zones)].join(", ")}` : ""}{fast ? `, ${speedText(fast)}` : ""}</span>
     <span class="small mute">{isGoingOn(last, now) ? "Still there" : events.length > 1 ? "" : length(best.last_ms - best.start_ms)}</span>
     {#if plates}<span class="small digits plate">{plates}</span>{/if}
     {#if best.description}

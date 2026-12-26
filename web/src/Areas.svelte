@@ -103,6 +103,8 @@
       current.points[index] = [place(point[0] + step[0] * by), place(point[1] + step[1] * by)];
     } else if (event.key === "Delete" || event.key === "Backspace") {
       current.points.splice(index, 1);
+      // The next corner comes last, so the numbers would stand for other sides than those measured.
+      if (index < current.points.length) current.sides = ["", ""];
     } else return;
     event.preventDefault();
   }

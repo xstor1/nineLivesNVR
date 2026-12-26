@@ -564,9 +564,7 @@ impl Events {
                         a.h,
                         zones
                     ])?;
-                    if let Some(speed) = &e.speed {
-                        speed::save(&tx, e.id, speed)?;
-                    }
+                    speed::save(&tx, e.id, e.speed.as_ref())?;
                     if e.end_ms.is_none() {
                         // It goes on after all, so it is looked at once more.
                         let sql = "UPDATE look SET ended = 0 WHERE event = ? AND ended";
