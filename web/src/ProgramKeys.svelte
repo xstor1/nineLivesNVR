@@ -4,6 +4,7 @@
   import { addKey, deleteKey, getKeys, type Overview } from "./api.ts";
   import { addresses, example, type ProgramKey } from "./bookmarks.ts";
   import CameraChoice from "./CameraChoice.svelte";
+  import { copyText } from "./copy.ts";
   import { time } from "./now.svelte.ts";
   import { sentence } from "./setup.ts";
   import { moment } from "./time.ts";
@@ -50,11 +51,7 @@
   }
   async function copy(text: string, what: string, address = "") {
     which = address;
-    // Browsers allow it only over HTTPS and on the same computer.
-    copied = await navigator.clipboard.writeText(text).then(
-      () => `${what} copied.`,
-      () => "This browser does not allow copying here. Select the text instead.",
-    );
+    copied = (await copyText(text)) ? `${what} copied.` : "This browser does not allow copying here. Select the text instead.";
   }
   let shown = $state("");
   const camera = $derived(overview.cameras.find((c) => c.name === shown) ?? overview.cameras[0]);
@@ -101,8 +98,8 @@
       <p class="small mute">To try it from a terminal:</p>
       <pre>{command}</pre>
       <div class="row">
-        <button class="button main" type="button" onclick={() => made && copy(made.key, "Key")}>Copy key</button>
-        <button class="button" type="button" onclick={() => copy(command, "Command")}>Copy command</button>
+        <button class="button main" type="button" onclick={() => made && copy(made.key, "Key")}>{copied === "Key copied." ? "Key copied" : "Copy key"}</button>
+        <button class="button" type="button" onclick={() => copy(command, "Command")}>{copied === "Command copied." ? "Command copied" : "Copy command"}</button>
         <button class="button" type="button" onclick={() => (made = undefined)}>Done</button>
       </div>
       {#if copied && !which}<p class="small" role="status">{copied}</p>{/if}
