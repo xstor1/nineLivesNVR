@@ -226,7 +226,8 @@ finished late or refused once was never copied, and that one refused file held u
 Tried as a whole with three simulated cameras in 4K and a small server on the same computer: a copy was there 3 seconds after
 its file was finished, at most 8. The server was away for three minutes; 45 seconds after it came back nothing was missing.
 29 recordings that were deleted here were put back from the copies. All of them were known again after a start, and one was
-played. **Not tried:** Nextcloud, a NAS, a line to the internet, real cameras, and more than some dozen files.
+played. After the corrections all of this was repeated, with a restart during the outage and with a server that refused large
+files for a minute; nothing was missing in the end. **Not tried:** Nextcloud, a NAS, a line to the internet, real cameras, and more than some dozen files.
 
 ### A disk that is about to fail
 
@@ -433,6 +434,10 @@ beside `nvr api` on GitHub's computers, `testbed/home-assistant.py`. The sensors
 But a camera that was removed stayed there for good. This is corrected, also if it was removed while the program did not run.
 New are the last event in words and whether somebody is at home. The events are invented. **Not tested:** Home Assistant with
 real cameras, for days, or in an older version.
+
+It can now show live video, too. Home Assistant takes the address, plays a test picture that go2rtc makes, and records it.
+`ffmpeg` read both streams of a simulated 4K camera. Ten programs at once with the large stream needed 1 % of a processor and
+12 MB in `nvr api`, and 9 % in go2rtc. **Not tested:** real cameras, H.265, sound, and other programs than these two.
 
 ### A second review
 

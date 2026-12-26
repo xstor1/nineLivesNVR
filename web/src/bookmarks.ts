@@ -60,3 +60,13 @@ export function find(list: Bookmark[], words: string, title: (camera: string) =>
 /** What another program sends, ready to be tried in a terminal. */
 export const example = (origin: string, key: string, camera: string): string =>
   `curl ${origin}/api/bookmarks \\\n  -H "Authorization: Bearer ${key}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"camera": "${camera}", "text": "Doorbell"}'`;
+
+/** Where a program with a key that may read finds a camera. */
+export function addresses(origin: string, camera: string): [what: string, address: string][] {
+  const base = `${origin}/api/cameras/${encodeURIComponent(camera)}`;
+  return [
+    ["Picture", `${base}/picture.jpg`],
+    ["Live video", `${base}/live.mp4`],
+    ["Live video in full size", `${base}/live.mp4?full=true`],
+  ];
+}

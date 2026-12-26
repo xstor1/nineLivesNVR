@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { type Bookmark, byDay, detailsOf, example, find, titleOf } from "./bookmarks.ts";
+import { addresses, type Bookmark, byDay, detailsOf, example, find, titleOf } from "./bookmarks.ts";
 
 const at = (y: number, m: number, d: number, h: number, min = 0) => new Date(y, m - 1, d, h, min).getTime();
 const mark = (start_ms: number, more: Partial<Bookmark> = {}): Bookmark => ({
@@ -43,4 +43,10 @@ test("the example is one command", () => {
   const text = example("http://nvr:8080", "nvr_1", "gate");
   assert.ok(text.split("\n").slice(0, -1).every((line) => line.endsWith("\\")));
   assert.deepEqual(JSON.parse(/-d '(.*)'$/.exec(text)?.[1] ?? ""), { camera: "gate", text: "Doorbell" });
+});
+
+test("a program finds the picture and the live video of a camera", () => {
+  const found = new Map(addresses("http://nvr:8080", "gate"));
+  assert.equal(found.get("Picture"), "http://nvr:8080/api/cameras/gate/picture.jpg");
+  assert.equal(found.get("Live video"), "http://nvr:8080/api/cameras/gate/live.mp4");
 });

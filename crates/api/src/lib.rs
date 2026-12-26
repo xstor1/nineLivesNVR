@@ -666,6 +666,32 @@ struct Picture {
     full: bool,
 }
 
+/// What it takes to show a camera, for as long as it is shown.
+struct Seat {
+    go2rtc: (url::Url, Option<config::Secret>),
+    source: String,
+    sound: bool,
+    place: tokio::sync::OwnedSemaphorePermit,
+    camera: String,
+}
+
+async fn seat(app: &Shared, camera: &str, full: bool) -> Result<Seat, Failure> {
+    let cameras = app.cameras();
+    let camera = cameras.iter().find(|c| c.name == camera);
+    let camera = camera.ok_or(NOT_FOUND)?;
+    let Ok(place) = app.live.clone().try_acquire_owned() else {
+        return Err(Failure(StatusCode::SERVICE_UNAVAILABLE, "too many viewers"));
+    };
+    let login = live::login(app.place.go2rtc.as_deref()).await;
+    Ok(Seat {
+        go2rtc: (app.config().api.go2rtc.clone(), login),
+        source: live::source(camera, full),
+        sound: camera.sound,
+        place,
+        camera: camera.name.clone(),
+    })
+}
+
 async fn live_view(
     State(app): State<Shared>,
     Path(camera): Path<String>,
@@ -673,23 +699,37 @@ async fn live_view(
     headers: HeaderMap,
     upgrade: WebSocketUpgrade,
 ) -> Result<Response, Failure> {
-    let cameras = app.cameras();
-    let camera = cameras.iter().find(|c| c.name == camera);
-    let camera = camera.ok_or(NOT_FOUND)?;
-    let (source, sound) = (live::source(camera, picture.full), camera.sound);
-    let Ok(place) = app.live.clone().try_acquire_owned() else {
-        return Err(Failure(StatusCode::SERVICE_UNAVAILABLE, "too many viewers"));
-    };
-    let login = live::login(app.place.go2rtc.as_deref()).await;
-    let go2rtc = (app.config().api.go2rtc.clone(), login);
-    let name = camera.name.clone();
-    let welcome = move || app.sight(&headers).sees(&name);
+    let seat = seat(&app, &camera, picture.full).await?;
+    let welcome = move || app.sight(&headers).sees(&seat.camera);
     Ok(upgrade
         .max_message_size(16 << 10)
         .on_upgrade(async move |socket| {
-            live::relay(socket, go2rtc, source, sound, welcome).await;
-            drop(place);
+            live::relay(socket, seat.go2rtc, seat.source, seat.sound, welcome).await;
+            drop(seat.place);
         }))
+}
+
+/// Live video for programs that take the address of a file.
+async fn live_file(
+    State(app): State<Shared>,
+    Path(camera): Path<String>,
+    Query(picture): Query<Picture>,
+    headers: HeaderMap,
+) -> Result<Response, Failure> {
+    let seat = seat(&app, &camera, picture.full).await?;
+    let welcome = move || app.sight(&headers).sees(&seat.camera);
+    let video = live::endless(seat.go2rtc, seat.source, seat.sound, seat.place, welcome).await;
+    let headers = [
+        (header::CONTENT_TYPE, "video/mp4"),
+        (header::CACHE_CONTROL, "no-store"),
+    ];
+    match video {
+        Ok(video) => Ok((headers, video).into_response()),
+        Err(()) => Err(Failure(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "the camera sends nothing right now",
+        )),
+    }
 }
 
 fn router(config: Config, place: Place, web: &FilePath) -> Result<(Router, Shared)> {
@@ -801,6 +841,7 @@ fn router(config: Config, place: Place, web: &FilePath) -> Result<(Router, Share
         .route("/api/cameras/{camera}/picture.jpg", get(picture::show))
         .route("/api/cameras/{camera}/segments/{file}", get(segment))
         .route("/api/cameras/{camera}/live", get(live_view))
+        .route("/api/cameras/{camera}/live.mp4", get(live_file))
         .route("/api/events", get(found::list))
         .route("/api/events/marks", get(found::marks))
         .route(
@@ -1553,6 +1594,69 @@ mod tests {
         }
     }
 
+    /// Stands for go2rtc: takes one viewer for each answer, sends the messages, and tells
+    /// what it was asked.
+    async fn go2rtc(answers: Vec<Vec<&'static str>>) -> (u16, tokio::sync::mpsc::Receiver<String>) {
+        use futures::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (told, asked) = tokio::sync::mpsc::channel(9);
+        tokio::spawn(async move {
+            for answer in answers {
+                let (socket, _) = listener.accept().await.unwrap();
+                let mut viewer = tokio_tungstenite::accept_async(socket).await.unwrap();
+                let first = viewer.next().await.unwrap().unwrap();
+                told.send(first.to_string()).await.unwrap();
+                for text in answer {
+                    let message = match text.starts_with('{') {
+                        true => Message::Text(text.into()),
+                        false => Message::Binary(text.into()),
+                    };
+                    viewer.send(message).await.unwrap();
+                }
+                // Until the viewer leaves, or at once if it waits for more.
+                let _ = viewer.close(None).await;
+            }
+        });
+        (port, asked)
+    }
+
+    #[tokio::test]
+    async fn programs_get_live_video_as_a_file() {
+        let kind = r#"{"type":"mse","value":"video/mp4; codecs=\"avc1.640033\""}"#;
+        let error = r#"{"type":"error","value":"dial rtsp://user:hunter2@10.9.8.7"}"#;
+        let (port, mut asked) = go2rtc(vec![
+            vec![kind, "begin", "picture", "picture"],
+            vec![error],
+            vec![kind],
+        ])
+        .await;
+        let f = Fixture::new(&format!("[api]\ngo2rtc='http://127.0.0.1:{port}'"));
+        let uri = "/api/cameras/cam/live.mp4";
+        let video = f.get(uri).await;
+        assert_eq!(video.status, StatusCode::OK);
+        assert_eq!(video.headers["content-type"], "video/mp4");
+        assert_eq!(video.headers["cache-control"], "no-store");
+        assert_eq!(video.body, "beginpicturepicture");
+        let question = asked.recv().await.unwrap();
+        assert!(question.contains("avc1") && question.contains("hvc1"));
+        // The owner has not allowed sound.
+        assert!(!question.contains("mp4a"), "{question}");
+
+        // An error, instead of a file without anything in it.
+        for _ in 0..2 {
+            let nothing = f.get(uri).await;
+            assert_eq!(nothing.status, StatusCode::SERVICE_UNAVAILABLE);
+            assert!(!nothing.body.contains("hunter2"), "{}", nothing.body);
+        }
+        // Nobody listens there any more.
+        let nothing = f.get(uri).await;
+        assert_eq!(nothing.status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(f.get("/api/cameras/none/live.mp4").await.status, 404);
+        assert_eq!(f.app.live.available_permits(), MAX_LIVE);
+    }
+
     #[tokio::test]
     async fn status_says_how_far_recordings_reach() {
         let f = Fixture::new("");
@@ -1572,6 +1676,7 @@ mod tests {
         for path in [
             "/api/cameras".to_owned(),
             "/api/cameras/cam/live".to_owned(),
+            "/api/cameras/cam/live.mp4".to_owned(),
             format!("/api/cameras/cam/glimpse.mp4?at={T0}"),
             format!("/api/cameras/cam/segments/{T0}.mp4"),
             "/api/cameras/cam/playlist.m3u8?from=0&to=1".to_owned(),
@@ -3252,6 +3357,7 @@ mod tests {
             "/api/cameras/cam/areas".into(),
             "/api/cameras/cam/turn".into(),
             "/api/cameras/cam/live".into(),
+            "/api/cameras/cam/live.mp4".into(),
             "/api/cameras/c%61m/areas".into(),
             "/api/events/1".into(),
             "/api/events/%31".into(),
