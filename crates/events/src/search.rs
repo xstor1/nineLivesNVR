@@ -341,6 +341,7 @@ mod tests {
             best_ms: id * 1000,
             area: Area::default(),
             zones: vec![],
+            speed: None,
             description: None,
             recognised: crate::Recognised::default(),
         })
@@ -380,6 +381,7 @@ mod tests {
         zones: vec![],
         came_from: vec![],
         min_score: None,
+        min_kmh: None,
         min_ms: None,
         words: vec![],
         from_ms: None,

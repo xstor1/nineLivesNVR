@@ -74,6 +74,7 @@ mod tests {
             best_ms: id,
             area: Area::default(),
             zones: vec!["Street".into(), "Yard".into()],
+            speed: None,
             description: None,
             recognised: Recognised::default(),
         })

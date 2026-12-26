@@ -497,6 +497,7 @@ mod tests {
             best_ms: now,
             area: Area::default(),
             zones: vec![],
+            speed: None,
             description: None,
             recognised: Recognised::default(),
         };

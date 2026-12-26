@@ -22,6 +22,7 @@
   let { overview, choice }: { overview: Overview; choice: Choice } = $props();
 
   const LENGTHS = [5, 10, 30, 60, 300];
+  const SPEEDS = [20, 30, 40, 50, 60, 80, 100];
   const now = $derived(time.now);
   let open = $state<"cameras" | "time">();
   /** On a phone the rest is only shown when it is wanted. */
@@ -47,6 +48,7 @@
   });
   const faces = $derived(overview.analyzer?.faces ?? false);
   const plates = $derived(overview.analyzer?.plates ?? false);
+  const speeds = $derived(overview.cameras.some((c) => c.detect?.speeds));
   let people = $state.raw<Person[]>([]);
   $effect(() => {
     if (faces || choice.person) getKnown().then((k) => (people = k.people), () => {});
@@ -54,7 +56,7 @@
   const cut = $derived(cutTo(choice));
   const timed = $derived(choice.day !== undefined || choice.hours !== undefined || choice.during !== undefined);
   const count = $derived(
-    [choice.cameras.length, timed, choice.zone, choice.from, choice.long, choice.sure, choice.person, choice.plate].filter(Boolean).length,
+    [choice.cameras.length, timed, choice.zone, choice.from, choice.long, choice.fast, choice.sure, choice.person, choice.plate].filter(Boolean).length,
   );
 
   const choose = (change: Partial<Choice>) => {
@@ -237,6 +239,19 @@
         <option value={s}>{s < 60 ? `${s} s` : `${s / 60} min`} or longer</option>
       {/each}
     </select>
+    {#if speeds || choice.fast}
+      <select
+        class={["button", choice.fast && "main"]}
+        aria-label="Speed"
+        value={choice.fast ?? 0}
+        onchange={(e) => choose({ fast: Number(e.currentTarget.value) || undefined })}
+      >
+        <option value={0}>Any speed</option>
+        {#each [...new Set([...SPEEDS, ...(choice.fast ? [choice.fast] : [])])].sort((a, b) => a - b) as s (s)}
+          <option value={s}>{s} km/h or faster</option>
+        {/each}
+      </select>
+    {/if}
     {#if faces || choice.person}
       <select
         class={["button", choice.person && "main"]}

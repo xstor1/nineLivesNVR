@@ -14,6 +14,7 @@ mod overview;
 mod people;
 mod recognised;
 mod search;
+mod speed;
 mod status;
 mod there;
 mod watched;
@@ -38,6 +39,7 @@ pub use people::{KnownPlate, People, Person, plain_plate, same_plate};
 use recognised::CLEAR;
 pub use recognised::{FaceSeen, Look, PlateSeen, Recognised};
 pub use search::{Examples, MOST_PICTURES, Picture};
+pub use speed::Speed;
 pub use status::{
     AnalyzerStatus, DescribeStatus, DetectState, DetectStatus, Histogram, RecogniseStatus,
     SearchStatus,
@@ -198,6 +200,13 @@ const MIGRATIONS: &[&str] = &[
         zones TEXT NOT NULL
     );
 ",
+    "
+    CREATE TABLE speed (
+        event INTEGER PRIMARY KEY,
+        kmh   REAL NOT NULL,
+        zone  TEXT NOT NULL
+    );
+",
 ];
 
 /// Left, top, width and height relative to the picture, from 0 to 1.
@@ -226,6 +235,8 @@ pub struct Event {
     /// Zones the object has been in, in the order of entering. One that it has left and
     /// entered again is there again. Older events have each zone once.
     pub zones: Vec<String>,
+    /// If it drove through a zone whose sides are known.
+    pub speed: Option<Speed>,
     /// Made later. Ignored when the event is stored.
     pub description: Option<Description>,
     /// The same holds for this.
@@ -281,6 +292,8 @@ pub struct Filter {
     /// Only those that were in any of these before. See [`Event::passed`].
     pub came_from: Vec<String>,
     pub min_score: Option<f32>,
+    /// Only what was measured and at least so fast.
+    pub min_kmh: Option<f32>,
     /// Shorter events are left out.
     pub min_ms: Option<i64>,
     /// All of them have to be in the description. In small letters.
@@ -313,7 +326,7 @@ const COLUMNS: &str =
 
 /// What [`event`] reads in a complete database: the columns, the description and
 /// what was recognised.
-fn read(described: bool, looked: bool) -> String {
+fn read(described: bool, looked: bool, measured: bool) -> String {
     let description = if described {
         "(SELECT text FROM description WHERE description.event = event.id), \
          (SELECT confirmed FROM description WHERE description.event = event.id)"
@@ -325,7 +338,12 @@ fn read(described: bool, looked: bool) -> String {
     } else {
         recognised::NOTHING
     };
-    format!("{COLUMNS}, {description}, {recognised}")
+    let speed = if measured {
+        speed::COLUMNS
+    } else {
+        speed::NOTHING
+    };
+    format!("{COLUMNS}, {description}, {recognised}, {speed}")
 }
 
 fn area(row: &Row<'_>, first: usize) -> Result<Area> {
@@ -354,6 +372,7 @@ fn event(row: &Row<'_>) -> Result<Event> {
         best_ms: row.get(7)?,
         area: area(row, 8)?,
         zones: serde_json::from_str(&zones).unwrap_or_default(),
+        speed: speed::speed(row, 18)?,
         description: text
             .zip(confirmed)
             .map(|(text, confirmed)| Description { text, confirmed }),
@@ -423,6 +442,11 @@ fn terms(filter: &Filter) -> (String, Vec<Value>) {
         terms.push("score >= ?".into());
         values.push(f64::from(score).into());
     }
+    if let Some(kmh) = filter.min_kmh {
+        let fast = "SELECT 1 FROM speed WHERE speed.event = event.id AND kmh >= ?";
+        terms.push(format!("EXISTS ({fast})"));
+        values.push(f64::from(kmh).into());
+    }
     if let Some(from) = filter.from_ms {
         terms.push("last_ms >= ?".into());
         values.push(from.into());
@@ -487,7 +511,8 @@ impl Events {
             .query_row([table], |row| row.get(0))
     }
     fn read(&self) -> Result<String> {
-        Ok(read(self.has("description")?, self.has("face")?))
+        let has = |table| self.has(table);
+        Ok(read(has("description")?, has("face")?, has("speed")?))
     }
 
     pub fn next_id(&self) -> Result<i64> {
@@ -539,6 +564,7 @@ impl Events {
                         a.h,
                         zones
                     ])?;
+                    speed::save(&tx, e.id, e.speed.as_ref())?;
                     if e.end_ms.is_none() {
                         // It goes on after all, so it is looked at once more.
                         let sql = "UPDATE look SET ended = 0 WHERE event = ? AND ended";
@@ -581,6 +607,9 @@ impl Events {
     fn terms(&self, filter: &Filter) -> Result<Option<(String, Vec<Value>)>> {
         let recognised = !filter.people.is_empty() || filter.strangers || filter.plate.is_some();
         if recognised && !self.has("face")? {
+            return Ok(None);
+        }
+        if filter.min_kmh.is_some() && !self.has("speed")? {
             return Ok(None);
         }
         if self.has("description")? {
@@ -696,6 +725,7 @@ impl Events {
             "DELETE FROM plate WHERE event = ?",
             "DELETE FROM figure WHERE event = ?",
             "DELETE FROM figured WHERE event = ?",
+            "DELETE FROM speed WHERE event = ?",
             "DELETE FROM event WHERE id = ?",
         ] {
             let mut statement = tx.prepare_cached(sql)?;
@@ -729,6 +759,7 @@ mod tests {
                 h: 0.4,
             },
             zones: vec!["gate \"A\"".into()],
+            speed: None,
             description: None,
             recognised: crate::Recognised::default(),
         }

@@ -351,6 +351,7 @@ fn summary(event: &events::Event, picture: bool) -> Vec<u8> {
         "zones": event.zones,
         "person": event.recognised.name,
         "plate": event.recognised.plate,
+        "kmh": event.speed.as_ref().map(|s| s.kmh),
     })
     .to_string()
     .into()

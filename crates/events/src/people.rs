@@ -294,6 +294,7 @@ mod tests {
             best_ms: 0,
             area: Area::default(),
             zones: vec![],
+            speed: None,
             description: None,
             recognised: Recognised {
                 face: person.is_some(),

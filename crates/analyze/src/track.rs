@@ -8,10 +8,11 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use config::{CameraDetect, Object};
-use events::{Area, Change, Event, Point};
+use events::{Area, Change, Event, Point, Speed};
 
 use crate::assign::assign;
 use crate::detect::{Detection, LOWEST_SCORE, USUAL_SCORE, overlap};
+use crate::pace::{Pace, faster};
 
 /// Detections above this can start following an object.
 const CERTAIN: f32 = 0.5;
@@ -312,6 +313,10 @@ struct Track {
     presence: Vec<Presence>,
     /// The names of those in which it is now.
     inside: Vec<String>,
+    /// For each zone that measures speed.
+    paces: Vec<Pace>,
+    /// The highest so far.
+    speed: Option<Speed>,
     history: VecDeque<Point>,
     open: Option<Open>,
     /// Its event that ended because it stood still.
@@ -319,7 +324,7 @@ struct Track {
 }
 
 impl Track {
-    fn new(d: &Detection, at: Taken) -> Self {
+    fn new(d: &Detection, at: Taken, settings: &CameraDetect) -> Self {
         let point = Point {
             time_ms: at.wall_ms,
             area: d.area,
@@ -341,6 +346,8 @@ impl Track {
             zones: Vec::new(),
             presence: Vec::new(),
             inside: Vec::new(),
+            paces: Pace::all(&settings.zones),
+            speed: None,
             history: VecDeque::new(),
             open: None,
             rested: None,
@@ -399,6 +406,10 @@ impl Track {
             if inside != p.inside {
                 (p.inside, p.since_ms) = (inside, at.mono_ms);
             }
+            if let Some(pace) = self.paces.iter_mut().find(|p| p.is_of(zone)) {
+                let speed = pace.see(&d.area, inside, at.mono_ms);
+                self.speed = faster(self.speed.take(), speed);
+            }
             let long = at.mono_ms - p.since_ms;
             if !inside {
                 p.counted &= long < TURNED_MS;
@@ -425,6 +436,11 @@ impl Track {
         }
     }
 
+    /// Only vehicles. The boxes of people change with every step.
+    fn speed(&self) -> Option<Speed> {
+        (self.speed.clone()).filter(|_| kind(self.object()) == VEHICLE)
+    }
+
     fn note_inside(&mut self, settings: &CameraDetect) {
         let zones = settings.zones.iter().zip(&self.presence);
         let now = zones.filter(|(_, p)| p.counted).map(|(zone, _)| &zone.name);
@@ -440,6 +456,7 @@ impl Track {
         self.best.score = 0.0;
         self.zones.clear();
         self.inside.clear();
+        self.speed = None;
         for p in &mut self.presence {
             p.counted = false;
         }
@@ -545,7 +562,7 @@ impl Tracker {
         self.pair(at, &recent, &uncertain, SAME_UNCERTAIN, &mut result);
 
         for d in new {
-            let mut track = Track::new(d, at);
+            let mut track = Track::new(d, at, &self.settings);
             track.see(d, at, &self.settings);
             self.tracks.push(track);
         }
@@ -665,6 +682,7 @@ impl Tracker {
                 best_ms: track.best.time_ms,
                 area: track.best.area,
                 zones: track.zones.clone(),
+                speed: track.speed(),
                 description: None,
                 recognised: events::Recognised::default(),
             };
@@ -753,18 +771,20 @@ impl Tracker {
 }
 
 fn continue_event(track: &mut Track, d: &Detection, at: Taken, result: &mut Update) {
-    let object = track.object();
+    let (object, speed) = (track.object(), track.speed());
     let Some(open) = &mut track.open else { return };
     let event = &mut open.event;
     let changed = event.object != object
         || event.score < track.best.score
-        || event.zones.len() != track.zones.len();
+        || event.zones.len() != track.zones.len()
+        || event.speed != speed;
     event.object = object;
     event.last_ms = at.wall_ms.max(event.start_ms);
     event.score = track.best.score;
     event.best_ms = track.best.time_ms;
     event.area = track.best.area;
     event.zones.clone_from(&track.zones);
+    event.speed = speed;
     if changed || at.mono_ms - open.saved_ms >= SAVE_MS {
         open.saved_ms = at.mono_ms;
         result.changes.push(Change::Event(event.clone()));
@@ -807,6 +827,11 @@ fn tell_inside(track: &mut Track, result: &mut Update) {
 /// Returns what was open, for the case that the object comes back.
 fn end(track: &mut Track, result: &mut Update) -> Option<Open> {
     let mut open = track.open.take()?;
+    // Out of sight is out of the zone as well.
+    for pace in &mut track.paces {
+        track.speed = faster(track.speed.take(), pace.leave());
+    }
+    open.event.speed = track.speed();
     open.event.end_ms = Some(open.event.last_ms);
     // With its end it is nowhere any more.
     open.inside.clear();
@@ -848,6 +873,8 @@ fn resume(track: &mut Track, left: Left, at: Taken, settings: &CameraDetect, res
     event.best_ms = track.best.time_ms;
     event.area = track.best.area;
     event.zones.clone_from(&track.zones);
+    track.speed = faster(event.speed.take(), track.speed.take());
+    event.speed = track.speed();
     result.changes.push(Change::Event(event.clone()));
     for point in std::mem::take(&mut track.history) {
         open.last_point = point;
@@ -1337,10 +1364,12 @@ mod tests {
             name: "yard".into(),
             area: bottom,
             stay_s: 0.0,
+            size_m: None,
         };
         let patient = CameraDetect {
             zones: vec![Zone {
                 stay_s: 5.0,
+                size_m: None,
                 ..zone.clone()
             }],
             only_zones: true,
@@ -1432,6 +1461,7 @@ mod tests {
             name: name.into(),
             area: Polygon(vec![[from, 0.0], [1.0, 0.0], [1.0, 1.0], [from, 1.0]]),
             stay_s,
+            size_m: None,
         };
         let mut b = Bench::new(CameraDetect {
             zones: vec![whole("yard", 0.4, 0.0), whole("bench", 0.6, 6.0)],
@@ -1507,6 +1537,7 @@ mod tests {
             name: name.into(),
             area: Polygon(vec![[x, 0.0], [x + 0.2, 0.0], [x + 0.2, 1.0], [x, 1.0]]),
             stay_s: 0.0,
+            size_m: None,
         };
         let mut b = Bench::new(CameraDetect {
             // The settings have them the other way round.
@@ -1529,11 +1560,53 @@ mod tests {
     }
 
     #[test]
+    fn events_of_vehicles_get_the_highest_speed() {
+        let road = CameraDetect {
+            // Seen from right above: the picture is 100 m wide.
+            zones: vec![Zone {
+                name: "road".into(),
+                area: Polygon(vec![[0.2, 0.1], [0.8, 0.1], [0.8, 0.9], [0.2, 0.9]]),
+                stay_s: 0.0,
+                size_m: Some([60.0, 40.0]),
+            }],
+            ..settings()
+        };
+        let drive = |b: &mut Bench, object, metres_per_s: f32, seconds: f32| {
+            let mut x = 0.05;
+            for i in 0..(seconds * 5.0) as i32 {
+                // It brakes in the end, which does not make it slower.
+                x += metres_per_s / 100.0 / if i > 30 { 10.0 } else { 5.0 };
+                b.step(&[see(object, 0.8, x, 0.4)]);
+            }
+        };
+        let mut b = Bench::new(road.clone());
+        drive(&mut b, Object::Car, 10.0, 7.0);
+        let speed = b.events[&1].speed.clone().unwrap();
+        assert!((speed.kmh - 36.0).abs() < 0.5, "{speed:?}");
+        assert_eq!(speed.zone, "road");
+        b.quiet(5);
+        assert_eq!(b.events[&1].speed, Some(speed));
+
+        // A cyclist is out of sight before one and a half seconds are over.
+        let mut b = Bench::new(road.clone());
+        drive(&mut b, Object::Bicycle, 10.0, 2.2);
+        assert_eq!(b.events[&1].speed, None);
+        b.quiet(5);
+        let speed = b.events[&1].speed.clone().unwrap();
+        assert!((speed.kmh - 36.0).abs() < 0.5, "{speed:?}");
+
+        let mut b = Bench::new(road);
+        drive(&mut b, Object::Person, 5.0, 7.0);
+        assert_eq!((b.events.len(), b.events[&1].speed.is_none()), (1, true));
+    }
+
+    #[test]
     fn who_comes_in_and_goes_out_again_was_in_the_first_zone_twice() {
         let side = |name: &str, from: f32, to: f32| Zone {
             name: name.into(),
             area: Polygon(vec![[from, 0.0], [to, 0.0], [to, 1.0], [from, 1.0]]),
             stay_s: 0.0,
+            size_m: None,
         };
         let mut b = Bench::new(CameraDetect {
             zones: vec![
@@ -1560,6 +1633,7 @@ mod tests {
             name: name.into(),
             area: Polygon(vec![[from, 0.0], [to, 0.0], [to, 1.0], [from, 1.0]]),
             stay_s: 0.0,
+            size_m: None,
         };
         let mut b = Bench::new(CameraDetect {
             zones: vec![
@@ -1587,6 +1661,7 @@ mod tests {
             name: name.into(),
             area: Polygon(vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]),
             stay_s: 0.0,
+            size_m: None,
         };
         let mut b = Bench::new(CameraDetect {
             zones: vec![zone("yard"), zone("door")],

@@ -20,6 +20,7 @@ mod detect;
 mod known;
 mod learn;
 mod motion;
+mod pace;
 mod pictures;
 mod queue;
 mod sharp;

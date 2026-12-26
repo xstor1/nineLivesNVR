@@ -589,6 +589,8 @@ struct Detect {
     state: DetectState,
     error: Option<String>,
     zones: Vec<String>,
+    /// Whether any of them measures how fast something drives.
+    speeds: bool,
     /// What is looked for.
     objects: Vec<Object>,
     motion_ms: i64,
@@ -691,6 +693,7 @@ async fn cameras(
                     state: status.state,
                     error: status.error,
                     zones: d.zones.iter().map(|z| z.name.clone()).collect(),
+                    speeds: d.zones.iter().any(|z| z.size_m.is_some()),
                     objects: d.objects.keys().copied().collect(),
                     motion_ms: status.motion_ms,
                     unusual_ms: status.unusual_ms.filter(|_| c.watches_view()),
@@ -2072,6 +2075,7 @@ mod tests {
                 best_ms: start_ms,
                 area,
                 zones: vec!["yard".into()],
+                speed: None,
                 description: None,
                 recognised: events::Recognised::default(),
             };
@@ -2128,6 +2132,7 @@ mod tests {
         assert_eq!(ids("zone=yard&came_from=").await.0, [3, 2, 1]);
         assert_eq!(ids("zone=yard&came_from=street").await.0, [0; 0]);
         assert_eq!(ids("min_ms=500").await.0, [3, 2, 1]);
+        assert_eq!(ids("min_kmh=5").await.0, [0; 0]);
         assert_eq!(ids("min_ms=501").await.0, [0; 0]);
 
         let many = format!("periods={}", vec!["1-2"; 63].join(","));
@@ -2562,6 +2567,7 @@ mod tests {
                 best_ms: start_ms,
                 area: events::Area::default(),
                 zones: vec![],
+                speed: None,
                 description: None,
                 recognised: events::Recognised::default(),
             })])
@@ -2653,6 +2659,7 @@ mod tests {
                 best_ms: start_ms,
                 area: events::Area::default(),
                 zones: vec![],
+                speed: None,
                 description: None,
                 recognised: events::Recognised::default(),
             })])
@@ -4654,6 +4661,7 @@ mod tests {
                 best_ms: T0,
                 area: events::Area::default(),
                 zones: vec![],
+                speed: None,
                 description: None,
                 recognised: events::Recognised::default(),
             };

@@ -800,6 +800,7 @@ mod tests {
             best_ms: 4_000,
             area: point(0, 0.3, 0.2).area,
             zones: vec![],
+            speed: None,
             description: None,
             recognised: events::Recognised::default(),
         }

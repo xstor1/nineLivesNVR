@@ -9,7 +9,7 @@ export const AT_ONCE = 500;
 /** Enough for months, and small enough for a phone. */
 export const MOST = 10_000;
 
-const HEAD = ["Start", "End", "Seconds", "Camera", "What", "Name", "Number plate", "Zones", "Description", "Link"];
+const HEAD = ["Start", "End", "Seconds", "Camera", "What", "Name", "Number plate", "Zones", "km/h", "Description", "Link"];
 
 /** Spreadsheets divide columns by a semicolon where numbers are written with a comma. */
 export const divider = (language?: string): string => (new Intl.NumberFormat(language).format(1.5).includes(",") ? ";" : ",");
@@ -33,6 +33,7 @@ export function table(events: Found[], titles: ReadonlyMap<string, string>, page
     e.recognised.name ?? e.recognised.plate_name ?? "",
     e.recognised.plate ?? "",
     [...new Set(e.zones)].join(", "),
+    e.speed ? Math.round(e.speed.kmh) : "",
     e.description?.text ?? "",
     page + eventLink(e),
   ]);

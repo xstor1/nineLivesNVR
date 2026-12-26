@@ -521,6 +521,11 @@ title, and one that was lost during the trial was told with its gap, then as not
 164,000 entries for the 16 real cameras there, took a small script 0.8 seconds. The choice of the language model was tried with an imitated one.
 **Not tested:** a real phone, and a summary of a whole day.
 
+### Speed in zones
+
+On 26 December 2026 zones learned to measure how fast vehicles drive (ADR 0027). A simulated camera five metres above a road was used in the tests: without trembling the speed is
+right within 0.2 km/h from 10 to 90 km/h, with boxes that tremble by 3 % of their size within 10 % from 20 to 70 km/h. **Not tested:** a real car with a known speed.
+
 ### Prometheus and Grafana
 
 On 25 December 2026 an overview and alerts were added in `monitoring`. `testbed/monitoring.py` lets a real Grafana (13.4.1) take the overview on GitHub's
