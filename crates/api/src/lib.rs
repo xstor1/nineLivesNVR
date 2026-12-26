@@ -669,9 +669,10 @@ async fn cameras(
         })
     });
     let records = now_ms() - recorder.heartbeat_ms < HEARTBEAT_MS;
-    let recorded = seen
-        .iter()
-        .filter(|s| records && s.status.state == index::State::Recording);
+    // Pictures that arrive but cannot be written are no recording.
+    let recorded = seen.iter().filter(|s| {
+        records && s.status.state == index::State::Recording && s.status.error.is_none()
+    });
     let recorded = recorded.count();
     let cameras: Vec<_> = known
         .iter()
@@ -2010,13 +2011,14 @@ mod tests {
     async fn it_is_told_how_many_cameras_are_recorded() {
         let f = Fixture::new("");
         let mut index = Index::open(&f.app.config().storage.recorder_db()).unwrap();
-        let mut told = async |state, heartbeat_ms| {
+        let mut told = async |state, heartbeat_ms, error: Option<&str>| {
             let recorder = index::RecorderStatus {
                 heartbeat_ms,
                 ..Default::default()
             };
             let camera = index::CameraStatus {
                 state,
+                error: error.map(str::to_owned),
                 ..Default::default()
             };
             // One that was removed from the settings does not count.
@@ -2027,10 +2029,13 @@ mod tests {
             body["recorded"].clone()
         };
         use index::State::{Recording, Waiting};
-        assert_eq!(told(Recording, now_ms()).await, 1);
-        assert_eq!(told(Waiting, now_ms()).await, 0);
+        assert_eq!(told(Recording, now_ms(), None).await, 1);
+        let full = Some("cannot write the recording: the disk is full");
+        assert_eq!(told(Recording, now_ms(), full).await, 0);
+        assert_eq!(told(Waiting, now_ms(), None).await, 0);
         // What a recorder said that has died is not true any more.
-        assert_eq!(told(Recording, now_ms() - 2 * HEARTBEAT_MS).await, 0);
+        let long_ago = now_ms() - 2 * HEARTBEAT_MS;
+        assert_eq!(told(Recording, long_ago, None).await, 0);
     }
 
     #[tokio::test]
