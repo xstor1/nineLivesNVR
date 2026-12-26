@@ -69,7 +69,8 @@ Installed with Docker Compose only, or want to go back to an older version: [doc
   there is space, and those with events can stay longer.
 - **Finds people, cars, trucks, buses, bicycles, motorcycles, dogs and cats**, in zones and with ignored areas you draw
   on the picture. Birds, horses, cows, sheep and bears can be switched on.
-- **Estimates how fast cars drive** through a zone of which you have measured two sides, and tells you about whoever is too fast.
+- **Estimates how fast cars drive** through a zone, and tells you about whoever is too fast. The zone can have any shape: measure one
+  rectangle on the ground, such as a parking space, and mark it in the picture.
 - **Searches by a description**, such as "person with a red backpack", in English, or for what looks like an event or
   like anything you draw around. Say what is the same, and see where it was and when. People are compared by their
   figure as well, which works without a face but is still rough.
@@ -89,6 +90,8 @@ Installed with Docker Compose only, or want to go back to an older version: [doc
   cameras by itself and a ready-made automation sends you the picture. Other things at home than away, if you like: it notices when the last phone has left the Wi-Fi. Only who
   comes in, and not who goes out. A new rule is tried on the last week first, so you know how often it would ring. Or one message
   a day with what happened and whether everything was recorded.
+- **Raises an alarm** on your phone when somebody is inside while nobody is at home: for a group of cameras, with the highest priority of ntfy.
+  It is a message and no alarm system: without internet or power it does not come.
 - **Tells you when it does not work itself:** a camera that is not recorded, was covered or turned, detection that has stopped, a disk
   that reports errors. If the whole computer is gone, an outside service can notice, such as [healthchecks.io](https://healthchecks.io).
 - **Plays back with a time bar** that shows pictures while you move over it, up to eight times faster, and shows what the
