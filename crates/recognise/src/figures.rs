@@ -51,11 +51,11 @@ impl Figures {
     }
 }
 
-fn unit(mut numbers: Vec<f32>) -> Result<Vec<f32>> {
+pub(crate) fn unit(mut numbers: Vec<f32>) -> Result<Vec<f32>> {
     let length = numbers.iter().map(|n| n * n).sum::<f32>().sqrt();
     ensure!(
         length.is_finite() && length > 1e-6,
-        "the model for people gave no usable numbers"
+        "a model gave no usable numbers"
     );
     numbers.iter_mut().for_each(|n| *n /= length);
     Ok(numbers)

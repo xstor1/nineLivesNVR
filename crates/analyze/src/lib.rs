@@ -301,7 +301,7 @@ pub async fn run(config: Config, watch: Watch, every_picture: bool) -> Result<()
                 // Similar events are part of searching.
                 let figures = learn::wanted(&config.search)
                     && recognise::Figures::exist(&config.recognise.model);
-                if config.recognise.plates || config.recognise.faces || figures {
+                if config.recognise.any() || figures {
                     let observer = Observer {
                         path: config.storage.events_db(),
                         known: config.storage.known_db(),

@@ -85,6 +85,7 @@ others has to follow the terms of NVIDIA for redistribution.
 | [YuNet](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet) | MIT | WIDER FACE, according to [its training program](https://github.com/ShiqiYu/libfacedetection.train) |
 | [SFace](https://github.com/opencv/opencv_zoo/tree/main/models/face_recognition_sface) | Apache-2.0 | [the paper](https://arxiv.org/abs/2205.12010) names CASIA-WebFace, VGGFace2 and MS-Celeb-1M; which of them this file comes from is not stated |
 | [Youtu ReID](https://github.com/opencv/opencv_zoo/tree/main/models/person_reid_youtureid) by Tencent | Apache-2.0 | not published |
+| [DINOv2-small for animals](https://huggingface.co/AvitoTech/DINO-v2-small-for-animal-identification) by AvitoTech, from [DINOv2](https://github.com/facebookresearch/dinov2) of Meta | Apache-2.0 | its page names PetFace, which is a set for research, Dogs-World, LCW and pictures collected from the web |
 | [Qwen3-VL-4B](https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct-GGUF), only if chosen when the image is built, with 4 bits by its authors | Apache-2.0 | not published in detail |
 | [Qwen3.5-2B](https://huggingface.co/Qwen/Qwen3.5-2B), [quantised](https://huggingface.co/unsloth/Qwen3.5-2B-GGUF) to 4 bits by Unsloth | Apache-2.0 | not published in detail |
 

@@ -5,7 +5,7 @@ settings for those who prefer a file. What the page saves replaces the same part
 [what is where](by-hand.md#what-is-where).
 
 [Finding your way](#finding-your-way) · [Cameras](#cameras) · [Recordings](#recordings) · [Detection](#detection) · [Searching](#searching) ·
-[Descriptions](#descriptions) · [Models for your card](#models-for-your-card) · [Number plates and faces](#number-plates-and-faces) ·
+[Descriptions](#descriptions) · [Models for your card](#models-for-your-card) · [Number plates and faces](#number-plates-and-faces) · [Cats and dogs](#cats-and-dogs) ·
 [Messages](#messages-to-your-phone) · [Home Assistant and MQTT](#home-assistant-and-mqtt) · [Measurements](#measurements) ·
 [When something does not work](#when-something-does-not-work)
 
@@ -211,6 +211,19 @@ computer, and only people you add on the page *People* get a name.
 - Blurred faces are not offered under "Faces without a name". They are in the events, with the filter "Unknown faces".
 - What was measured ([first](reports/2026-12-23-plates-and-faces.md), [then](reports/2026-12-24-names-for-faces.md)): on cameras most faces stay without a name, and a
   stranger can get the name of somebody else. Do not rely on it for security.
+
+### Cats and dogs
+
+Switch on *Cats and dogs* in *Settings → Detection*. From then on, each cat and dog that comes close enough appears on the page *Pets* (or *People and
+pets*). Press one and say which it is. The name then stands in events, filters and messages, as with people.
+
+- Name at least two animals if you have two. With one name only, the program is more careful and leaves more without a name.
+- Three to five pictures of each are good, from different sides and cameras. At first many ask for a name, then fewer.
+- *Edit* shows where a name was given lately. Press a picture if it is another one, and it learns from that. The same helps with people.
+- A strange cat stays without a name. Delete it with the cross if you do not want to see it.
+- It should be at least 120 pixels high and wide in the recording to be offered. Behind another animal it is left out.
+- If the detection takes your cat for a dog, it still gets its name.
+- Similar cats will be mixed up sometimes. [What was measured](reports/2026-12-26-cats-and-dogs.md), and what not.
 
 ## Messages to your phone
 

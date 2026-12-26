@@ -48,12 +48,18 @@ const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (event, start_ms)
     ) WITHOUT ROWID;
 ",
+    "
+    -- A cat or a dog.
+    ALTER TABLE person ADD COLUMN pet INTEGER NOT NULL DEFAULT 0;
+",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Person {
     pub id: i64,
     pub name: String,
+    /// Not a person, but a cat or a dog.
+    pub pet: bool,
     /// Numbers of the pictures.
     pub pictures: Vec<i64>,
 }
@@ -104,14 +110,24 @@ impl People {
             .pragma_query_value(None, "data_version", |r| r.get(0))
     }
 
+    /// What to read for the kind. A file from before knows only people until something is
+    /// written to it.
+    fn pet(&self) -> Result<&'static str> {
+        let there = "SELECT EXISTS (SELECT 1 FROM pragma_table_info('person') \
+                     WHERE name = 'pet')";
+        let there = self.conn.query_row(there, [], |r| r.get(0))?;
+        Ok(if there { "pet" } else { "0" })
+    }
+
     pub fn list(&self) -> Result<Vec<Person>> {
-        let mut statement = self
-            .conn
-            .prepare_cached("SELECT id, name FROM person ORDER BY name COLLATE NOCASE")?;
+        let pet = self.pet()?;
+        let sql = format!("SELECT id, name, {pet} FROM person ORDER BY name COLLATE NOCASE");
+        let mut statement = self.conn.prepare_cached(&sql)?;
         let people = statement.query_map([], |r| {
             Ok(Person {
                 id: r.get(0)?,
                 name: r.get(1)?,
+                pet: r.get(2)?,
                 pictures: Vec::new(),
             })
         })?;
@@ -125,11 +141,15 @@ impl People {
         Ok(people)
     }
 
-    /// Gives back the person with this name, a new one if there is none.
-    pub fn add(&mut self, name: &str) -> Result<i64> {
+    /// Gives back the person or the animal with this name, a new one if there is none. `None`
+    /// if a person has the name that an animal should get, or the other way round.
+    pub fn add(&mut self, name: &str, pet: bool) -> Result<Option<i64>> {
         let tx = self.conn.transaction()?;
-        tx.execute("INSERT OR IGNORE INTO person (name) VALUES (?)", [name])?;
-        let id = tx.query_row("SELECT id FROM person WHERE name = ?", [name], |r| r.get(0))?;
+        let sql = "INSERT OR IGNORE INTO person (name, pet) VALUES (?, ?)";
+        tx.execute(sql, params![name, pet])?;
+        let sql = "SELECT id FROM person WHERE name = ? AND pet = ?";
+        let id = tx.query_row(sql, params![name, pet], |r| r.get(0));
+        let id = id.optional()?;
         tx.commit()?;
         Ok(id)
     }
@@ -178,10 +198,16 @@ impl People {
         self.conn.query_row(sql, [id], |r| r.get(0)).optional()
     }
 
-    /// Number, person and file of all pictures.
-    pub fn pictures(&self) -> Result<Vec<(i64, i64, Vec<u8>)>> {
+    /// Number, person and file of all pictures of people, or of animals.
+    pub fn pictures(&self, pets: bool) -> Result<Vec<(i64, i64, Vec<u8>)>> {
+        let pet = self.pet()?;
+        let sql = format!(
+            "SELECT picture.id, person, jpeg FROM picture JOIN person ON person.id = person \
+             WHERE {pet} = {} ORDER BY picture.id",
+            u8::from(pets)
+        );
         self.conn
-            .prepare_cached("SELECT id, person, jpeg FROM picture ORDER BY id")?
+            .prepare_cached(&sql)?
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
             .collect()
     }
@@ -306,16 +332,47 @@ mod tests {
     }
 
     #[test]
+    fn animals_are_kept_apart_from_people() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("known.db");
+        // A file of an earlier version, which the analysis reads before anything is written.
+        let before = index::open(&path, &MIGRATIONS[..3]).unwrap();
+        before
+            .execute("INSERT INTO person (name) VALUES ('Anna')", [])
+            .unwrap();
+        before
+            .execute("INSERT INTO picture (person, jpeg) VALUES (1, x'01')", [])
+            .unwrap();
+        drop(before);
+        let reader = People::open_read_only(&path).unwrap();
+        assert!(!reader.list().unwrap()[0].pet);
+        assert_eq!(reader.pictures(false).unwrap().len(), 1);
+        assert!(reader.pictures(true).unwrap().is_empty());
+
+        let mut people = People::open(&path).unwrap();
+        let tom = people.add("Tom", true).unwrap().unwrap();
+        assert_eq!(people.add("tom", true).unwrap(), Some(tom));
+        // One name would stand for two.
+        assert_eq!(people.add("Tom", false).unwrap(), None);
+        assert_eq!(people.add("Anna", true).unwrap(), None);
+        people.add_picture(tom, &[2]).unwrap();
+        let list = reader.list().unwrap();
+        assert_eq!((list[0].pet, list[1].pet), (false, true));
+        assert_eq!(reader.pictures(true).unwrap(), [(2, tom, vec![2])]);
+        assert_eq!(reader.pictures(false).unwrap(), [(1, 1, vec![1])]);
+    }
+
+    #[test]
     fn people_and_their_pictures_belong_together() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("known.db");
         let mut people = People::open(&path).unwrap();
         let reader = People::open_read_only(&path).unwrap();
         let before = reader.version().unwrap();
-        let anna = people.add("Anna").unwrap();
+        let anna = people.add("Anna", false).unwrap().unwrap();
         assert_ne!(reader.version().unwrap(), before);
-        assert_eq!(people.add("anna").unwrap(), anna);
-        let ben = people.add("Ben").unwrap();
+        assert_eq!(people.add("anna", false).unwrap().unwrap(), anna);
+        let ben = people.add("Ben", false).unwrap().unwrap();
         assert!(people.rename(ben, "ANNA").is_err());
         assert!(people.rename(ben, "Benjamin").unwrap());
         assert!(!people.rename(99, "Nobody").unwrap());
@@ -333,12 +390,12 @@ mod tests {
         let newest = *list[0].pictures.last().unwrap();
         assert_eq!(reader.picture(newest).unwrap(), Some(vec![31]));
         assert!(people.remove_picture(newest).unwrap());
-        assert_eq!(reader.pictures().unwrap().len(), 29);
+        assert_eq!(reader.pictures(false).unwrap().len(), 29);
 
         // Nothing of a person stays, and the number is not used again.
         assert!(people.remove(anna).unwrap() && !people.remove(anna).unwrap());
-        assert!(reader.pictures().unwrap().is_empty());
-        assert!(people.add("Cyril").unwrap() > ben);
+        assert!(reader.pictures(false).unwrap().is_empty());
+        assert!(people.add("Cyril", false).unwrap().unwrap() > ben);
     }
 
     #[test]
@@ -346,9 +403,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("known.db");
         let mut people = People::open(&path).unwrap();
-        let (anna, ben) = (people.add("Anna").unwrap(), people.add("Ben").unwrap());
+        let (anna, ben) = (
+            people.add("Anna", false).unwrap().unwrap(),
+            people.add("Ben", false).unwrap().unwrap(),
+        );
         let whose = |people: &People| -> Vec<_> {
-            let list = people.pictures().unwrap().into_iter();
+            let list = people.pictures(false).unwrap().into_iter();
             list.map(|(_, person, jpeg)| (person, jpeg[0])).collect()
         };
         for (person, picture) in [(anna, 1), (anna, 2), (anna, 1), (ben, 2)] {
@@ -361,7 +421,8 @@ mod tests {
 
         // Copies from before are gone after the update.
         let copies = "INSERT INTO picture (person, jpeg) SELECT person, jpeg FROM picture; \
-                      DROP TABLE refused; PRAGMA user_version = 1;";
+                      DROP TABLE refused; ALTER TABLE person DROP COLUMN pet; \
+                      PRAGMA user_version = 1;";
         people.conn.execute_batch(copies).unwrap();
         assert_eq!(whose(&people).len(), 4);
         drop(people);
@@ -374,7 +435,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("known.db");
         let mut people = People::open(&path).unwrap();
-        let anna = people.add("Anna").unwrap();
+        let anna = people.add("Anna", false).unwrap().unwrap();
         people.refuse(1, 0).unwrap();
         people.refuse(1, 0).unwrap();
         assert_eq!(people.refused().unwrap(), HashSet::from([(1, 0)]));
@@ -386,7 +447,8 @@ mod tests {
         assert_eq!(seen, [(false, None), (true, Some("Anna".into()))]);
 
         // A file of an older version that nobody has written to since.
-        let old = "DROP TABLE refused; PRAGMA user_version = 2;";
+        let old = "DROP TABLE refused; ALTER TABLE person DROP COLUMN pet; \
+                   PRAGMA user_version = 2;";
         people.conn.execute_batch(old).unwrap();
         let reader = People::open_read_only(&path).unwrap();
         assert!(reader.refused().unwrap().is_empty());
@@ -398,7 +460,7 @@ mod tests {
     fn events_get_names() {
         let dir = tempfile::tempdir().unwrap();
         let mut people = People::open(&dir.path().join("known.db")).unwrap();
-        let anna = people.add("Anna").unwrap();
+        let anna = people.add("Anna", false).unwrap().unwrap();
         people.name_plate("1ab o234", "Our car").unwrap();
         people.name_plate("1AB 0234", "Our new car").unwrap();
         assert_eq!(people.plates().unwrap().len(), 1);

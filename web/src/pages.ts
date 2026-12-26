@@ -2,12 +2,13 @@
 
 import type { Overview } from "./api.ts";
 import type { Entry } from "./finder.ts";
+import { titleOf } from "./people.ts";
 
 export type Item = [name: string, title: string, words: string];
 
 export const SETTINGS = [
   ["recordings", "Recordings", "days keep delete disk copy backup nas webdav"],
-  ["detection", "Detection", "objects faces plates sure"],
+  ["detection", "Detection", "objects faces plates pets cats dogs sure"],
   ["search", "Search and descriptions", "language model llm"],
   ["notifications", "Notifications", "messages phone ntfy mqtt home assistant"],
   ["people", "Accounts", "users login password keys programs api token"],
@@ -23,15 +24,13 @@ export const forEverybody = (part: string): boolean => part === "login" || part 
 /** Where one looks, and where one sets something up. Only what there is on this installation. */
 export function menuOf({ analyzer, exports }: Overview, watches: boolean, limited: boolean): { look: Item[]; setup: Item[] } {
   const detected = Boolean(analyzer?.seen_ms);
-  const [faces, plates] = [analyzer?.faces ?? false, analyzer?.plates ?? false];
-  const people = faces && plates ? "People and plates" : plates ? "Number plates" : "People";
   const some = (list: (Item | false)[]) => list.filter((i) => i !== false);
   return {
     look: some([
       ["home", "Cameras", "live all"],
       detected && ["events", "Events", "people cars animals"],
       detected && ["activity", "Activity", "hours chart"],
-      (faces || plates) && ["people", people, "faces names cars"],
+      analyzer !== null && (analyzer.faces || analyzer.pets || analyzer.plates) === true && ["people", titleOf(analyzer), "faces names cars cats dogs"],
       ["bookmarks", "Bookmarks", "marked moments doorbell alarm"],
       exports && ["exports", "Exports", "saved videos downloads"],
     ]),

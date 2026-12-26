@@ -53,7 +53,8 @@ export const nameOf = (e: Found): string =>
 /** Everybody who was recognised during a visit, or what it was. Who comes along with somebody known is not hidden. */
 export function namesOf({ events, best }: Visit): string {
   const known = events.toReversed().flatMap((e) => e.recognised.name ?? e.recognised.plate_name ?? []);
-  if (known.length && events.some((e) => e.recognised.face && !e.recognised.name)) known.push("unknown face");
+  const strange = known.length ? events.filter((e) => e.recognised.face && !e.recognised.name) : [];
+  known.push(...strange.map((e) => (e.object === "person" ? "unknown face" : `unknown ${OBJECTS[e.object][0].toLowerCase()}`)));
   return [...new Set(known)].join(", ") || nameOf(best);
 }
 /** Number plates of a visit that have no name. */
@@ -99,7 +100,7 @@ export interface Choice {
   spot?: string;
   /** Without events the language model doubts. */
   sure?: boolean;
-  /** Number of a known person, or "unknown" for faces without a name. */
+  /** Number of a known person, or "unknown" for faces, cats and dogs without a name. */
   person?: string;
   /** Part of a number plate. */
   plate?: string;

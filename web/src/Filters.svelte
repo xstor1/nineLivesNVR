@@ -47,11 +47,12 @@
     return same ?? `${choice.cameras.length} cameras`;
   });
   const faces = $derived(overview.analyzer?.faces ?? false);
+  const pets = $derived(overview.analyzer?.pets ?? false);
   const plates = $derived(overview.analyzer?.plates ?? false);
   const speeds = $derived(overview.cameras.some((c) => c.detect?.speeds));
   let people = $state.raw<Person[]>([]);
   $effect(() => {
-    if (faces || choice.person) getKnown().then((k) => (people = k.people), () => {});
+    if (faces || pets || choice.person) getKnown().then((k) => (people = k.people), () => {});
   });
   const cut = $derived(cutTo(choice));
   const timed = $derived(choice.day !== undefined || choice.hours !== undefined || choice.during !== undefined);
@@ -252,16 +253,16 @@
         {/each}
       </select>
     {/if}
-    {#if faces || choice.person}
+    {#if faces || pets || choice.person}
       <select
         class={["button", choice.person && "main"]}
-        aria-label="Person"
+        aria-label="Who it was"
         value={choice.person ?? ""}
         onchange={(e) => choose({ person: e.currentTarget.value || undefined })}
       >
         <option value="">Anybody</option>
         {#each people as p (p.id)}<option value={String(p.id)}>{p.name}</option>{/each}
-        <option value="unknown">Unknown faces</option>
+        <option value="unknown">{pets && faces ? "Unknown faces and pets" : pets ? "Unknown pets" : "Unknown faces"}</option>
       </select>
     {/if}
     {#if plates || choice.plate}

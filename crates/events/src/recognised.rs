@@ -17,7 +17,7 @@ const LONG_MS: i64 = 86_400_000;
 /// What was recognised in an event.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub struct Recognised {
-    /// There is a picture of a face.
+    /// There is a picture of a face, or of a cat or a dog.
     pub face: bool,
     /// Number of the person in [`crate::People`], if the face is known.
     pub person: Option<i64>,
@@ -27,9 +27,10 @@ pub struct Recognised {
     pub plate_name: Option<String>,
 }
 
-/// Only such faces are shown to somebody who gives names.
+/// Only such faces and animals are shown to somebody who gives names.
 pub const CLEAR: f32 = 1.0;
 
+/// The face of a person, or a cat or a dog as a whole.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FaceSeen {
     pub time_ms: i64,
@@ -235,13 +236,19 @@ impl Events {
         self.conn.query_row(sql, [event], read).optional()
     }
 
-    /// Notes that the event was looked at. What was not found leaves everything as it is.
-    pub fn looked(&mut self, event: i64, look: &Look) -> Result<()> {
+    /// Notes that the event was looked at, and as what. What was not found leaves
+    /// everything as it is.
+    pub fn looked(&mut self, event: i64, was: Option<Object>, look: &Look) -> Result<()> {
         // It reads first. Without this another writer in between would make it fail.
         let tx = self.conn.transaction_with_behavior(Immediate)?;
         // It may have been deleted in the meantime.
-        let there = "SELECT EXISTS (SELECT 1 FROM event WHERE id = ?)";
-        if !tx.query_row(there, [event], |r| r.get(0))? {
+        let sql = "SELECT object IN ('cat', 'dog') FROM event WHERE id = ?";
+        let pet = tx.query_row(sql, [event], |r| r.get(0)).optional()?;
+        let Some(pet): Option<bool> = pet else {
+            return Ok(());
+        };
+        // Or it has turned out to be a cat, and is looked at again as one.
+        if was.is_some_and(|o| Object::PETS.contains(&o) != pet) {
             return Ok(());
         }
         let moments = serde_json::to_string(&look.moments).unwrap_or_else(|_| "[]".into());
@@ -273,16 +280,22 @@ impl Events {
         tx.commit()
     }
 
-    /// Decides again who all the faces belong to, from their numbers and their
-    /// quality. Returns how many changed.
-    pub fn who_is_who(&mut self, who: impl Fn(&[f32], f32) -> (Option<i64>, f32)) -> Result<usize> {
+    /// Decides again who all the faces belong to, either those of cats and dogs or all
+    /// others, from their numbers and their quality. Returns how many changed.
+    pub fn who_is_who(
+        &mut self,
+        pets: bool,
+        who: impl Fn(&[f32], f32) -> (Option<i64>, f32),
+    ) -> Result<usize> {
         // Comparing takes a while, so nobody has to wait for it.
         let mut changed = Vec::new();
         {
-            let mut statement = self
-                .conn
-                .prepare("SELECT event, vector, person, quality FROM face")?;
-            let mut rows = statement.query([])?;
+            // A person that turned out to be a car keeps the face.
+            let mut statement = self.conn.prepare(
+                "SELECT event, vector, person, quality FROM face \
+                 JOIN event ON event.id = event WHERE (object IN ('cat', 'dog')) = ?",
+            )?;
+            let mut rows = statement.query([pets])?;
             while let Some(row) = rows.next()? {
                 let vector: Vec<u8> = row.get(1)?;
                 let before: Option<i64> = row.get(2)?;
@@ -381,19 +394,19 @@ mod tests {
         // The person has only just appeared, and the first car is history.
         assert_eq!(next(&events, 1000, 4000), Some((2, false)));
         events
-            .looked(2, &look(false, None, Some(plate("1AB2345"))))
+            .looked(2, None, &look(false, None, Some(plate("1AB2345"))))
             .unwrap();
         assert_eq!(next(&events, 1000, 4000), None);
         assert_eq!(next(&events, 0, 4000), Some((1, true)));
         assert_eq!(next(&events, 1000, 4001), Some((4, false)));
         events
-            .looked(4, &look(false, Some(face([1.0, 0.0])), None))
+            .looked(4, None, &look(false, Some(face([1.0, 0.0])), None))
             .unwrap();
         // The car leaves days later.
         events.apply(&[seen(2, car, Some(90_000))]).unwrap();
         assert_eq!(next(&events, 80_000, 90_000), None);
         assert_eq!(next(&events, 80_000, 90_001), Some((2, true)));
-        events.looked(2, &look(true, None, None)).unwrap();
+        events.looked(2, None, &look(true, None, None)).unwrap();
         assert_eq!(next(&events, 80_000, 99_000), None);
         // What was found before stays, also when the event is stored again.
         let car = events.get(2).unwrap().unwrap().recognised;
@@ -409,7 +422,7 @@ mod tests {
 
         // An event that is gone does not come back.
         events
-            .looked(9, &look(true, Some(face([1.0, 0.0])), None))
+            .looked(9, None, &look(true, Some(face([1.0, 0.0])), None))
             .unwrap();
         assert_eq!(events.face(9).unwrap(), None);
         events.forget_before(i64::MAX, 9).unwrap();
@@ -433,7 +446,7 @@ mod tests {
             moments: vec![1000, 1500],
             ..look(true, Some(face([1.0, 0.0])), None)
         };
-        events.looked(1, &first).unwrap();
+        events.looked(1, None, &first).unwrap();
         assert_eq!(events.unlooked_count(&person, 0, 1000).unwrap(), 0);
         assert_eq!(events.looked_at(1).unwrap(), [1000, 1500]);
         assert_eq!(events.looked_at(2).unwrap(), [0; 0]);
@@ -454,7 +467,7 @@ mod tests {
         let mut store = Events::open(&path).unwrap();
         events.apply(&[seen(1, Object::Person, None)]).unwrap();
         let found = look(false, Some(face([1.0, 0.0])), None);
-        events.looked(1, &found).unwrap();
+        events.looked(1, None, &found).unwrap();
         // The store writes while the faces are being compared.
         let store = std::cell::RefCell::new(&mut store);
         let who = |_: &[f32], _: f32| {
@@ -462,7 +475,7 @@ mod tests {
             store.borrow_mut().apply(&[event]).unwrap();
             (Some(7), 0.9)
         };
-        assert_eq!(events.who_is_who(who).unwrap(), 1);
+        assert_eq!(events.who_is_who(false, who).unwrap(), 1);
         assert_eq!(events.face(1).unwrap().unwrap().person, Some(7));
     }
 
@@ -517,24 +530,96 @@ mod tests {
     }
 
     #[test]
+    fn a_cat_that_was_taken_for_a_person_is_looked_at_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut events = Events::open(&dir.path().join("events.db")).unwrap();
+        let seen_well = |numbers| Look {
+            moments: vec![5],
+            ..look(true, Some(face(numbers)), None)
+        };
+        let changes = [1, 2].map(|i| seen(i, Object::Person, Some(9)));
+        events.apply(&changes).unwrap();
+        for id in [1, 2] {
+            events.looked(id, None, &seen_well([1.0, 0.0])).unwrap();
+        }
+        let left = |events: &Events, id| {
+            let looks = !events.looked_at(id).unwrap().is_empty();
+            (events.face(id).unwrap().is_some(), looks)
+        };
+        assert_eq!(left(&events, 1), (true, true));
+        // Nothing changes, and then the kind does.
+        events.apply(&[seen(2, Object::Person, Some(9))]).unwrap();
+        events.apply(&[seen(1, Object::Cat, Some(9))]).unwrap();
+        assert_eq!(left(&events, 1), (false, false));
+        assert_eq!(left(&events, 2), (true, true));
+        // Of a cat and a dog the same is looked at.
+        events.looked(1, None, &seen_well([0.0, 1.0])).unwrap();
+        events.apply(&[seen(1, Object::Dog, Some(9))]).unwrap();
+        assert_eq!(left(&events, 1), (true, true));
+        // Faces of people and animals are never compared.
+        let tom = |_: &[f32], _| (Some(7), 0.9);
+        assert_eq!(events.who_is_who(true, tom).unwrap(), 1);
+        assert_eq!(events.face(2).unwrap().unwrap().person, None);
+        // Whatever is no animal belongs to people.
+        events.apply(&[seen(2, Object::Car, Some(9))]).unwrap();
+        assert_eq!(events.who_is_who(false, tom).unwrap(), 1);
+        assert_eq!(events.face(2).unwrap().unwrap().person, Some(7));
+
+        // It is corrected while somebody looks for a face.
+        events.apply(&[seen(3, Object::Person, Some(9))]).unwrap();
+        events.apply(&[seen(3, Object::Cat, Some(9))]).unwrap();
+        let late = seen_well([1.0, 0.0]);
+        events.looked(3, Some(Object::Person), &late).unwrap();
+        assert_eq!(left(&events, 3), (false, false));
+        events.looked(3, Some(Object::Dog), &late).unwrap();
+        assert_eq!(left(&events, 3), (true, true));
+    }
+
+    #[test]
+    fn faces_that_an_older_version_found_on_cats_are_forgotten() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("events.db");
+        let mut events = Events::open(&path).unwrap();
+        let changes = [(1, Object::Cat), (2, Object::Person), (3, Object::Car)];
+        let changes = changes.map(|(id, object)| seen(id, object, Some(9)));
+        events.apply(&changes).unwrap();
+        for id in 1..=3 {
+            let found = look(true, Some(face([1.0, 0.0])), Some(plate("1AB2345")));
+            events.looked(id, None, &found).unwrap();
+        }
+        let sql = "SELECT user_version FROM pragma_user_version";
+        let version: i64 = events.conn.query_row(sql, [], |r| r.get(0)).unwrap();
+        let older = version - 1;
+        let back = format!("DROP TRIGGER other_look; PRAGMA user_version = {older};");
+        events.conn.execute_batch(&back).unwrap();
+        drop(events);
+        let events = Events::open(&path).unwrap();
+        let left = [1, 2, 3].map(|id| events.face(id).unwrap().is_some());
+        assert_eq!(left, [false, true, true]);
+        let sql = "SELECT count(*) FROM plate";
+        let plates: i64 = events.conn.query_row(sql, [], |r| r.get(0)).unwrap();
+        assert_eq!(plates, 3);
+    }
+
+    #[test]
     fn events_are_found_by_people_and_plates() {
         let dir = tempfile::tempdir().unwrap();
         let mut events = Events::open(&dir.path().join("events.db")).unwrap();
         let changes: Vec<_> = (1..=4).map(|i| seen(i, Object::Person, Some(9))).collect();
         events.apply(&changes).unwrap();
         events
-            .looked(1, &look(true, Some(face([1.0, 0.0])), None))
+            .looked(1, None, &look(true, Some(face([1.0, 0.0])), None))
             .unwrap();
         events
-            .looked(2, &look(true, Some(face([0.0, 1.0])), None))
+            .looked(2, None, &look(true, Some(face([0.0, 1.0])), None))
             .unwrap();
         events
-            .looked(3, &look(true, None, Some(plate("5O1 23I"))))
+            .looked(3, None, &look(true, None, Some(plate("5O1 23I"))))
             .unwrap();
         // Somebody is given a name.
         let anna = |v: &[f32]| (v[0] > 0.5).then_some(7);
-        assert_eq!(events.who_is_who(|v, _| (anna(v), v[0])).unwrap(), 1);
-        assert_eq!(events.who_is_who(|v, _| (anna(v), v[0])).unwrap(), 0);
+        assert_eq!(events.who_is_who(false, |v, _| (anna(v), v[0])).unwrap(), 1);
+        assert_eq!(events.who_is_who(false, |v, _| (anna(v), v[0])).unwrap(), 0);
         let ids = |change: &dyn Fn(&mut Filter)| {
             let mut filter = Filter {
                 limit: 9,
@@ -555,7 +640,9 @@ mod tests {
             ..face([0.0, 1.0])
         };
         let mut store = Events::open(&dir.path().join("events.db")).unwrap();
-        store.looked(2, &look(true, Some(sharp), None)).unwrap();
+        store
+            .looked(2, None, &look(true, Some(sharp), None))
+            .unwrap();
         assert_eq!(ids(&clear), [2]);
         assert_eq!(
             ids(&|f| {
@@ -581,9 +668,11 @@ mod tests {
             jpeg: vec![7, 7],
             ..face([0.0, 1.0])
         };
-        events.looked(1, &look(true, Some(old), None)).unwrap();
         events
-            .looked(2, &look(true, Some(face([1.0, 0.0])), None))
+            .looked(1, None, &look(true, Some(old), None))
+            .unwrap();
+        events
+            .looked(2, None, &look(true, Some(face([1.0, 0.0])), None))
             .unwrap();
         assert_eq!(events.unmeasured().unwrap(), [1]);
         events.measured(1, 1.5).unwrap();

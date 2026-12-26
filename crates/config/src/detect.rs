@@ -53,6 +53,9 @@ impl Object {
         Self::Cat,
     ];
 
+    /// Those that people live with and give a name.
+    pub const PETS: [Self; 2] = [Self::Cat, Self::Dog];
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Person => "person",
@@ -217,7 +220,7 @@ pub struct CameraDetect {
     pub zones: Vec<Zone>,
     /// Events are made only by objects that were in one of the zones.
     pub only_zones: bool,
-    /// Number plates and faces, if they are looked for at all.
+    /// Number plates, faces, cats and dogs, if they are looked for at all.
     pub recognise: bool,
     /// Whether somebody wants to know when the camera is covered or turned.
     pub watch_view: bool,

@@ -562,6 +562,13 @@
         </div>
         <div class="title">
           <div>
+            <h2>Cats and dogs</h2>
+            <p class="small mute">Says which one it was, for those you name on the page Pets. Similar cats can be mixed up. Nothing leaves this server.</p>
+          </div>
+          <Switch on={form.pets} label="Cats and dogs" onchange={(on) => form && (form.pets = on)} />
+        </div>
+        <div class="title">
+          <div>
             <h2>Number plates</h2>
             <p class="small mute">Reads the plates of cars, trucks, buses and motorcycles, so that events can be found by them.</p>
           </div>

@@ -319,7 +319,7 @@ fn look(
     rules: &mut Rules,
 ) -> index::Result<Found> {
     let now = now_ms();
-    let wanted = config.recognise.faces || config.recognise.plates;
+    let wanted = config.recognise.any();
     let names = config.storage.known_db();
     // Without names it is still worth telling.
     let people = (wanted && names.exists())
@@ -514,7 +514,7 @@ mod tests {
             face: Some(face),
             ..Look::default()
         };
-        db.looked(1, &seen).unwrap();
+        db.looked(1, None, &seen).unwrap();
         let found = look(&db, &config, &mode, &mut follower, &mut rules).unwrap();
         assert_eq!((found.news.len(), found.messages.len()), (1, 1));
         assert!(found.news[0].event.recognised.face);

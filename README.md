@@ -77,6 +77,7 @@ Installed with Docker Compose only, or want to go back to an older version: [doc
 - **Reads number plates and recognises people** you have added. Both are off until you switch them on. A blurred face, or
   one on a television, can be deleted. Recognising people is still weak: in one home a third of the faces has no name, and
   some get the wrong one.
+- **Knows your cats and dogs by name**, if you switch it on and say on a few pictures which one it is. Similar ones can be mixed up.
 - **Tells what happened while nobody was there**, on the first page when you come home. If events are described, the model
   chooses up to four things worth knowing.
 - **Tells you** on your phone through [ntfy](https://ntfy.sh), by a webhook, or through MQTT, where Home Assistant finds the

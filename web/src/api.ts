@@ -67,7 +67,7 @@ export interface Found {
   likeness?: number;
   description: { text: string; /** The model sees the object, too. */ confirmed: boolean } | null;
   recognised: {
-    /** There is a picture of a face. */
+    /** There is a picture of a face, or of a cat or a dog. */
     face: boolean;
     person: number | null;
     name: string | null;
@@ -94,6 +94,8 @@ export interface Overview {
     describe: boolean | null;
     /** Whether they are looked for. */
     faces: boolean;
+    /** Which cat or dog it is. */
+    pets?: boolean;
     plates: boolean;
   } | null;
   /** Events that this person has not seen; at most 100 are counted. */

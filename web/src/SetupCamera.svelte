@@ -526,10 +526,10 @@
         {#if setup.defaults.recognise}
           <div class="title">
             <div class="field">
-              Faces and number plates
+              Faces, pets and number plates
               <span class="small mute">Switch it off where nobody comes close enough, it saves power.</span>
             </div>
-            <Switch on={form.recognise} label="Faces and number plates" onchange={(on) => form && (form.recognise = on)} />
+            <Switch on={form.recognise} label="Faces, pets and number plates" onchange={(on) => form && (form.recognise = on)} />
           </div>
         {/if}
         {#if !form.turns}

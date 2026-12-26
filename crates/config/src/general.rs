@@ -49,7 +49,7 @@ const MANAGED: [(&str, &[&str]); 8] = [
     ),
     ("search", &["enabled"]),
     ("describe", &["enabled", "server", "model"]),
-    ("recognise", &["plates", "faces"]),
+    ("recognise", &["plates", "faces", "pets"]),
     ("alive", &["enabled", "url"]),
     (
         "mqtt",
@@ -455,7 +455,7 @@ impl General {
             },
             "search": { "enabled": true },
             "describe": { "enabled": true, "server": null, "model": null },
-            "recognise": { "plates": false, "faces": false },
+            "recognise": { "plates": false, "faces": false, "pets": false },
             "mqtt": {
                 "enabled": true,
                 "server": null,

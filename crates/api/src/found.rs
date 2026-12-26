@@ -77,8 +77,8 @@ pub struct Wanted {
     unlike: Option<String>,
     /// All of these words have to be in the description.
     words: Option<String>,
-    /// Numbers of people, or `unknown` for faces without a name, or `clear` for those
-    /// of them that show who it is.
+    /// Numbers of people, cats and dogs, or `unknown` for faces and animals without a name,
+    /// or `clear` for those of them that show who it is.
     person: Option<String>,
     /// Part of a number plate.
     plate: Option<String>,

@@ -679,6 +679,7 @@ async fn cameras(
             "search": analyzer.search.ready && analyzer.search.error.is_none(),
             "search_waiting": all.then_some(analyzer.search.waiting),
             "faces": app.config().recognise.faces,
+            "pets": app.config().recognise.pets,
             "plates": app.config().recognise.plates,
             "describe": app.config().describe.as_ref().map(|_| analyzer.describe.error.is_none()),
         })
@@ -2896,8 +2897,8 @@ mod tests {
             plate: Some(plate),
             ..look
         };
-        db.looked(1, &with_face).unwrap();
-        db.looked(3, &with_plate).unwrap();
+        db.looked(1, None, &with_face).unwrap();
+        db.looked(3, None, &with_plate).unwrap();
         let get = async |uri: &str| {
             let a = f.get(uri).await;
             assert_eq!(a.status, StatusCode::OK, "{uri}: {}", a.body);
@@ -2974,8 +2975,21 @@ mod tests {
             400
         );
 
+        // A cat has a name of its own, and is not a person.
+        let new = r#"{"name":"Tom","pet":true}"#;
+        assert_eq!(send("POST", "/api/people", new).await.0, 201);
+        let known = get("/api/people").await["people"].clone();
+        assert_eq!(
+            (&known[0]["pet"], &known[2]["pet"]),
+            (&json!(false), &json!(true))
+        );
+        let as_person = r#"{"name":"tom"}"#;
+        assert_eq!(send("POST", "/api/people", as_person).await.0, 409);
+        let this = r#"{"event":1}"#;
+        assert_eq!(send("POST", "/api/people/3/face", this).await.0, 400);
+
         // What the analysis does then.
-        db.who_is_who(|_, _| (Some(1), 0.9)).unwrap();
+        db.who_is_who(false, |_, _| (Some(1), 0.9)).unwrap();
         let event = get("/api/events/1").await["event"]["recognised"].clone();
         assert_eq!(
             (&event["person"], &event["name"]),
@@ -3971,7 +3985,7 @@ mod tests {
         };
         db.apply(&[events::Change::Movement(moved)]).unwrap();
         let mut people = events::People::open(&f.app.config().storage.known_db()).unwrap();
-        people.add("Eva").unwrap();
+        people.add("Eva", false).unwrap().unwrap();
         people.name_plate("1AB2345", "Eva's car").unwrap();
         let kept = json!({ "camera": "cam", "title": "Gate", "start_ms": T0, "end_ms": T0 + 1 });
         let exports = f.dir.path().join("exports");
@@ -4942,7 +4956,7 @@ mod tests {
             std::fs::write(path.join(format!("{id}.mp4")), "video").unwrap();
         }
         let mut people = events::People::open(&f.app.config().storage.known_db()).unwrap();
-        let anna = people.add("Anna").unwrap();
+        let anna = people.add("Anna", false).unwrap().unwrap();
         people.add_picture(anna, b"\xff\xd8\xffface").unwrap();
         people.name_plate("1AB2345", "Van").unwrap();
 

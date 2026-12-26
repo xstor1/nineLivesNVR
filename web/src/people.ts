@@ -1,10 +1,13 @@
-/** Names for faces and number plates. */
+/** Names for faces, cats, dogs and number plates. */
 
 import { type Found, getEvents, HttpError } from "./api.ts";
+import { OBJECTS } from "./events.ts";
 
 export interface Person {
   id: number;
   name: string;
+  /** A cat or a dog. */
+  pet: boolean;
   /** Numbers of the pictures. */
   pictures: number[];
 }
@@ -35,7 +38,8 @@ async function send(method: string, path: string, body?: unknown): Promise<Respo
 }
 
 export const getKnown = async (): Promise<Known> => (await send("GET", "people")).json();
-export const addPerson = async (name: string): Promise<number> => (await (await send("POST", "people", { name })).json()).id;
+export const addPerson = async (name: string, pet = false): Promise<number> =>
+  (await (await send("POST", "people", { name, pet })).json()).id;
 export const renamePerson = (id: number, name: string) => send("PATCH", `people/${id}`, { name });
 export const removePerson = (id: number) => send("DELETE", `people/${id}`);
 export const addFace = (id: number, event: number) => send("POST", `people/${id}/face`, { event });
@@ -50,8 +54,18 @@ export const pictureUrl = (id: number): string => `/api/faces/${id}`;
 export const faceUrl = (event: number): string => `/api/events/${event}/face.jpg`;
 export const plateUrl = (event: number): string => `/api/events/${event}/plate.jpg`;
 
-/** Events with a clear face nobody has a name for, or with any number plate. */
-export const strangers = async (limit: number): Promise<Found[]> => (await getEvents("person=clear", { limit })).events;
+export const isPet = (e: Pick<Found, "object">): boolean => e.object === "cat" || e.object === "dog";
+
+/** Events with a clear face or an animal nobody has a name for, or with any number plate. */
+/** Everything else is for people: a person that turned out to be a car keeps the face. */
+export const kindsOf = (pets: boolean): string =>
+  Object.keys(OBJECTS)
+    .filter((o) => ["cat", "dog"].includes(o) === pets)
+    .join(",");
+export const strangers = async (limit: number, pets = false): Promise<Found[]> =>
+  (await getEvents(`person=clear&object=${kindsOf(pets)}`, { limit })).events;
+/** Events in which somebody was recognised, the newest first. */
+export const latest = async (id: number, limit: number): Promise<Found[]> => (await getEvents(`person=${id}`, { limit })).events;
 export const withPlates = async (limit: number): Promise<Found[]> => (await getEvents("plate=*", { limit })).events;
 
 /** Without those that have just got a name or were deleted: it takes the server a moment to go through all faces. */
@@ -89,6 +103,14 @@ export function platesOf(events: Found[]): PlateSeen[] {
     else all.set(plainPlate(plate), { text: plate, name, last: e, count: 1 });
   }
   return [...all.values()];
+}
+
+/** What the page is called, from what is looked for. */
+export function titleOf({ faces, pets, plates }: { faces?: boolean; pets?: boolean; plates?: boolean }): string {
+  const parts = [faces && "people", pets && "pets", plates && "plates"].filter((p) => p !== false && p !== undefined);
+  if (parts.length < 2) return plates ? "Number plates" : pets ? "Pets" : "People";
+  const text = `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}`;
+  return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
 /** A person with this name, however it is written. */

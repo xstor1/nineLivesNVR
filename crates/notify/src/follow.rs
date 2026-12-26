@@ -346,7 +346,7 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut db = Events::open(&dir.path().join("events.db")).unwrap();
         let mut people = events::People::open(&dir.path().join("known.db")).unwrap();
-        let anna = people.add("Anna").unwrap();
+        let anna = people.add("Anna", false).unwrap().unwrap();
         let mut follower = Follower::default();
         follower.look(T0, &db, Some(&people)).unwrap();
         put(&mut db, event(1, T0));
@@ -363,7 +363,7 @@ pub(crate) mod tests {
             face: Some(face),
             ..Default::default()
         };
-        db.looked(1, &look).unwrap();
+        db.looked(1, None, &look).unwrap();
         let news = follower.look(T0 + 2000, &db, Some(&people)).unwrap();
         assert_eq!(news.len(), 1);
         assert_eq!(news[0].what, What::Recognised);

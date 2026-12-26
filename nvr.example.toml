@@ -49,11 +49,12 @@ listen = "127.0.0.1:8080"
 # min_size = 0.03           # leaves out smaller objects; the longer side, as a part of the picture
 # keep_days = 60            # events outlive recordings, they are small
 
-# Reads number plates and compares faces with people you add on the web. Looks at
-# the recording in full size, on the processor. Nothing leaves the computer.
+# Reads number plates, and compares faces, cats and dogs with those you name on the web.
+# Looks at the recording in full size, on the processor. Nothing leaves the computer.
 [recognise]
 # plates = true
 # faces = true
+# pets = true
 
 # Finding events by a description in English. Runs on the processor, when there
 # is time.
@@ -131,7 +132,7 @@ password = "change me"      # or password_env = "GATE_PASSWORD"
 # [camera.detect]
 # objects = ["person", "dog"]
 # min_scores = { person = 0.7 }
-# recognise = false         # no number plates and faces on this camera
+# recognise = false         # no number plates, faces, cats and dogs on this camera
 # watch_view = false        # do not tell when it is covered or turned
 # only_zones = true         # ignore objects that were in no zone
 # masks = [                 # never look here, such as at a road or a flag

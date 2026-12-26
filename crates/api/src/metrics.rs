@@ -295,18 +295,18 @@ fn analysis(p: &mut Page, now: i64, a: &AnalyzerStatus, cameras: &BTreeMap<Strin
         p.single(
             "recognise_working",
             GAUGE,
-            "Whether number plates and faces are looked for.",
+            "Whether number plates, faces, cats or dogs are looked for.",
             u8::from(up && r.error.is_none()),
         );
         p.single(
             "recognise_looks_total",
             COUNTER,
-            "Looks at events for a plate or a face.",
+            "Looks at events for a plate, a face, a cat or a dog.",
             r.looked,
         );
         let name = "recognise_found_total";
         p.head(name, COUNTER, "Looks after which there was something.");
-        for (what, value) in [("face", r.faces), ("plate", r.plates)] {
+        for (what, value) in [("face", r.faces), ("plate", r.plates), ("pet", r.pets)] {
             p.line(name, &[("what", what)], value);
         }
         p.single(
@@ -324,7 +324,7 @@ fn analysis(p: &mut Page, now: i64, a: &AnalyzerStatus, cameras: &BTreeMap<Strin
         p.single(
             "recognise_busy_seconds_total",
             COUNTER,
-            "Time spent looking for plates and faces.",
+            "Time spent looking for plates, faces, cats and dogs.",
             r.seconds,
         );
     }

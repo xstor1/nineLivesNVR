@@ -31,7 +31,7 @@ export interface Values {
     keep_days?: number;
   };
   search?: { enabled?: boolean };
-  recognise?: { plates?: boolean; faces?: boolean };
+  recognise?: { plates?: boolean; faces?: boolean; pets?: boolean };
   describe?: { enabled?: boolean; server?: string; model?: string };
   /** Of the address only where it leads. */
   alive?: { enabled?: boolean; host?: string };
@@ -108,6 +108,7 @@ export interface GeneralForm {
   search: boolean;
   plates: boolean;
   faces: boolean;
+  pets: boolean;
   describe: boolean;
   server: string;
   model: string;
@@ -161,6 +162,7 @@ export function formOfGeneral({ values, defaults }: General): GeneralForm {
     search: search.enabled ?? true,
     plates: recognise.plates ?? false,
     faces: recognise.faces ?? false,
+    pets: recognise.pets ?? false,
     describe: (describe.enabled ?? true) && Boolean(describe.server),
     server: describe.server ?? "",
     model: describe.model ?? "",
@@ -252,6 +254,7 @@ export function patchOfGeneral(form: GeneralForm, general: General): Patch {
   set("search", "enabled", "search", (on) => on);
   set("recognise", "plates", "plates", (on) => on || null);
   set("recognise", "faces", "faces", (on) => on || null);
+  set("recognise", "pets", "pets", (on) => on || null);
   set("describe", "enabled", "describe", (on) => on);
   const text = (value: string) => value.trim() || null;
   set("describe", "server", "server", text);

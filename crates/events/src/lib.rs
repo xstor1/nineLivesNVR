@@ -207,6 +207,18 @@ const MIGRATIONS: &[&str] = &[
         zone  TEXT NOT NULL
     );
 ",
+    // The detection may change its mind, and the language model may correct it. A cat was
+    // never looked at as one, and the face that was found on it is none.
+    "
+    CREATE TRIGGER other_look AFTER UPDATE OF object ON event
+    WHEN (old.object IN ('cat', 'dog')) != (new.object IN ('cat', 'dog'))
+    BEGIN
+        DELETE FROM face WHERE event = new.id;
+        DELETE FROM look WHERE event = new.id;
+    END;
+    DELETE FROM face WHERE event IN (SELECT id FROM event WHERE object IN ('cat', 'dog'));
+    DELETE FROM look WHERE event IN (SELECT id FROM event WHERE object IN ('cat', 'dog'));
+",
 ];
 
 /// Left, top, width and height relative to the picture, from 0 to 1.
