@@ -14,7 +14,7 @@ mod tls;
 pub use daily::{AllTold, Day, Due, due, summed_up};
 pub use follow::{Follower, News, What};
 pub use mode::{LONGEST_PAUSE_MS, Mode};
-pub use mqtt::Link;
+pub use mqtt::{Link, Present};
 pub use rules::{Detection, Message, Rules, rehearse, trial};
 pub use send::Sender;
 

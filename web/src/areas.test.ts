@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import type { Points } from "./api.ts";
 import { around, type Area, changes, forConfig, fromConfig, isAside, place, problem, snapped } from "./areas.ts";
 
 const corners: [number, number][] = [[0, 0.5], [1, 0.5], [0.33333, 1.2]];
-const zone = (name: string): Area => ({ kind: "zone", name, points: corners, stay: "", objects: [] });
-const mask: Area = { kind: "mask", name: "", points: corners, stay: "", objects: [] };
+const zone = (name: string): Area => ({ kind: "zone", name, points: corners, stay: "", sides: ["", ""], objects: [] });
+const mask: Area = { kind: "mask", name: "", points: corners, stay: "", sides: ["", ""], objects: [] };
 
 test("corners stay on the picture", () => {
   assert.deepEqual([-0.2, 0.12345, 3].map(place), [0, 0.123, 1]);
@@ -62,4 +63,21 @@ test("saving leaves alone what was not changed here", () => {
   const more = forConfig([zone("a"), mask, { ...mask, objects: ["car"] }], false);
   assert.deepEqual(changes(old, more), { ignore: more.ignore });
   assert.deepEqual(changes(old, old), {});
+});
+
+test("speed needs a rectangle on the road and both sides", () => {
+  const road: Points = [[0.4, 0.3], [0.6, 0.3], [0.9, 0.9], [0.1, 0.9]];
+  const measured = (points: Points, sides: [string, string]) => ({ ...zone("road"), points, sides });
+  const good = measured(road, ["6", "20,5"]);
+  assert.equal(problem([good]), undefined);
+  assert.deepEqual(forConfig([good], false).zones[0]?.size_m, [6, 20.5]);
+  assert.deepEqual(fromConfig(forConfig([good], false))[0]?.sides, ["6", "20.5"]);
+  assert.equal("size_m" in (forConfig([zone("yard")], false).zones[0] ?? {}), false);
+  assert.match(problem([measured(road, ["6", ""])]) ?? "", /both sides/);
+  assert.match(problem([measured(road, ["6", "x"])]) ?? "", /both sides/);
+  assert.match(problem([measured(road.slice(0, 3), ["6", "20"])]) ?? "", /four corners/);
+  const [a, b, c, d] = road as [[number, number], [number, number], [number, number], [number, number]];
+  // Crossed, and with a corner that goes inwards.
+  assert.match(problem([measured([a, c, b, d], ["6", "20"])]) ?? "", /four corners/);
+  assert.match(problem([measured([a, b, [0.5, 0.4], d], ["6", "20"])]) ?? "", /four corners/);
 });

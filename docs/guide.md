@@ -224,6 +224,18 @@ not worked for two minutes. So a silent phone means that nothing happened, and n
 message comes when the system reports errors of a disk that this program uses, while everything still works. The page
 *System* shows them for a week. No error is no proof that a disk is well: only its own test (SMART) tells more.
 
+**How fast cars drive.** Draw a zone with exactly four corners that are a rectangle on the road, such as both edges of the road at two lamp posts. Then
+measure two sides of it and enter them: *A* and *B* stand on the picture. From then on, events of cars, trucks, buses, motorcycles and bicycles in this zone have a speed, people never. Events can be
+filtered by it, and a rule can tell you only about those who were faster than you say. The highest speed over one and a half seconds counts.
+
+It is an estimate and no evidence against anybody. How good it is depends on your measuring:
+
+- The longer the zone, the better. Somebody has to be seen in it at least three times: at 50 km/h and five pictures a second that takes 10 m, and 20 m is better.
+- The road should be even and straight there, and nothing should hide the wheels.
+- Measure on the ground, not on a map, and to the points that you have drawn. If a side is 10 % too long, so is every speed along it.
+- Some cameras count their own time wrongly, for example because they send fewer pictures than they say. Then every speed is wrong by the same share.
+- Drive through it yourself once and compare. If it is always too much by the same share, change the sides by that share.
+
 **Who comes in, but not who goes out.** Draw two zones on the same camera, one on each side of the gate, such as *Street* and *Yard*.
 They must not overlap, and a gap between them helps, because at an edge somebody can be on both sides within a second. Then choose the zone *Yard*,
 and *Street* under *Coming from*. The page of events can be limited in the same way. The feet have to be seen on both sides. Who comes
@@ -256,6 +268,8 @@ It can also switch **by itself**, under *Home and away* on the same page of sett
   address*: on an iPhone it is under *Settings, Wi-Fi*, behind the *i* next to your network, on Android under *Settings,
   Wi-Fi*, your network.
 - *By a plan*: days and times at which nobody is at home.
+
+An alarm or Home Assistant can switch it, too, [with a key](#home-and-away-from-other-programs).
 
 If you switch by hand, that holds until somebody comes or the last one leaves, or until the next time in the plan. Whoever
 presses *Away* and is back within ten minutes was never missed, so press *At home* again. If the server or the router loses
@@ -381,7 +395,7 @@ Otherwise the picture shows what the camera saw at that moment. The cameras, the
 only marked, and what people mark on the page is not sent. Below the switch you can choose *which* bookmarks, by what they are
 called: the bell for the phone, and motion only as a mark in the recording. What was marked once can be chosen there.
 
-A key only adds bookmarks. If you choose *Read as well*, it also reads what a person sees who may only watch, for example
+A key only adds bookmarks, unless you allow it to [switch between home and away](#home-and-away-from-other-programs). If you choose *Read as well*, it also reads what a person sees who may only watch, for example
 `GET /api/bookmarks?camera=gate`, `GET /api/events` or `/metrics`; [all of it is described here](api.md). It never changes settings or deletes anything. Send it over
 your own network or over HTTPS only.
 
@@ -399,6 +413,31 @@ rest_command:
 ```
 
 An automation then calls `rest_command.nvr_bookmark` with `camera: gate` and `text: Doorbell`.
+
+<a id="home-and-away-from-other-programs"></a>**Home and away from other programs.** An alarm that is armed, a smart lock or Home Assistant can switch it, so that nobody has to press it here as well.
+Make a key and switch on *Switch between home and away*. Then this is *Away*, and with `false` it is *At home*:
+
+```bash
+curl -X PUT http://SERVER:8080/api/mode \
+  -H "Authorization: Bearer nvr_…" \
+  -H "Content-Type: application/json" \
+  -d '{"away": true}'
+```
+
+It counts like the button on the page. If phones or a plan switch it as well, the last one wins; choose *By hand* there if only the other program shall decide.
+`GET /api/mode` tells how it is now. Such a key cannot pause messages. In Home Assistant it is one more command below `rest_command`:
+
+```yaml
+  nvr_mode:
+    url: http://SERVER:8080/api/mode
+    method: put
+    headers:
+      authorization: !secret nvr_key
+    content_type: application/json
+    payload: '{"away": {{ away | to_json }}}'
+```
+
+An automation calls `rest_command.nvr_mode` with `away: true` when the alarm is armed, and with `away: false` when it is disarmed.
 
 **A picture of a camera.** With a key that may read as well, `GET /api/cameras/gate/picture.jpg` answers with what the camera
 sees now. It is taken from the small stream that is watched for objects, so it costs next to nothing. `?at=` and a time in
@@ -452,6 +491,14 @@ is at home. If you have chosen [what a camera notices itself](#what-cameras-noti
 *Noticed by the camera* there, which can start an automation. As with bookmarks, a second ring within 30 seconds is not told again.
 A camera that you remove goes away there as well.
 
+**Turn on a light while somebody is in a zone.** Every zone of a camera has sensors as well, such as *Person in Driveway*. Those for
+persons are there at once. The others, such as *Car in Driveway*, are switched off in Home Assistant until you enable them on the page of the camera there.
+A sensor is on while the feet, or the wheels, are inside, and for a second longer, so that it does not flicker at the edge. Whoever disappears inside, for example
+through a door, counts for three seconds more, or for up to about a minute if they stood still before.
+If a zone asks that somebody stays for some seconds, that counts here, too; more than half a minute is of no use for a light, because
+whoever does not move for a minute is no longer noticed, and neither is a parked car. So let a light burn some minutes longer than the sensor is on.
+After you have changed a camera, all sensors are off for some seconds.
+
 **Messages through the app of Home Assistant.** They reach your phone away from home as well, if Home Assistant does, and need no ntfy. The automation is ready:
 
 1. In Home Assistant open *Settings → Automations & scenes → Blueprints → Import blueprint* and enter
@@ -475,10 +522,11 @@ For other programs, below the topic you have chosen:
 | `CAMERA/recording` | `ON` or `OFF` |
 | `CAMERA/unusual` | `ON` if it may be covered or turned, otherwise `OFF` |
 | `CAMERA/person`, `CAMERA/car`, … | how many are there now |
+| `CAMERA/zones/ZONE` | the same for a zone: `{ "person": 1, "car": 0 }`. In its name `/`, `+`, `#` and `%` become `%2F`, `%2B`, `%23` and `%25` |
 | `CAMERA/picture` | JPEG of the last event |
 | `CAMERA/doorbell` | `{ "event_type": "ring", "start_ms": … }` whenever the bell of the camera rings |
 | `CAMERA/noticed` | the same with `person`, `motion`, `input`, … whenever the camera itself notices something else |
-| `CAMERA/last` | JSON: `text` (the description, or the kind of object until there is one), `event_id`, `picture` (whether `CAMERA/picture` is of this event), `object`, `start_ms`, `zones`, `person`, `plate` |
+| `CAMERA/last` | JSON: `text` (the description, or the kind of object until there is one), `event_id`, `picture` (whether `CAMERA/picture` is of this event), `object`, `start_ms`, `zones`, `person`, `plate`, `kmh` |
 
 An event is `{ "type": "…", "camera_title": "…", "event": { "id": 7, "camera": "gate", "object": "person", … } }`. The types
 are `new`, `end`, `resumed` (somebody came back within ten minutes and the same event goes on), `entered` (it came into a
@@ -501,6 +549,9 @@ what only they share, such as a switch or a wireless link, is then the first thi
 not recorded, and an overview. In Grafana open *Dashboards → New → Import*, choose `grafana.json`. Your Prometheus and the installation are chosen at the top of the overview. The alerts are sent by
 the Alertmanager of Prometheus, not by Ninelives; its own [messages](#messages-to-your-phone) need none of this.
 
+**Homepage**, the start page for a server at home, shows how many cameras are being recorded and whether the detection runs. Put
+[`monitoring/homepage.yaml`](../monitoring/homepage.yaml) into its `services.yaml`; what to change stands at the top.
+
 ## When something does not work
 
 | | |
@@ -511,5 +562,6 @@ the Alertmanager of Prometheus, not by Ninelives; its own [messages](#messages-t
 | Nothing is detected | Does the camera have a small stream? Is detection on? *System* tells whether the analysis runs |
 | No picture in the live view | Some browsers cannot show H.265. Let the small stream be H.264 |
 | The system disk gets fuller with every update | `docker system df` shows what Docker holds. `docker builder prune` removes what it kept from building, for **all** programs that were built on this computer. Recordings and settings are not touched, the next update takes longer |
+| `docker stats` shows more and more memory for `record` | That is what Linux remembers of files that were written, and it gives it back when something else needs it. In one home with 16 cameras it was 557 MB, of which the recorder itself held 41 MB. *System* shows what the programs really use |
 | Anything else | `docker compose logs --tail 50 record` (or `api`, `analyze`). Passwords do not appear there |
 | It is still the camera | [Tell us which one](https://github.com/xstor1/nineLivesNVR/issues/new?template=camera.yml), so that it can be corrected for others as well |

@@ -9,14 +9,23 @@ export interface Area {
   points: Points;
   /** Seconds that somebody has to stay in a zone, or empty. */
   stay: string;
+  /** Metres between the first corner and the second, and on to the third. Both empty: no speed. */
+  sides: [string, string];
   /** What is ignored here. Everything if there are none. */
   objects: ObjectName[];
 }
 
 export const fromConfig = ({ zones, masks, ignore }: Areas): Area[] => [
-  ...zones.map(({ name, area, stay_s }): Area => ({ kind: "zone", name, points: area, stay: stay_s ? String(stay_s) : "", objects: [] })),
-  ...masks.map((points): Area => ({ kind: "mask", name: "", points, stay: "", objects: [] })),
-  ...ignore.map(({ objects, area }): Area => ({ kind: "mask", name: "", points: area, stay: "", objects })),
+  ...zones.map(({ name, area, stay_s, size_m }): Area => ({
+    kind: "zone",
+    name,
+    points: area,
+    stay: stay_s ? String(stay_s) : "",
+    sides: size_m ? [String(size_m[0]), String(size_m[1])] : ["", ""],
+    objects: [],
+  })),
+  ...masks.map((points): Area => ({ kind: "mask", name: "", points, stay: "", sides: ["", ""], objects: [] })),
+  ...ignore.map(({ objects, area }): Area => ({ kind: "mask", name: "", points: area, stay: "", sides: ["", ""], objects })),
 ];
 
 /** On the picture and short. A thousandth is finer than anybody can point. */
@@ -25,7 +34,19 @@ export const place = (n: number): number => Math.round(Math.min(1, Math.max(0, n
 /** Hardly anybody hits the edge of the picture exactly, but it matters: who comes close stands there. */
 export const snapped = (n: number): number => (n < 0.02 ? 0 : n > 0.98 ? 1 : place(n));
 
-const seconds = (a: Area): number => Number(a.stay.trim().replace(",", ".") || 0);
+const number = (text: string): number => Number(text.trim().replace(",", ".") || 0);
+const seconds = (a: Area): number => number(a.stay);
+const measures = (a: Area): boolean => a.kind === "zone" && a.sides.some((s) => s.trim() !== "");
+
+/** Four corners of which none goes inwards. That is how a rectangle on the ground looks from everywhere. */
+export function isRoad(points: Points): boolean {
+  if (points.length !== 4) return false;
+  const turns = points.map((a, i) => {
+    const [b, c] = [points[(i + 1) % 4] ?? a, points[(i + 2) % 4] ?? a];
+    return (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]);
+  });
+  return turns.every((t) => t > 1e-5) || turns.every((t) => t < -1e-5);
+}
 
 export function problem(areas: Area[]): string | undefined {
   if (areas.some((a) => a.points.length < 3)) return "Every area needs at least three corners.";
@@ -33,6 +54,9 @@ export function problem(areas: Area[]): string | undefined {
   if (names.some((n) => !n)) return "Give every zone a name.";
   if (new Set(names).size < names.length) return "Two zones have the same name.";
   if (areas.some((a) => !(seconds(a) >= 0 && seconds(a) <= 3600))) return "The seconds in a zone have to be a number up to 3600.";
+  const roads = areas.filter(measures);
+  if (roads.some((a) => !isRoad(a.points))) return "To measure speed, a zone needs exactly four corners, a rectangle on the road.";
+  if (roads.some((a) => a.sides.some((s) => !(number(s) >= 1 && number(s) <= 1000)))) return "Enter both sides of the road in metres, from 1 to 1000.";
   return undefined;
 }
 
@@ -51,6 +75,7 @@ export function forConfig(areas: Area[], onlyZones: boolean): Areas {
       name: z.name.trim(),
       area: points(z.points),
       ...(seconds(z) ? { stay_s: seconds(z) } : {}),
+      ...(measures(z) ? { size_m: [number(z.sides[0]), number(z.sides[1])] as [number, number] } : {}),
     })),
   };
 }

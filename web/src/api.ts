@@ -42,7 +42,7 @@ export interface Camera {
   /** What it notices itself. Missing if nobody wants to know. */
   own_events: { on: boolean; error: string | null; /** What it told last, and when. */ last: [OwnEvent, number] | null } | null;
   /** Missing if the camera is not meant to be analysed. */
-  detect: { state: "connecting" | "running" | "waiting"; error: string | null; zones: string[]; /** What is looked for. */ objects: ObjectName[]; /** When there was motion for the last time, 0 for never. */ motion_ms: number; /** What it sees right now. */ present: ObjectName[]; /** Since when it has shown something else than usual, as if covered or turned. */ unusual_ms: number | null } | null;
+  detect: { state: "connecting" | "running" | "waiting"; error: string | null; zones: string[]; /** Whether one of them measures speed. */ speeds?: boolean; /** What is looked for. */ objects: ObjectName[]; /** When there was motion for the last time, 0 for never. */ motion_ms: number; /** What it sees right now. */ present: ObjectName[]; /** Since when it has shown something else than usual, as if covered or turned. */ unusual_ms: number | null } | null;
 }
 
 /** Something the analysis has found. */
@@ -60,6 +60,8 @@ export interface Found {
   /** Where it was in the picture then, from 0 to 1. */
   area?: { x: number; y: number; w: number; h: number };
   zones: string[];
+  /** The highest one, where that is measured. */
+  speed?: { kmh: number; zone: string } | null;
   /** Added by a language model some time after the end. */
   /** How well it fits the question, only for searching. */
   likeness?: number;
@@ -76,9 +78,8 @@ export interface Found {
 
 export interface Overview {
   now_ms: number;
-  version: string;
   /** The commit it was made from, if that is known. */
-  build: string | null;
+  version: string | null;
   recorder: { running: boolean; seen_ms: number; /** Null for those who see only some cameras. */ free_bytes: number | null; error: string | null };
   /** Missing if detection is switched off. */
   analyzer: {
@@ -361,7 +362,7 @@ export const getSystem = async (minutes: number): Promise<System> => (await requ
 /** Points from 0 to 1, measured from the left top corner of the picture. */
 export type Points = [x: number, y: number][];
 export interface Areas {
-  zones: { name: string; area: Points; stay_s?: number }[];
+  zones: { name: string; area: Points; stay_s?: number; /** From the first corner to the second and on to the third. */ size_m?: [number, number] }[];
   /** Nothing is looked for here. */
   masks: Points[];
   /** Only these objects are not looked for here. */
@@ -475,8 +476,8 @@ export async function getLog(deeds: Deed[], before?: number): Promise<LogPage> {
 }
 export const getKeys = async (): Promise<ProgramKey[]> => (await (await request("/api/settings/keys")).json()).keys;
 /** Returns the key, which nobody can read again later. */
-export async function addKey(name: string, reads: boolean, cameras: string[] | null): Promise<string> {
-  const body = JSON.stringify({ name, reads, cameras });
+export async function addKey(name: string, reads: boolean, switches: boolean, cameras: string[] | null): Promise<string> {
+  const body = JSON.stringify({ name, reads, switches, cameras });
   return (await (await request("/api/settings/keys", { method: "POST", headers: JSON_BODY, body })).json()).key;
 }
 export async function deleteKey(name: string): Promise<void> {

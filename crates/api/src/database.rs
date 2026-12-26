@@ -88,6 +88,7 @@ mod tests {
             best_ms: 1,
             area: events::Area::default(),
             zones: vec![],
+            speed: None,
             description: None,
             recognised: events::Recognised::default(),
         };

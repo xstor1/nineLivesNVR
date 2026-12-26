@@ -1,7 +1,6 @@
 [package]
 name = "index"
 description = "Database of recorded segments and camera status"
-version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true

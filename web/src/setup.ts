@@ -1,7 +1,7 @@
 /** Cameras as people set them up. Passwords only go to the server, never back. */
 
 import type { HomeState, Rehearsal } from "./home.ts";
-import type { Points } from "./api.ts";
+import type { Areas, Points } from "./api.ts";
 import { OWN_EVENTS, type OwnEvent } from "./own.ts";
 import type { ObjectName } from "./events.ts";
 import type { General, Keep } from "./settings.ts";
@@ -17,7 +17,7 @@ export interface DetectSetup {
   only_zones?: boolean;
   recognise?: boolean;
   watch_view?: boolean;
-  zones?: { name: string; area: Points; stay_s?: number }[];
+  zones?: Areas["zones"];
   masks?: Points[];
   ignore?: { objects: ObjectName[]; area: Points }[];
 }

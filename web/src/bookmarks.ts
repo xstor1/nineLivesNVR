@@ -18,6 +18,8 @@ export interface ProgramKey {
   name: string;
   /** It may also read, not only add bookmarks. */
   reads: boolean;
+  /** Between home and away. */
+  switches?: boolean;
   /** `null` stands for all. */
   cameras: string[] | null;
   made_ms: number;
@@ -74,6 +76,14 @@ export function find(list: Bookmark[], words: string, title: (camera: string) =>
 /** What another program sends, ready to be tried in a terminal. */
 export const example = (origin: string, key: string, camera: string): string =>
   `curl ${origin}/api/bookmarks \\\n  -H "Authorization: Bearer ${key}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"camera": "${camera}", "text": "Doorbell"}'`;
+
+/** For a key that may switch between home and away. */
+export const switchExample = (origin: string, key: string): string =>
+  `curl -X PUT ${origin}/api/mode \\\n  -H "Authorization: Bearer ${key}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"away": true}'`;
+
+/** What a key allows, in a few words. */
+export const allows = (k: Pick<ProgramKey, "reads" | "switches">): string =>
+  `${k.reads ? "Reads and adds bookmarks" : "Adds bookmarks"}${k.switches ? ", switches home and away" : ""}`;
 
 /** Where a program with a key that may read finds a camera. */
 export function addresses(origin: string, camera: string): [what: string, address: string][] {

@@ -8,10 +8,11 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use config::{CameraDetect, Object};
-use events::{Area, Change, Event, Point};
+use events::{Area, Change, Event, Point, Speed};
 
 use crate::assign::assign;
 use crate::detect::{Detection, LOWEST_SCORE, USUAL_SCORE, overlap};
+use crate::pace::{Pace, faster};
 
 /// Detections above this can start following an object.
 const CERTAIN: f32 = 0.5;
@@ -234,6 +235,8 @@ struct Open {
     saved_ms: i64,
     began_ms: i64,
     sights: u32,
+    /// The zones in which it is, as they were told last.
+    inside: Vec<String>,
 }
 
 /// An event that has just ended and may go on.
@@ -308,6 +311,12 @@ struct Track {
     zones: Vec<String>,
     /// For each zone of the settings.
     presence: Vec<Presence>,
+    /// The names of those in which it is now.
+    inside: Vec<String>,
+    /// For each zone that measures speed.
+    paces: Vec<Pace>,
+    /// The highest so far.
+    speed: Option<Speed>,
     history: VecDeque<Point>,
     open: Option<Open>,
     /// Its event that ended because it stood still.
@@ -315,7 +324,7 @@ struct Track {
 }
 
 impl Track {
-    fn new(d: &Detection, at: Taken) -> Self {
+    fn new(d: &Detection, at: Taken, settings: &CameraDetect) -> Self {
         let point = Point {
             time_ms: at.wall_ms,
             area: d.area,
@@ -336,6 +345,9 @@ impl Track {
             thumbnail_quality: 0.0,
             zones: Vec::new(),
             presence: Vec::new(),
+            inside: Vec::new(),
+            paces: Pace::all(&settings.zones),
+            speed: None,
             history: VecDeque::new(),
             open: None,
             rested: None,
@@ -394,6 +406,10 @@ impl Track {
             if inside != p.inside {
                 (p.inside, p.since_ms) = (inside, at.mono_ms);
             }
+            if let Some(pace) = self.paces.iter_mut().find(|p| p.is_of(zone)) {
+                let speed = pace.see(&d.area, inside, at.mono_ms);
+                self.speed = faster(self.speed.take(), speed);
+            }
             let long = at.mono_ms - p.since_ms;
             if !inside {
                 p.counted &= long < TURNED_MS;
@@ -410,6 +426,7 @@ impl Track {
                 self.zones.push(zone.name.clone());
             }
         }
+        self.note_inside(settings);
         if self.open.is_none() {
             let old = |p: &Point| (point.time_ms - p.time_ms).abs() > HISTORY_MS;
             while self.history.len() >= HISTORY || self.history.front().is_some_and(old) {
@@ -419,12 +436,27 @@ impl Track {
         }
     }
 
+    /// Only vehicles. The boxes of people change with every step.
+    fn speed(&self) -> Option<Speed> {
+        (self.speed.clone()).filter(|_| kind(self.object()) == VEHICLE)
+    }
+
+    fn note_inside(&mut self, settings: &CameraDetect) {
+        let zones = settings.zones.iter().zip(&self.presence);
+        let now = zones.filter(|(_, p)| p.counted).map(|(zone, _)| &zone.name);
+        if !now.clone().eq(&self.inside) {
+            self.inside = now.cloned().collect();
+        }
+    }
+
     /// After an event only something new makes another one.
     fn rest(&mut self) {
         self.has_moved = false;
         self.thumbnail_quality = 0.0;
         self.best.score = 0.0;
         self.zones.clear();
+        self.inside.clear();
+        self.speed = None;
         for p in &mut self.presence {
             p.counted = false;
         }
@@ -530,7 +562,7 @@ impl Tracker {
         self.pair(at, &recent, &uncertain, SAME_UNCERTAIN, &mut result);
 
         for d in new {
-            let mut track = Track::new(d, at);
+            let mut track = Track::new(d, at, &self.settings);
             track.see(d, at, &self.settings);
             self.tracks.push(track);
         }
@@ -615,13 +647,13 @@ impl Tracker {
                 .take()
                 .filter(|r| r.kind != VEHICLE && r.short() && at.mono_ms - r.last_ms <= RESTED_MS);
             if let Some(rested) = rested {
-                resume(&mut self.tracks[i], rested, at, result);
+                resume(&mut self.tracks[i], rested, at, &self.settings, result);
                 continue;
             }
             let track = &self.tracks[i];
             if let Some(l) = self.left.iter().position(|l| track.continues(l)) {
                 let left = self.left.swap_remove(l);
-                resume(&mut self.tracks[i], left, at, result);
+                resume(&mut self.tracks[i], left, at, &self.settings, result);
                 continue;
             }
             if !track.has_moved {
@@ -650,6 +682,7 @@ impl Tracker {
                 best_ms: track.best.time_ms,
                 area: track.best.area,
                 zones: track.zones.clone(),
+                speed: track.speed(),
                 description: None,
                 recognised: events::Recognised::default(),
             };
@@ -674,7 +707,9 @@ impl Tracker {
                 saved_ms: at.mono_ms,
                 began_ms: at.mono_ms,
                 sights: 1,
+                inside: Vec::new(),
             });
+            tell_inside(track, result);
         }
     }
 
@@ -736,18 +771,20 @@ impl Tracker {
 }
 
 fn continue_event(track: &mut Track, d: &Detection, at: Taken, result: &mut Update) {
-    let object = track.object();
+    let (object, speed) = (track.object(), track.speed());
     let Some(open) = &mut track.open else { return };
     let event = &mut open.event;
     let changed = event.object != object
         || event.score < track.best.score
-        || event.zones.len() != track.zones.len();
+        || event.zones.len() != track.zones.len()
+        || event.speed != speed;
     event.object = object;
     event.last_ms = at.wall_ms.max(event.start_ms);
     event.score = track.best.score;
     event.best_ms = track.best.time_ms;
     event.area = track.best.area;
     event.zones.clone_from(&track.zones);
+    event.speed = speed;
     if changed || at.mono_ms - open.saved_ms >= SAVE_MS {
         open.saved_ms = at.mono_ms;
         result.changes.push(Change::Event(event.clone()));
@@ -774,18 +811,41 @@ fn continue_event(track: &mut Track, d: &Detection, at: Taken, result: &mut Upda
         open.sights += 1;
         result.sights.push((event.id, Some(d.area)));
     }
+    tell_inside(track, result);
+}
+
+/// Where it stands is told as soon as it is somewhere else.
+fn tell_inside(track: &mut Track, result: &mut Update) {
+    let Some(open) = &mut track.open else { return };
+    if open.inside != track.inside {
+        open.inside.clone_from(&track.inside);
+        let inside = Change::Inside(open.event.id, open.inside.clone());
+        result.changes.push(inside);
+    }
 }
 
 /// Returns what was open, for the case that the object comes back.
 fn end(track: &mut Track, result: &mut Update) -> Option<Open> {
     let mut open = track.open.take()?;
+    // Out of sight is out of the zone as well.
+    for pace in &mut track.paces {
+        track.speed = faster(track.speed.take(), pace.leave());
+    }
+    open.event.speed = track.speed();
     open.event.end_ms = Some(open.event.last_ms);
+    // With its end it is nowhere any more.
+    open.inside.clear();
     result.changes.push(Change::Event(open.event.clone()));
     Some(open)
 }
 
 /// The same object is back, so its event goes on.
-fn resume(track: &mut Track, left: Left, at: Taken, result: &mut Update) {
+fn resume(track: &mut Track, left: Left, at: Taken, settings: &CameraDetect, result: &mut Update) {
+    // Whoever had stayed long enough does not have to do it again.
+    for (zone, p) in settings.zones.iter().zip(&mut track.presence) {
+        p.counted |= p.inside && left.inside.contains(&zone.name);
+    }
+    track.note_inside(settings);
     let mut open = left.open;
     for (votes, before) in track.votes.iter_mut().zip(left.votes) {
         *votes += before;
@@ -813,6 +873,8 @@ fn resume(track: &mut Track, left: Left, at: Taken, result: &mut Update) {
     event.best_ms = track.best.time_ms;
     event.area = track.best.area;
     event.zones.clone_from(&track.zones);
+    track.speed = faster(event.speed.take(), track.speed.take());
+    event.speed = track.speed();
     result.changes.push(Change::Event(event.clone()));
     for point in std::mem::take(&mut track.history) {
         open.last_point = point;
@@ -825,6 +887,7 @@ fn resume(track: &mut Track, left: Left, at: Taken, result: &mut Update) {
     open.began_ms = at.mono_ms;
     open.sights = 1;
     track.open = Some(open);
+    tell_inside(track, result);
 }
 
 fn remember(places: &mut VecDeque<Place>, track: &Track, at: Taken) {
@@ -887,6 +950,8 @@ mod tests {
         thumbnails: Vec<i64>,
         /// When a picture was kept for searching, and whether of the scene.
         sights: Vec<(i64, bool)>,
+        /// Where each event is, whenever that was told.
+        inside: Vec<(i64, i64, Vec<String>)>,
     }
 
     impl Bench {
@@ -899,6 +964,7 @@ mod tests {
                 points: vec![],
                 thumbnails: vec![],
                 sights: vec![],
+                inside: vec![],
             }
         }
         fn step(&mut self, detections: &[Detection]) {
@@ -919,6 +985,7 @@ mod tests {
                 match change {
                     Change::Event(e) => drop(self.events.insert(e.id, e)),
                     Change::Point(id, p) => self.points.push((id, p)),
+                    Change::Inside(id, zones) => self.inside.push((self.ms, id, zones)),
                     Change::Thumbnail(..)
                     | Change::Picture(..)
                     | Change::Sight(..)
@@ -1297,10 +1364,12 @@ mod tests {
             name: "yard".into(),
             area: bottom,
             stay_s: 0.0,
+            size_m: None,
         };
         let patient = CameraDetect {
             zones: vec![Zone {
                 stay_s: 5.0,
+                size_m: None,
                 ..zone.clone()
             }],
             only_zones: true,
@@ -1387,11 +1456,88 @@ mod tests {
     }
 
     #[test]
+    fn it_is_told_in_which_zones_somebody_is_now() {
+        let whole = |name: &str, from: f32, stay_s| Zone {
+            name: name.into(),
+            area: Polygon(vec![[from, 0.0], [1.0, 0.0], [1.0, 1.0], [from, 1.0]]),
+            stay_s,
+            size_m: None,
+        };
+        let mut b = Bench::new(CameraDetect {
+            zones: vec![whole("yard", 0.4, 0.0), whole("bench", 0.6, 6.0)],
+            ..settings()
+        });
+        let person = |x: f32| [see(Object::Person, 0.8, x, 0.4)];
+        let stand = |b: &mut Bench, x: f32, pictures: i32| {
+            for i in 0..pictures {
+                b.step(&person(x + (i % 10) as f32 * 0.004));
+            }
+        };
+        let told = |b: &mut Bench| -> Vec<String> {
+            let told = std::mem::take(&mut b.inside);
+            told.into_iter()
+                .map(|(_, _, zones)| zones.join(" "))
+                .collect()
+        };
+        // The feet are 0.05 further to the right.
+        for i in 0..14 {
+            b.step(&person(0.1 + i as f32 * 0.02));
+        }
+        assert_eq!(told(&mut b), ["yard"]);
+        // To and fro over the edge within a second is no coming and going.
+        for x in [0.34, 0.36, 0.34, 0.36] {
+            b.step(&person(x));
+        }
+        assert!(told(&mut b).is_empty());
+        for i in 0..15 {
+            b.step(&person(0.36 + i as f32 * 0.02));
+        }
+        stand(&mut b, 0.64, 40);
+        assert_eq!(told(&mut b), ["yard bench"]);
+        for i in 0..20 {
+            b.step(&person(0.62 - i as f32 * 0.025));
+        }
+        stand(&mut b, 0.14, 10);
+        assert_eq!(told(&mut b), ["yard", ""]);
+        assert_eq!(b.events.len(), 1);
+
+        // It ends without a word about the zone, because the end says it. Once it is back,
+        // its place is told anew.
+        for i in 0..15 {
+            b.step(&person(0.14 + i as f32 * 0.02));
+        }
+        // Entering again counts after a second.
+        assert!(told(&mut b).is_empty());
+        stand(&mut b, 0.42, 5);
+        assert_eq!(told(&mut b), ["yard"]);
+        b.quiet(5);
+        assert!(b.events[&1].end_ms.is_some() && told(&mut b).is_empty());
+        stand(&mut b, 0.42, 20);
+        assert_eq!((b.events.len(), b.events[&1].end_ms), (1, None));
+        assert_eq!(told(&mut b), ["yard"]);
+
+        // Who was on the bench for long enough and is hidden for a moment does not have to
+        // stay so long again.
+        for i in 0..12 {
+            b.step(&person(0.42 + i as f32 * 0.02));
+        }
+        stand(&mut b, 0.64, 40);
+        assert_eq!(told(&mut b), ["yard bench"]);
+        b.quiet(5);
+        assert!(b.events[&1].end_ms.is_some());
+        stand(&mut b, 0.64, 20);
+        assert_eq!((b.events.len(), b.events[&1].end_ms), (1, None));
+        assert_eq!(told(&mut b), ["yard bench"]);
+        assert_eq!(b.events[&1].zones.last().unwrap(), "bench");
+    }
+
+    #[test]
     fn zones_stay_in_the_order_in_which_they_were_entered() {
         let side = |name: &str, x: f32| Zone {
             name: name.into(),
             area: Polygon(vec![[x, 0.0], [x + 0.2, 0.0], [x + 0.2, 1.0], [x, 1.0]]),
             stay_s: 0.0,
+            size_m: None,
         };
         let mut b = Bench::new(CameraDetect {
             // The settings have them the other way round.
@@ -1414,11 +1560,53 @@ mod tests {
     }
 
     #[test]
+    fn events_of_vehicles_get_the_highest_speed() {
+        let road = CameraDetect {
+            // Seen from right above: the picture is 100 m wide.
+            zones: vec![Zone {
+                name: "road".into(),
+                area: Polygon(vec![[0.2, 0.1], [0.8, 0.1], [0.8, 0.9], [0.2, 0.9]]),
+                stay_s: 0.0,
+                size_m: Some([60.0, 40.0]),
+            }],
+            ..settings()
+        };
+        let drive = |b: &mut Bench, object, metres_per_s: f32, seconds: f32| {
+            let mut x = 0.05;
+            for i in 0..(seconds * 5.0) as i32 {
+                // It brakes in the end, which does not make it slower.
+                x += metres_per_s / 100.0 / if i > 30 { 10.0 } else { 5.0 };
+                b.step(&[see(object, 0.8, x, 0.4)]);
+            }
+        };
+        let mut b = Bench::new(road.clone());
+        drive(&mut b, Object::Car, 10.0, 7.0);
+        let speed = b.events[&1].speed.clone().unwrap();
+        assert!((speed.kmh - 36.0).abs() < 0.5, "{speed:?}");
+        assert_eq!(speed.zone, "road");
+        b.quiet(5);
+        assert_eq!(b.events[&1].speed, Some(speed));
+
+        // A cyclist is out of sight before one and a half seconds are over.
+        let mut b = Bench::new(road.clone());
+        drive(&mut b, Object::Bicycle, 10.0, 2.2);
+        assert_eq!(b.events[&1].speed, None);
+        b.quiet(5);
+        let speed = b.events[&1].speed.clone().unwrap();
+        assert!((speed.kmh - 36.0).abs() < 0.5, "{speed:?}");
+
+        let mut b = Bench::new(road);
+        drive(&mut b, Object::Person, 5.0, 7.0);
+        assert_eq!((b.events.len(), b.events[&1].speed.is_none()), (1, true));
+    }
+
+    #[test]
     fn who_comes_in_and_goes_out_again_was_in_the_first_zone_twice() {
         let side = |name: &str, from: f32, to: f32| Zone {
             name: name.into(),
             area: Polygon(vec![[from, 0.0], [to, 0.0], [to, 1.0], [from, 1.0]]),
             stay_s: 0.0,
+            size_m: None,
         };
         let mut b = Bench::new(CameraDetect {
             zones: vec![
@@ -1445,6 +1633,7 @@ mod tests {
             name: name.into(),
             area: Polygon(vec![[from, 0.0], [to, 0.0], [to, 1.0], [from, 1.0]]),
             stay_s: 0.0,
+            size_m: None,
         };
         let mut b = Bench::new(CameraDetect {
             zones: vec![
@@ -1472,6 +1661,7 @@ mod tests {
             name: name.into(),
             area: Polygon(vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]),
             stay_s: 0.0,
+            size_m: None,
         };
         let mut b = Bench::new(CameraDetect {
             zones: vec![zone("yard"), zone("door")],

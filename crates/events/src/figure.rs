@@ -31,7 +31,7 @@ impl Events {
             "SELECT {} FROM event WHERE object = 'person' AND start_ms > ? AND end_ms < ? \
              AND NOT EXISTS (SELECT 1 FROM figured WHERE figured.event = event.id) \
              ORDER BY start_ms DESC, id DESC LIMIT 1",
-            read(true, true)
+            read(true, true, true)
         );
         self.conn
             .prepare_cached(&sql)?
@@ -77,6 +77,7 @@ mod tests {
             best_ms: id * 1000,
             area: Area::default(),
             zones: vec![],
+            speed: None,
             description: None,
             recognised: Recognised::default(),
         })

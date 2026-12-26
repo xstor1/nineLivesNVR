@@ -138,6 +138,13 @@
       {@render chips("Coming from", before.map((z) => [z, z]), f.cameFrom, (z) => (f.cameFrom = toggled(f.cameFrom, z)), "Anywhere. Choose one to be told who comes in, but not who goes out.")}
     {/if}
   {/if}
+  {#if overview.cameras.some((c) => c.detect?.speeds) || f.fast}
+    <label class="field">
+      Speed
+      <span class="unit"><input class="input" inputmode="decimal" placeholder="any" bind:value={f.fast} /> km/h or faster</span>
+      <span class="small mute">Only what drove through a zone that measures it. Empty means everything.</span>
+    </label>
+  {/if}
 {/snippet}
 
 {#snippet cameras(f: RuleForm)}

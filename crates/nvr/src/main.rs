@@ -14,7 +14,7 @@ use tracing_subscriber::EnvFilter;
 const RECORDER_SILENT_MS: i64 = 10_000;
 
 #[derive(Parser)]
-#[command(name = config::APP_NAME, about, version)]
+#[command(name = config::APP_NAME, about)]
 struct Cli {
     /// Configuration file.
     #[arg(

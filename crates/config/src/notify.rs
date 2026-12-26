@@ -58,6 +58,8 @@ pub struct Notify {
     /// Only who was in one of these zones before, so that coming in is not going out.
     #[serde(default)]
     pub came_from: Vec<String>,
+    /// Only what drove at least so fast through a zone that measures it.
+    pub min_kmh: Option<f32>,
     /// Events only while people are at home or away, as switched on the page.
     #[serde(default)]
     pub when: When,
@@ -196,6 +198,9 @@ impl Notify {
         let token = self.token.as_ref().map_or("", Secret::reveal);
         if !token.bytes().all(|b| b.is_ascii_graphic()) {
             wrong("the token may contain only letters, digits and signs without spaces");
+        }
+        if (self.min_kmh).is_some_and(|kmh| !(1.0..=300.0).contains(&kmh)) {
+            wrong("min_kmh must be between 1 and 300");
         }
         let hours = [&self.from, &self.to];
         if self.from.is_some() != self.to.is_some() {

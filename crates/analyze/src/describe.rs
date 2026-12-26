@@ -1016,6 +1016,7 @@ mod tests {
             best_ms: id,
             area: Area::default(),
             zones: vec![],
+            speed: None,
             description: None,
             recognised: events::Recognised::default(),
         };

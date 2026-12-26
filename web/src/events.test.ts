@@ -35,6 +35,8 @@ import {
   update,
   visits,
   zonesBefore,
+  fastest,
+  speedText,
 } from "./events.ts";
 
 const at = (day: number, h: number, m = 0) => new Date(2026, 11, day, h, m).getTime();
@@ -90,6 +92,7 @@ test("a choice survives the address", () => {
     hours: [22 * 60, 6 * 60 + 30] as [number, number],
     during: undefined,
     long: 10,
+    fast: 50,
     text: "café & dog",
     like: [7, 9],
     unlike: [8],
@@ -101,7 +104,7 @@ test("a choice survives the address", () => {
   const address = choiceAddress(choice);
   assert.equal(
     address,
-    "?text=caf%C3%A9+%26+dog&spot=gate@1700&like=7,9&unlike=8&object=person,dog&camera=gate,yard&zone=back+yard&from=street&day=2026-12-05&until=2026-12-07&hours=22:00-06:30&long=10&sure=1&person=3&plate=1AB",
+    "?text=caf%C3%A9+%26+dog&spot=gate@1700&like=7,9&unlike=8&object=person,dog&camera=gate,yard&zone=back+yard&from=street&day=2026-12-05&until=2026-12-07&hours=22:00-06:30&long=10&fast=50&sure=1&person=3&plate=1AB",
   );
   assert.deepEqual(parseChoice(address.slice(1)), choice);
   assert.equal(choiceAddress({ objects: [], cameras: [] }), "");
@@ -349,4 +352,17 @@ test("only a time that is not too long is summed up", () => {
   assert.ok(!days(9));
   assert.ok(!can(choiceAddress({ objects: [], cameras: [], hours: [22 * 60, 6 * 60] })), "a month of nights");
   assert.ok(can(choiceAddress({ objects: [], cameras: [], during: [now - DAY, now] })));
+});
+
+test("fast vehicles can be chosen", () => {
+  const choice = parseChoice("object=car&fast=50");
+  assert.equal(choice.fast, 50);
+  assert.equal(choiceAddress(choice), "?object=car&fast=50");
+  assert.equal(choiceQuery(choice, 0), "object=car&min_kmh=50");
+  assert.deepEqual(["fast=x", "fast=-3", "fast=0"].map((a) => parseChoice(a).fast), [undefined, undefined, undefined]);
+  assert.equal(speedText({ speed: { kmh: 51.6, zone: "Road" } }), "52 km/h");
+  assert.equal(speedText({ speed: null }), "");
+  const drove = [30, undefined, 80, 50].map((kmh) => ({ speed: kmh ? { kmh, zone: "Road" } : null }));
+  assert.equal(fastest(drove)?.speed?.kmh, 80);
+  assert.equal(fastest([{ speed: null }]), undefined);
 });

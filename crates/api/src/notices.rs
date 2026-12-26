@@ -10,7 +10,7 @@ use axum::http::HeaderMap;
 use axum::{Extension, Json};
 use config::General;
 use events::{Bookmark, Events, People};
-use notify::{Follower, Link, Message, Mode, News, Rules, Sender};
+use notify::{Follower, Link, Message, Mode, News, Present, Rules, Sender};
 use serde_json::{Value, json};
 
 use crate::log::Told;
@@ -73,7 +73,7 @@ struct Found {
     news: Vec<News>,
     messages: Vec<Message>,
     pictures: HashMap<i64, Vec<u8>>,
-    present: BTreeMap<(String, config::Object), usize>,
+    present: Present,
 }
 
 pub async fn run(app: Shared) {
@@ -343,9 +343,9 @@ fn look(
     // If the analysis died, nobody ended its events.
     let running = now - db.status()?.0.heartbeat_ms < HEARTBEAT_MS;
     let present = if running {
-        follower.present()
+        db.there()?.into_iter().collect()
     } else {
-        BTreeMap::new()
+        Present::default()
     };
     Ok(Found {
         news,
@@ -497,6 +497,7 @@ mod tests {
             best_ms: now,
             area: Area::default(),
             zones: vec![],
+            speed: None,
             description: None,
             recognised: Recognised::default(),
         };

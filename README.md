@@ -25,8 +25,7 @@ and prints the address of the web page. If Docker or the NVIDIA Container Toolki
 them. Cameras are added on the page: it shows those that it finds in the network. Enter the login, and *Find streams* asks the camera for the rest.
 **Coming from Frigate?** Give the page your `config.yml`.
 
-- **To update**, run the same command again. Settings and recordings stay. If the new version does not record, the one
-  before comes back by itself.
+- **To update**, run the same command again. [More about that](#update).
 - **Without questions:** `./install.sh --yes --user me --recordings /mnt/disk`, `./install.sh --help` lists the rest.
 - **By hand**, with Docker Compose only: [docs/by-hand.md](docs/by-hand.md).
 
@@ -36,6 +35,27 @@ them. Cameras are added on the page: it shows those that it finds in the network
 | Detection | an NVIDIA card with driver 550 or newer, x86-64 | 0.7 GB of its memory; tried on an RTX 2060 Super only |
 | Descriptions in sentences | 4 GB of memory on that card, better 8 GB | optional |
 
+## Update
+
+Run the command from the installation once more, on the computer with Ninelives and as the same user:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/xstor1/nineLivesNVR/main/install.sh | bash
+```
+
+It fetches the newest version, builds it and starts it. If you chose another directory than `~/ninelives`, run `./install.sh` in there.
+
+- **What stays:** recordings, exports, events, cameras, names, logins and all settings.
+- **How long recording stops:** the old version goes on while the new one is built, so only for the moment of the change.
+- **If it goes wrong:** when no camera is recorded or the page does not answer afterwards, the version from before comes back by itself, and
+  the script says so. What happened is in `install.log`.
+- **Which version you have** is at the bottom of the menu, on a phone under *More*. It is the start of a commit. If the newest one in
+  [the list](https://github.com/xstor1/nineLivesNVR/commits/main) begins with something else, there is something new.
+  Ninelives does not look for updates by itself.
+- **After it**, load a page that was open once more.
+
+Installed with Docker Compose only, or want to go back to an older version: [docs/by-hand.md](docs/by-hand.md#updating-and-removing).
+
 ## What it does
 
 ![Events with descriptions](docs/images/events.jpg)
@@ -44,6 +64,7 @@ them. Cameras are added on the page: it shows those that it finds in the network
   there is space, and those with events can stay longer.
 - **Finds people, cars, trucks, buses, bicycles, motorcycles, dogs and cats**, in zones and with ignored areas you draw
   on the picture. Birds, horses, cows, sheep and bears can be switched on.
+- **Estimates how fast cars drive** through a zone of which you have measured two sides, and tells you about whoever is too fast.
 - **Searches by a description**, such as "person with a red backpack", in English, or for what looks like an event or
   like anything you draw around. Say what is the same, and see where it was and when. People are compared by their
   figure as well, which works without a face but is still rough.

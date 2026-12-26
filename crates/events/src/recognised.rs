@@ -115,7 +115,7 @@ impl Events {
                UNION ALL \
                SELECT e.id FROM look JOIN event e ON e.id = look.event \
                  WHERE NOT look.ended AND e.end_ms < ?2 AND e.object IN ({names})))",
-            read(true, true)
+            read(true, true, true)
         );
         let found = self
             .conn
@@ -325,6 +325,7 @@ mod tests {
             best_ms: id * 1000,
             area: Area::default(),
             zones: vec![],
+            speed: None,
             description: None,
             recognised: Recognised::default(),
         })

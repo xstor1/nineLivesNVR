@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use config::Object;
+use config::{Object, Polygon};
 use serde_json::{Map, Value, json};
 use url::Url;
 
@@ -419,6 +419,8 @@ fn detect(all: &Value, c: &Value, has_sub: bool, notes: &mut Vec<String>) -> Val
         result.insert("ignore".into(), ignore.into());
     }
     let mut zones = Vec::new();
+    let units = at(all, &["ui", "unit_system"]).and_then(Value::as_str);
+    let feet = units == Some("imperial");
     for (name, zone) in at(c, &["zones"])
         .and_then(Value::as_object)
         .into_iter()
@@ -432,10 +434,20 @@ fn detect(all: &Value, c: &Value, has_sub: bool, notes: &mut Vec<String>) -> Val
             .unwrap_or(name);
         let stay = zone.get("loitering_time").and_then(Value::as_f64);
         let stay = stay.filter(|s| *s > 0.0 && *s <= 3600.0);
+        let measured = numbers(zone.get("distances"));
+        let sides = sides(&measured, feet).filter(|_| areas.first().is_some_and(|a| is_road(a)));
+        if !measured.is_empty() && sides.is_none() {
+            notes.push(format!(
+                "Zone {title}: its distances are left out. To measure speed here, it has to be a rectangle on the ground."
+            ));
+        }
         zones.extend(areas.into_iter().take(1).map(|area| {
             let mut zone = json!({ "name": title, "area": area });
             if let Some(stay) = stay {
                 zone["stay_s"] = stay.into();
+            }
+            if let Some(sides) = sides {
+                zone["size_m"] = json!(sides);
             }
             zone
         }));
@@ -458,6 +470,42 @@ fn detect(all: &Value, c: &Value, has_sub: bool, notes: &mut Vec<String>) -> Val
         );
     }
     Value::Object(result)
+}
+
+/// A list, or a text with commas.
+fn numbers(value: Option<&Value>) -> Vec<f64> {
+    let number = |v: &Value| match v {
+        Value::String(text) => text.trim().parse().ok(),
+        v => v.as_f64(),
+    };
+    match value {
+        Some(Value::String(text)) => text
+            .split(',')
+            .filter_map(|t| t.trim().parse().ok())
+            .collect(),
+        Some(Value::Array(list)) => list.iter().filter_map(number).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Otherwise the settings with it would be refused, and with them all cameras.
+#[allow(clippy::cast_possible_truncation, reason = "from 0 to 1")]
+fn is_road(area: &[[f64; 2]]) -> bool {
+    let points = area.iter().map(|p| p.map(|v| v as f32));
+    Polygon(points.collect()).is_road()
+}
+
+/// Frigate knows all four sides of a zone, and here it is a rectangle. If those that face each
+/// other are about the same, it is one, measured with little care.
+fn sides(measured: &[f64], feet: bool) -> Option<[f64; 2]> {
+    let [a, b, c, d] = *measured else { return None };
+    let metres = if feet { 0.3048 } else { 1.0 };
+    let side = |x: f64, y: f64| {
+        let mean = (x + y) / 2.0 * metres;
+        let same = (x - y).abs() <= 0.2 * x.max(y);
+        (same && (1.0..=1000.0).contains(&mean)).then(|| (mean * 10.0).round() / 10.0)
+    };
+    Some([side(a, c)?, side(b, d)?])
 }
 
 #[cfg(test)]
@@ -560,6 +608,38 @@ cameras:
             json!(["person", "car", "bird", "truck"])
         );
         assert_eq!(tracked("person"), json!(["person"]));
+    }
+
+    #[test]
+    fn measured_zones_measure_here_as_well() {
+        const ROAD: &str = "0.4,0.3,0.6,0.3,0.9,0.9,0.1,0.9";
+        let drawn = |corners: &str, distances: &str, units: &str| {
+            let import = read(&format!(
+                "ui: {{ unit_system: {units} }}\n\
+                 cameras: {{ a: {{ ffmpeg: {{ inputs: [{{ path: rtsp://10.0.0.1/a, roles: [record, detect] }}] }}, \
+                 zones: {{ road: {{ coordinates: '{corners}', distances: {distances} }} }} }} }}"
+            ));
+            let camera = &import.cameras[0];
+            let zone = camera.settings.as_ref().unwrap()["detect"]["zones"][0].clone();
+            (
+                zone["size_m"].clone(),
+                camera.notes.join(" ").contains("distances"),
+            )
+        };
+        let zone = |distances: &str, units: &str| drawn(ROAD, distances, units);
+        assert_eq!(
+            zone("'10,12,11,13'", "metric"),
+            (json!([10.5, 12.5]), false)
+        );
+        assert_eq!(
+            zone("[10, 100, 10, 100]", "imperial"),
+            (json!([3.0, 30.5]), false)
+        );
+        assert_eq!(zone("'10,12,20,13'", "metric"), (json!(null), true));
+        assert_eq!(zone("'10,12'", "metric"), (json!(null), true));
+        // One corner goes inwards. Settings with that are refused, and no camera would be added.
+        let bent = "0.4,0.3,0.6,0.3,0.5,0.4,0.1,0.9";
+        assert_eq!(drawn(bent, "'10,12,11,13'", "metric"), (json!(null), true));
     }
 
     #[test]

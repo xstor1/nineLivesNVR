@@ -1,7 +1,8 @@
 //! Keys with which other programs may ask, instead of the password of a person.
 //!
 //! A key can do less than a person: it adds bookmarks, and if somebody allows it, it
-//! reads what a person may see who only watches. It never changes settings.
+//! reads what a person may see who only watches, or switches between home and away. It
+//! never changes settings.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -31,6 +32,9 @@ pub struct Key {
     /// The key itself is shown once and not kept.
     digest: String,
     reads: bool,
+    /// Between home and away. Keys from before did not know this.
+    #[serde(default)]
+    switches: bool,
     /// All if it is missing.
     cameras: Option<Vec<String>>,
     made_ms: i64,
@@ -45,6 +49,11 @@ impl Key {
     /// Everything new is forbidden until it is listed here.
     pub fn may(&self, method: &Method, path: &str) -> bool {
         match *method {
+            // It is the same for all cameras, so a key for some of them does not read it.
+            Method::GET | Method::HEAD if path == "/api/mode" => {
+                self.switches || self.reads && self.cameras.is_none()
+            }
+            Method::PUT => self.switches && path == "/api/mode",
             // Asking for the positions of a camera logs in there, and a wrong login counts.
             Method::GET | Method::HEAD => {
                 self.reads
@@ -62,6 +71,7 @@ impl Key {
         json!({
             "name": self.name,
             "reads": self.reads,
+            "switches": self.switches,
             "cameras": self.cameras,
             "made_ms": self.made_ms,
             "used_ms": self.used_ms,
@@ -195,6 +205,8 @@ pub struct Wanted {
     name: String,
     #[serde(default)]
     reads: bool,
+    #[serde(default)]
+    switches: bool,
     cameras: Option<Vec<String>>,
 }
 
@@ -230,6 +242,7 @@ pub async fn create(
         name,
         digest: digest(&secret),
         reads: wanted.reads,
+        switches: wanted.switches,
         cameras: wanted.cameras,
         made_ms: now_ms(),
         used_ms: None,

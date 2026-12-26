@@ -31,12 +31,13 @@ address of your choice, or with [MQTT](guide.md#home-assistant-and-mqtt).
 
 ### `GET /api/cameras`
 
-All cameras and how they are.
+All cameras and how they are. `version` is the commit the program was made from, or `null` if nobody has told it.
 
 ```json
 {
   "now_ms": 1767225600000,
-  "version": "0.2.0",
+  "version": "d66f450",
+  "recorded": 1,
   "recorder": { "running": true, "error": null },
   "analyzer": { "running": true, "error": null },
   "cameras": [
@@ -69,6 +70,7 @@ All cameras and how they are.
 | `oldest_ms`, `newest_ms` | from when to when there are recordings, with gaps perhaps |
 | `detect` | `null` if nothing is looked for there; `present` is what it sees right now, `unusual_ms` since when it may be covered or turned |
 | `own_events` | `null` if nobody wants to know what the camera notices itself; `on` is whether it is connected, `last` what it told last and when, or `null` |
+| `recorded` | how many of these cameras are being recorded now |
 | `analyzer` | `null` if detection is switched off |
 
 ### `GET /api/cameras/NAME/picture.jpg`
@@ -126,6 +128,7 @@ What was seen, the latest first.
       "best_ms": 1767225604200,
       "area": { "x": 0.41, "y": 0.22, "w": 0.09, "h": 0.31 },
       "zones": ["Driveway"],
+      "speed": null,
       "description": { "text": "A man in a yellow jacket carries a parcel.", "confirmed": true },
       "recognised": { "face": true, "name": "Eva", "plate": null, "plate_name": null }
     }
@@ -138,6 +141,7 @@ What was seen, the latest first.
 |---|---|
 | `end_ms` | `null` while it goes on. An event that has ended can go on again if the same object comes back |
 | `zones` | in the order in which they were entered; one that was left and entered again is there again |
+| `speed` | the highest one of a vehicle in a zone that measures it: `{ "kmh": 47.3, "zone": "Road" }`; otherwise `null`. An estimate |
 | `best_ms`, `area` | when and where it was seen best; parts of the picture from 0 to 1, from the top left |
 | `description` | from the language model, `null` without one or before it is written; `confirmed` is `false` if the model does not see the object |
 | `recognised` | whose face and which number plate, if that is switched on |
@@ -152,6 +156,7 @@ Everything in the address is optional, and an event has to fit all of it:
 | `from`, `to` | events that go on in this time |
 | `min_score` | from 0 to 1 |
 | `min_ms` | how long it lasts at least |
+| `min_kmh` | how fast it was at least, where that is measured |
 | `words` | words that are in the description |
 | `text` | what the picture should show, in English; the most similar come first, and there is no next page |
 | `person` | numbers from `/api/people`, or `unknown` for faces without a name |
@@ -223,8 +228,39 @@ There are 500 at most in one answer. With `more`, ask again with `to` at the sta
 
 ### `POST /api/bookmarks`
 
-Marks a moment. Every key may do this, and it is the only thing a key can change. The
+Marks a moment. Every key may do this. Beside it, a key can only [switch between home and away](#get-apimode), if you allow it. The
 [guide](guide.md#bookmarks-also-from-other-programs) tells what to send. The answer is the bookmark.
+
+## Home and away
+
+### `GET /api/mode`
+
+Whether somebody is at home, as far as the messages are concerned.
+
+```json
+{ "away": true, "since_ms": 1767225600000, "by": "hand", "quiet_until_ms": null }
+```
+
+| | |
+|---|---|
+| `by` | what else switches it: `hand` (nothing), `phones` or `week` (the plan) |
+| `quiet_until_ms` | until when somebody has paused all messages, or `null` |
+
+For keys that may switch, and for those that read all cameras.
+
+### `PUT /api/mode`
+
+Switches. Only for a key with *Switch between home and away*. Send `{"away": true}` or `{"away": false}`; the answer is the same as above.
+Sending the same again changes nothing. A key cannot pause messages.
+
+```bash
+curl -X PUT http://SERVER:8080/api/mode \
+  -H "Authorization: Bearer nvr_…" \
+  -H "Content-Type: application/json" \
+  -d '{"away": true}'
+```
+
+It counts like the button on the page: if phones or a plan switch as well, the last one wins. *Settings → Log* tells which program it was.
 
 ## The rest
 

@@ -1,7 +1,6 @@
 [package]
 name = "notify"
 description = "Tells phones and other programs about events and troubles"
-version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true

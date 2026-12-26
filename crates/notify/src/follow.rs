@@ -190,16 +190,6 @@ impl Follower {
             .retain(|_, f| !settled(&f.event, now_ms - RESUMES_MS));
         Ok(news)
     }
-
-    /// What is there now, by camera.
-    pub fn present(&self) -> BTreeMap<(String, Object), usize> {
-        let mut present = BTreeMap::new();
-        for f in self.open.values().filter(|f| f.event.end_ms.is_none()) {
-            let place = (f.event.camera.clone(), f.event.object);
-            *present.entry(place).or_default() += 1;
-        }
-        present
-    }
 }
 
 /// A little longer than anybody waits, so that rules see it to the end.
@@ -246,6 +236,7 @@ pub(crate) mod tests {
             best_ms: start_ms,
             area: Area::default(),
             zones: vec![],
+            speed: None,
             description: None,
             recognised: events::Recognised::default(),
         }
@@ -259,56 +250,57 @@ pub(crate) mod tests {
     fn every_change_is_told_once_and_the_past_never() {
         let dir = tempfile::tempdir().unwrap();
         let mut db = Events::open(&dir.path().join("events.db")).unwrap();
+        // It is not told, but it is there and counts.
         put(&mut db, event(1, T0 - 5000));
         let mut follower = Follower::default();
         let mut look = |db: &Events, now| {
             let news = follower.look(now, db, None).unwrap();
-            let present = follower.present().values().sum::<usize>();
+            let present = db.there().unwrap().len();
             let news: Vec<_> = news.into_iter().map(|n| (n.event.id, n.what)).collect();
             (news, present)
         };
-        assert_eq!(look(&db, T0), (vec![], 0));
+        assert_eq!(look(&db, T0), (vec![], 1));
 
         put(&mut db, event(2, T0));
-        assert_eq!(look(&db, T0 + 1000), (vec![(2, What::Began)], 1));
-        assert_eq!(look(&db, T0 + 2000), (vec![], 1));
+        assert_eq!(look(&db, T0 + 1000), (vec![(2, What::Began)], 2));
+        assert_eq!(look(&db, T0 + 2000), (vec![], 2));
         let walks = |zones: &[&str]| Event {
             zones: zones.iter().map(|&z| z.into()).collect(),
             ..event(2, T0)
         };
         put(&mut db, walks(&["Street"]));
-        assert_eq!(look(&db, T0 + 2100), (vec![(2, What::Entered)], 1));
-        assert_eq!(look(&db, T0 + 2200), (vec![], 1));
+        assert_eq!(look(&db, T0 + 2100), (vec![(2, What::Entered)], 2));
+        assert_eq!(look(&db, T0 + 2200), (vec![], 2));
         put(&mut db, walks(&["Street", "Yard", "Door"]));
-        assert_eq!(look(&db, T0 + 2300), (vec![(2, What::Entered)], 1));
+        assert_eq!(look(&db, T0 + 2300), (vec![(2, What::Entered)], 2));
         let ended = Event {
             end_ms: Some(T0 + 3000),
             ..walks(&["Street", "Yard", "Door"])
         };
         put(&mut db, ended);
-        assert_eq!(look(&db, T0 + 4000), (vec![(2, What::Ended)], 0));
+        assert_eq!(look(&db, T0 + 4000), (vec![(2, What::Ended)], 1));
         let seen = Description {
             text: "A cat.".into(),
             confirmed: true,
         };
         db.described(2, Some(&seen), Some(Object::Cat)).unwrap();
         let news = vec![(2, What::Changed), (2, What::Described)];
-        assert_eq!(look(&db, T0 + 6000), (news, 0));
-        assert_eq!(look(&db, T0 + 100_000), (vec![], 0));
+        assert_eq!(look(&db, T0 + 6000), (news, 1));
+        assert_eq!(look(&db, T0 + 100_000), (vec![], 1));
         // The cat is back.
         let back = Event {
             object: Object::Cat,
             ..event(2, T0)
         };
         put(&mut db, back.clone());
-        assert_eq!(look(&db, T0 + 500_000), (vec![(2, What::Resumed)], 1));
+        assert_eq!(look(&db, T0 + 500_000), (vec![(2, What::Resumed)], 2));
         let ended = Event {
             end_ms: Some(T0 + 600_000),
             ..back
         };
         put(&mut db, ended);
-        assert_eq!(look(&db, T0 + 601_000), (vec![(2, What::Ended)], 0));
-        assert_eq!(look(&db, T0 + 1_300_000), (vec![], 0));
+        assert_eq!(look(&db, T0 + 601_000), (vec![(2, What::Ended)], 1));
+        assert_eq!(look(&db, T0 + 1_300_000), (vec![], 1));
         assert!(follower.open.is_empty());
     }
 

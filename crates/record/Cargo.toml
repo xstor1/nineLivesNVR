@@ -1,7 +1,6 @@
 [package]
 name = "record"
 description = "Receives cameras and writes them to disk"
-version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true

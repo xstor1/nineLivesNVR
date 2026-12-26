@@ -75,6 +75,7 @@ listen = "127.0.0.1:8080"
 # format = "ntfy"           # or "json" for a webhook
 # objects = ["person"]      # also cameras = [...] and zones = [...]
 # came_from = ["Street"]    # with zones: only who was in this one before
+# min_kmh = 50              # only who drives so fast through a zone that measures it
 # when = "away"            # or "home"; switched in the menu of the page
 # from = "22:00"            # only at these hours
 # to = "06:00"
@@ -141,4 +142,5 @@ password = "change me"      # or password_env = "GATE_PASSWORD"
 # ]
 # zones = [
 #   { name = "driveway", area = [[0.2, 0.5], [0.8, 0.5], [1.0, 1.0], [0.0, 1.0]], stay_s = 5 },   # who only passes does not count
+#   { name = "road", area = [[0.4, 0.3], [0.6, 0.3], [0.9, 0.9], [0.1, 0.9]], size_m = [6, 20] },   # measures speed: a rectangle on the ground, metres from corner 1 to 2 and 2 to 3
 # ]
