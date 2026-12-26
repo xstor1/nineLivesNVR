@@ -490,6 +490,11 @@ changed, so filters and limits for single cameras hold as in the list. Text that
 is made harmless. Tested: the rows, the pages and the limit by unit tests, and the button in Chrome with a simulated server. **Not tested:** opening the
 file in Excel or LibreOffice, and thousands of real events.
 
+### Names for cats and dogs
+
+They get names like people do ([ADR 0029](adr/0029-cats-and-dogs.md), [how to](guide.md#cats-and-dogs), [measurement](reports/2026-12-26-cats-and-dogs.md)). TRIED
+**Not tested:** how often a name is right, because nobody has named the cats yet, more than two animals, and dogs.
+
 ### Passkeys
 
 Log in with a finger, a face or the PIN of a device ([ADR 0028](adr/0028-passkeys.md), [how to](guide.md#log-in-with-a-passkey)). Tests cover all three

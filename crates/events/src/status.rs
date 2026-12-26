@@ -164,6 +164,8 @@ pub struct RecogniseStatus {
     /// Looks after which there was a face or a plate.
     pub faces: u64,
     pub plates: u64,
+    /// ... or a cat or a dog.
+    pub pets: u64,
     pub seconds: f64,
     /// Events nobody has looked at yet, and those that had to wait for too long.
     pub waiting: u32,

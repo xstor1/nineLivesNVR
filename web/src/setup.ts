@@ -54,7 +54,7 @@ export interface Setup {
     keep_events_days: number | null;
     detect: boolean; objects: ObjectName[]; min_score: number | null;
     fps: number; motion_threshold: number; min_size: number;
-    /** Number plates or faces are looked for at all. */
+    /** Number plates, faces, cats or dogs are looked for at all. */
     recognise: boolean;
   };
 }
@@ -238,7 +238,7 @@ export interface Form {
   fps: string;
   threshold: string;
   size: string;
-  /** Number plates and faces, if they are looked for at all. */
+  /** Number plates, faces, cats and dogs, if they are looked for at all. */
   recognise: boolean;
   /** Whether it is told when the camera is covered or turned. */
   watched: boolean;

@@ -319,7 +319,7 @@ fn look(
     rules: &mut Rules,
 ) -> index::Result<Found> {
     let now = now_ms();
-    let wanted = config.recognise.faces || config.recognise.plates;
+    let wanted = config.recognise.any();
     let names = config.storage.known_db();
     // Without names it is still worth telling.
     let people = (wanted && names.exists())

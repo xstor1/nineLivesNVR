@@ -5,6 +5,7 @@ use axum::extract::{Path, State};
 use axum::http::{StatusCode, header};
 use axum::response::IntoResponse;
 use axum::{Extension, Json};
+use config::Object;
 use events::{Event, Events, People, plain_plate};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -21,6 +22,10 @@ const LONGEST_NAME: usize = 60;
 const BAD_NAME: Failure = Failure(StatusCode::BAD_REQUEST, "a name has 1 to 60 characters");
 const TAKEN: Failure = Failure(StatusCode::CONFLICT, "somebody has this name already");
 const BAD_PLATE: Failure = Failure(StatusCode::BAD_REQUEST, "this is not a number plate");
+const OTHER_KIND: Failure = Failure(
+    StatusCode::BAD_REQUEST,
+    "a person cannot be a cat or a dog, or the other way round",
+);
 const BAD_PICTURE: Failure = Failure(StatusCode::BAD_REQUEST, "this is not a JPEG picture");
 
 fn name(text: &str) -> Result<String, Failure> {
@@ -102,13 +107,21 @@ pub async fn list(
         "plates": plates,
         // Pictures on which no face was found.
         "faceless": status.faceless,
-        "error": status.error.filter(|_| wanted.faces || wanted.plates),
+        "error": status.error.filter(|_| wanted.any()),
     })))
 }
 
 #[derive(Deserialize)]
 pub struct Named {
     name: String,
+}
+
+#[derive(Deserialize)]
+pub struct New {
+    name: String,
+    /// A cat or a dog.
+    #[serde(default)]
+    pet: bool,
 }
 
 /// By name, because the number says nothing to anybody.
@@ -122,11 +135,12 @@ async fn tell_whom(app: &Shared, told: &Told, id: i64) {
 pub async fn add(
     State(app): State<Shared>,
     Extension(told): Extension<Told>,
-    Json(given): Json<Named>,
+    Json(given): Json<New>,
 ) -> Result<impl IntoResponse, Failure> {
     let name = name(&given.name)?;
     told.about(&name);
-    let id = change(&app, move |db| db.add(&name)).await?;
+    let id = change(&app, move |db| db.add(&name, given.pet)).await?;
+    let id = id.ok_or(TAKEN)?;
     Ok((StatusCode::CREATED, Json(json!({ "id": id }))))
 }
 
@@ -157,14 +171,22 @@ pub struct FromEvent {
     event: i64,
 }
 
-/// The face of an event belongs to this person.
+/// The face of an event belongs to this person, or this is the cat or the dog of the event.
 pub async fn add_from_event(
     State(app): State<Shared>,
     Path(id): Path<i64>,
     Json(given): Json<FromEvent>,
 ) -> Result<impl IntoResponse, Failure> {
-    let face = app.events.query(move |db| db.face(given.event)).await?;
-    let face = face.ok_or(NOT_FOUND)?;
+    let (event, face) = app
+        .events
+        .query(move |db| Ok((db.get(given.event)?, db.face(given.event)?)))
+        .await?;
+    let (event, face) = event.zip(face).ok_or(NOT_FOUND)?;
+    let people = app.people.query(events::People::list).await?;
+    let whose = people.iter().find(|p| p.id == id).ok_or(NOT_FOUND)?;
+    if whose.pet != Object::PETS.contains(&event.object) {
+        return Err(OTHER_KIND);
+    }
     store(&app, id, face.jpeg).await
 }
 

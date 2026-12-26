@@ -1,10 +1,11 @@
-"""Prepares the models that read number plates and recognise faces and figures.
+"""Prepares the models that read number plates and recognise faces, figures, cats and dogs.
 
-All of them are published ready to use. This checks that they are the expected
+All but the last one are published ready to use. This checks that they are the expected
 files, gives them one form (one input with numbers from 0 to 255, always as
 32-bit numbers) and writes into them what nvr has to know.
 
-What was considered, and why these: docs/adr/0016-plates-and-faces.md.
+What was considered, and why these: docs/adr/0016-plates-and-faces.md and
+docs/adr/0029-cats-and-dogs.md.
 """
 
 import argparse
@@ -52,13 +53,22 @@ MODELS = {
         "subtract": [0.485 * 255, 0.456 * 255, 0.406 * 255],
         "divide": [0.229 * 255, 0.224 * 255, 0.225 * 255],
     },
+    "pet": {
+        "url": f"{HUB}/AvitoTech/DINO-v2-small-for-animal-identification/resolve/"
+        "a3ea88f20537d9c605da65894243ab68469db1bd/model.safetensors",
+        "sha256": "059fb5e92a93485c243da7bf4e2ad17b4bd790d3379a6615326e79bae554a1be",
+        "licence": "Apache-2.0",
+        "weights": True,
+        "subtract": [0.485 * 255, 0.456 * 255, 0.406 * 255],
+        "divide": [0.229 * 255, 0.224 * 255, 0.225 * 255],
+    },
 }
 
 
 def fetch(name, folder):
     spec = MODELS[name]
     folder.mkdir(parents=True, exist_ok=True)
-    target = folder / f"{name}.onnx"
+    target = folder / f"{name}.{'safetensors' if 'weights' in spec else 'onnx'}"
     if not target.exists():
         part = target.with_suffix(".part")
         urllib.request.urlretrieve(spec["url"], part)
@@ -66,6 +76,42 @@ def fetch(name, folder):
     digest = hashlib.sha256(target.read_bytes()).hexdigest()
     if digest != spec["sha256"]:
         raise SystemExit(f"{name}: unexpected checksum {digest}")
+    return target
+
+
+def from_weights(file):
+    """The published weights of a DINOv2-small as a graph for pictures of 224 x 224 pixels."""
+    import torch
+    from safetensors.torch import load_file
+    from transformers import Dinov2Config, Dinov2Model
+
+    inner = Dinov2Model(Dinov2Config(hidden_size=384, num_attention_heads=6, image_size=518, patch_size=14))
+    inner.load_state_dict(load_file(file))
+    inner.eval()
+    picture = torch.randn(1, 3, 224, 224)
+    want = inner(picture).last_hidden_state[:, 0].detach().numpy()
+    # The places of the parts are worked out once, for this size.
+    places = inner.embeddings
+    fitting = places.interpolate_pos_encoding(torch.zeros(1, 257, 384), 224, 224)
+    places.position_embeddings = torch.nn.Parameter(fitting)
+    places.interpolate_pos_encoding = lambda *_: places.position_embeddings
+
+    class Numbers(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.inner = inner
+
+        def forward(self, picture):
+            return self.inner(picture).last_hidden_state[:, 0]
+
+    target = file.with_suffix(".onnx")
+    torch.onnx.export(
+        Numbers(), (picture,), target, input_names=["pixels"], output_names=["numbers"], opset_version=17, dynamo=False
+    )
+    session = onnxruntime.InferenceSession(target, providers=["CPUExecutionProvider"])
+    worst = float(numpy.abs(session.run(None, {"pixels": picture.numpy()})[0] - want).max())
+    if worst > 1e-3:
+        raise SystemExit(f"{file.name}: the result changed by {worst}")
     return target
 
 
@@ -123,6 +169,8 @@ def main():
     args.ship.mkdir(parents=True, exist_ok=True)
     for name in MODELS:
         source = fetch(name, args.cache)
+        if "weights" in MODELS[name]:
+            source = from_weights(source)
         model, facts, old = prepared(name, source)
         target = args.ship / f"{name}.onnx"
         onnx.save(model, target)

@@ -1,14 +1,16 @@
-//! Reads number plates and recognises faces and figures in pictures of single objects.
+//! Reads number plates and recognises faces, figures, cats and dogs in pictures of single
+//! objects.
 //!
 //! Everything runs on the processor. It is asked a few times for an event, not for
 //! every picture of a camera, so the graphics card stays free for the detection.
 //!
 //! The models are prepared by `models/export_details.py`. What was measured and
-//! why these: `docs/adr/0016-plates-and-faces.md`.
+//! why these: `docs/adr/0016-plates-and-faces.md` and `docs/adr/0029-cats-and-dogs.md`.
 
 mod common;
 mod faces;
 mod figures;
+mod pets;
 mod photo;
 mod plates;
 
@@ -21,6 +23,7 @@ use serde::Deserialize;
 pub use common::own_traits;
 pub use faces::{ALIKE, Face, Faces, LEAST_FACE, likeness};
 pub use figures::Figures;
+pub use pets::{Pet, Pets};
 pub use photo::{Photo, Scene};
 pub use plates::{Plate, Plates};
 

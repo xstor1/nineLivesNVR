@@ -1,5 +1,5 @@
 <script lang="ts">
-  /** Whose faces and number plates these are. */
+  /** Whose faces and number plates these are, and which cats and dogs. */
   import { type Found, type Overview } from "./api.ts";
   import Cat from "./Cat.svelte";
   import { LEAD } from "./events.ts";
@@ -14,6 +14,8 @@
     faceUrl,
     forgetPlate,
     getKnown,
+    isPet,
+    latest,
     type Known,
     nameless,
     namePlate,
@@ -29,6 +31,7 @@
     renamePerson,
     smaller,
     strangers,
+    titleOf,
     withPlates,
   } from "./people.ts";
   import { moment } from "./time.ts";
@@ -36,23 +39,26 @@
   let { overview, watches, limited }: { overview: Overview; watches: boolean; limited: boolean } = $props();
 
   const FACES = 60;
+  const LATELY = 8;
   const PLATES = 200;
 
   const faces = $derived(overview.analyzer?.faces ?? false);
+  const pets = $derived(overview.analyzer?.pets ?? false);
   const plates = $derived(overview.analyzer?.plates ?? false);
 
   let known = $state.raw<Known>();
   let strange = $state.raw<Found[]>([]);
   let named = $state.raw<ReadonlySet<number>>(new Set());
-  const unknown = $derived(nameless(strange, named));
+  let animals = $state.raw<Found[]>([]);
   let seen = $state.raw<Found[]>([]);
   let failed = $state(false);
 
   async function load() {
     try {
-      [known, strange, seen] = await Promise.all([
+      [known, strange, animals, seen] = await Promise.all([
         getKnown(),
         faces ? strangers(FACES) : [],
+        pets ? strangers(FACES, true) : [],
         plates ? withPlates(PLATES) : [],
       ]);
       failed = false;
@@ -90,12 +96,14 @@
     busy = false;
   }
 
-  /** The face or plate that gets a name. */
+  /** The face, the animal or the plate that gets a name. */
   let naming = $state<HTMLDialogElement>();
   let face = $state.raw<Found>();
   let plate = $state("");
   let shown = $state.raw<Found>();
   let name = $state("");
+  /** Those that it can be. */
+  const others = $derived(known?.people.filter((p) => p.pet === (face !== undefined && isPet(face))) ?? []);
   function nameFace(e: Found) {
     [face, shown, plate, name, problem] = [e, e, "", "", ""];
     naming?.showModal();
@@ -108,7 +116,7 @@
     act(async () => {
       if (plate) return namePlate(plate, name);
       if (!face) return;
-      const id = person?.id ?? called(known?.people ?? [], name)?.id ?? (await addPerson(name));
+      const id = person?.id ?? called(others, name)?.id ?? (await addPerson(name, isPet(face)));
       await addFace(id, face.id);
       named = new Set([...named, face.id]);
     }, naming);
@@ -126,9 +134,12 @@
   const forget = (work: Promise<unknown>) => work.then(() => (named = new Set()));
   let removing = $state(false);
   const person = $derived(known?.people.find((p) => p.id === chosen));
+  /** Where the name was given lately. It may be wrong. */
+  let lately = $state.raw<Found[]>([]);
   function edit(p: Person) {
-    [chosen, name, problem, removing] = [p.id, p.name, "", false];
+    [chosen, name, problem, removing, lately] = [p.id, p.name, "", false, []];
     editing?.showModal();
+    latest(p.id, LATELY).then((l) => p.id === chosen && (lately = l), () => {});
   }
   let adding = $state<HTMLDialogElement>();
   function add() {
@@ -143,7 +154,80 @@
     });
 </script>
 
-<Header title={faces && plates ? "People and plates" : plates ? "Number plates" : "People"}>
+{#snippet knownOnes(title: string, list: Person[])}
+  {#if list.length}
+    <section>
+      <h2>{title}</h2>
+      <ul>
+        {#each list as p (p.id)}
+          <li class="card">
+            {const usable = $derived(p.pictures.filter((n) => !known?.faceless.includes(n)))}
+            <span class="faces">
+              {#each p.pictures.slice(0, 4) as n (n)}<img src={pictureUrl(n)} alt="" loading="lazy" />{/each}
+              {#if !p.pictures.length}<span class="blank"><Cat size={36} asleep /></span>{/if}
+            </span>
+            <div class="text">
+              <b>{p.name}</b>
+              <!-- Who sees only some cameras gets no pictures, they may come from the others. -->
+              {#if !limited}
+                <span class={["small", usable.length ? "mute" : "red"]}
+                  >{usable.length ? `${usable.length} ${usable.length === 1 ? "picture" : "pictures"}` : p.pet ? "Needs a picture" : "Needs a picture with a face"}</span
+                >
+              {/if}
+            </div>
+            <div class="row">
+              <a class="button" href="#events?person={p.id}">Events</a>
+              {#if !watches}<button class="button" type="button" onclick={() => edit(p)}>Edit</button>{/if}
+            </div>
+          </li>
+        {/each}
+      </ul>
+    </section>
+  {/if}
+{/snippet}
+
+{#snippet withoutName(unknown: Found[], pet: boolean)}
+  <section>
+    <h2>{pet ? "Cats and dogs without a name" : "Faces without a name"}</h2>
+    {#if unknown.length}
+      <p class="small mute">
+        {watches
+          ? "The newest first."
+          : pet
+            ? "Press one to say which it is. Delete it if you do not know it: it does not ask again."
+            : "Press a face to say who it is. Delete it if it is blurred or on a television: it does not ask again."}
+      </p>
+      {#if problem && !naming?.open}<p class="small red" role="alert">{problem}</p>{/if}
+      <div class="strangers">
+        {#each unknown as e (e.id)}
+          <div class="stranger">
+            <svelte:element
+              this={watches ? "a" : "button"}
+              class="card face"
+              href={watches ? link(e) : undefined}
+              type={watches ? undefined : "button"}
+              role={watches ? "link" : "button"}
+              onclick={watches ? undefined : () => nameFace(e)}
+            >
+              <img src={faceUrl(e.id)} alt={pet ? "Pet" : "Face"} loading="lazy" />
+              <span class="small">{camera(e.camera)}</span>
+              <span class="small mute digits">{moment(e.start_ms, time.now)}</span>
+            </svelte:element>
+            {#if !watches}
+              <button class="cross" type="button" aria-label={pet ? "Delete this picture" : "Delete this face"} title={pet ? "Delete this picture" : "Delete this face"} disabled={busy} onclick={() => refuse(e)}
+                ><Icon name="close" size={16} /></button
+              >
+            {/if}
+          </div>
+        {/each}
+      </div>
+    {:else}
+      <p class="mute">None right now. {pet ? "Cats and dogs" : "Faces"} show up here when a camera sees them clearly.</p>
+    {/if}
+  </section>
+{/snippet}
+
+<Header title={titleOf({ faces, pets, plates })}>
   {#snippet detail()}Names are given here and stay on this server{/snippet}
   {#snippet actions()}
     {#if faces && !watches}<button class="button" type="button" onclick={add}>Add a person</button>{/if}
@@ -152,78 +236,21 @@
 
 {#if known?.error}<p class="card trouble">Nothing can be recognised right now: {known.error}</p>{/if}
 
-{#if !faces && !plates}
+{#if !faces && !pets && !plates}
   <div class="mute empty">
-    <p>Neither faces nor number plates are looked for.</p>
+    <p>Neither faces, pets nor number plates are looked for.</p>
     {#if !watches}<p><a class="link" href="#settings/detection">Switch them on in the settings</a></p>{/if}
   </div>
 {:else if !known}
   <p class="mute empty">{failed ? "This cannot be read right now. Trying again." : "Loading…"}</p>
 {:else}
   {#if faces}
-    {#if known.people.length}
-      <section>
-        <h2>Known people</h2>
-        <ul>
-          {#each known.people as p (p.id)}
-            <li class="card">
-              {const usable = $derived(p.pictures.filter((n) => !known?.faceless.includes(n)))}
-              <span class="faces">
-                {#each p.pictures.slice(0, 4) as n (n)}<img src={pictureUrl(n)} alt="" loading="lazy" />{/each}
-                {#if !p.pictures.length}<span class="blank"><Cat size={36} asleep /></span>{/if}
-              </span>
-              <div class="text">
-                <b>{p.name}</b>
-                <!-- Who sees only some cameras gets no pictures, they may come from the others. -->
-                {#if !limited}
-                  <span class={["small", usable.length ? "mute" : "red"]}
-                    >{usable.length ? `${usable.length} ${usable.length === 1 ? "picture" : "pictures"}` : "Needs a picture with a face"}</span
-                  >
-                {/if}
-              </div>
-              <div class="row">
-                <a class="button" href="#events?person={p.id}">Events</a>
-                {#if !watches}<button class="button" type="button" onclick={() => edit(p)}>Edit</button>{/if}
-              </div>
-            </li>
-          {/each}
-        </ul>
-      </section>
-    {/if}
-    <section>
-      <h2>Faces without a name</h2>
-      {#if unknown.length}
-        <p class="small mute">
-          {watches ? "The newest first." : "Press a face to say who it is. Delete it if it is blurred or on a television: it does not ask again."}
-        </p>
-        {#if problem && !naming?.open}<p class="small red" role="alert">{problem}</p>{/if}
-        <div class="strangers">
-          {#each unknown as e (e.id)}
-            <div class="stranger">
-              <svelte:element
-                this={watches ? "a" : "button"}
-                class="card face"
-                href={watches ? link(e) : undefined}
-                type={watches ? undefined : "button"}
-                role={watches ? "link" : "button"}
-                onclick={watches ? undefined : () => nameFace(e)}
-              >
-                <img src={faceUrl(e.id)} alt="Face" loading="lazy" />
-                <span class="small">{camera(e.camera)}</span>
-                <span class="small mute digits">{moment(e.start_ms, time.now)}</span>
-              </svelte:element>
-              {#if !watches}
-                <button class="cross" type="button" aria-label="Delete this face" title="Delete this face" disabled={busy} onclick={() => refuse(e)}
-                  ><Icon name="close" size={16} /></button
-                >
-              {/if}
-            </div>
-          {/each}
-        </div>
-      {:else}
-        <p class="mute">None right now. Faces show up here when a camera sees them clearly.</p>
-      {/if}
-    </section>
+    {@render knownOnes("Known people", known.people.filter((p) => !p.pet))}
+    {@render withoutName(nameless(strange, named), false)}
+  {/if}
+  {#if pets}
+    {@render knownOnes("Known cats and dogs", known.people.filter((p) => p.pet))}
+    {@render withoutName(nameless(animals, named), true)}
   {/if}
 
   {#if plates}
@@ -268,22 +295,24 @@
       void give();
     }}
   >
-    <h2 id="naming">{plate ? "Whose car is it?" : "Who is it?"}</h2>
+    <h2 id="naming">{plate ? "Whose car is it?" : face && isPet(face) ? "Which one is it?" : "Who is it?"}</h2>
     {#if shown}<img class={plate ? "plate" : "large"} src={plate ? plateUrl(shown.id) : faceUrl(shown.id)} alt="" />{/if}
     {#if plate}<p class="mute digits">{plate}</p>{/if}
-    {#if face && known?.people.length}
+    {#if face && others.length}
       <div class="chips">
-        {#each known.people as p (p.id)}
+        {#each others as p (p.id)}
           <button class="button" type="button" disabled={busy} onclick={() => give(p)}>{p.name}</button>
         {/each}
       </div>
     {/if}
-    {#if face}<p class="small mute">Blurred, or on a television? Delete it. The event stays.</p>{/if}
+    {#if face}
+      <p class="small mute">{isPet(face) ? "Not yours, or hard to see?" : "Blurred, or on a television?"} Delete it. The event stays.</p>
+    {/if}
     <input
       class="input"
       aria-label="Name"
       maxlength="60"
-      placeholder={plate ? "Such as Our car" : known?.people.length ? "Somebody else" : "Name"}
+      placeholder={plate ? "Such as Our car" : others.length ? (face && isPet(face) ? "Another one" : "Somebody else") : "Name"}
       bind:value={name}
     />
     {#if problem}<p class="small red" role="alert">{problem}</p>{/if}
@@ -343,12 +372,34 @@
             {#if known?.faceless.includes(n)}<span class="small red">No face</span>{/if}
           </span>
         {/each}
-        <label class="more" title="Add pictures">
-          <Icon name="plus" /><span class="small">Add</span>
-          <input type="file" class="hidden" accept="image/*" multiple disabled={busy} onchange={(e) => upload(e.currentTarget)} />
-        </label>
+        {#if !p.pet}
+          <label class="more" title="Add pictures">
+            <Icon name="plus" /><span class="small">Add</span>
+            <input type="file" class="hidden" accept="image/*" multiple disabled={busy} onchange={(e) => upload(e.currentTarget)} />
+          </label>
+        {/if}
       </div>
-      <p class="small mute">One face on each picture, from different sides. Pictures from the camera itself work best.</p>
+      <p class="small mute">
+        {p.pet
+          ? "More pictures come from the cats and dogs without a name. Three to five from different sides are good."
+          : "One face on each picture, from different sides. Pictures from the camera itself work best."}
+      </p>
+      {#if lately.length}
+        <p class="small">Lately recognised. Is one wrong? Press it.</p>
+        <div class="pictures">
+          {#each lately as e (e.id)}
+            <button
+              class="seen"
+              type="button"
+              title={`${camera(e.camera)}, ${moment(e.start_ms, time.now)}`}
+              onclick={() => {
+                editing?.close();
+                nameFace(e);
+              }}><img src={faceUrl(e.id)} alt="Recognised at {camera(e.camera)}" loading="lazy" /></button
+            >
+          {/each}
+        </div>
+      {/if}
       <form
         onsubmit={(e) => {
           e.preventDefault();
@@ -541,10 +592,17 @@
     width: 100%;
   }
   .one img,
+  .seen img,
   .more {
     width: 100%;
     aspect-ratio: 1;
     border-radius: 12px;
+  }
+  .seen {
+    padding: 0;
+    border: 0;
+    background: none;
+    cursor: pointer;
   }
   .cross {
     position: absolute;

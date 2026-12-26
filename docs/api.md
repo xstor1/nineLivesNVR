@@ -144,7 +144,7 @@ What was seen, the latest first.
 | `speed` | the highest one of a vehicle in a zone that measures it: `{ "kmh": 47.3, "zone": "Road" }`; otherwise `null`. An estimate |
 | `best_ms`, `area` | when and where it was seen best; parts of the picture from 0 to 1, from the top left |
 | `description` | from the language model, `null` without one or before it is written; `confirmed` is `false` if the model does not see the object |
-| `recognised` | whose face and which number plate, if that is switched on |
+| `recognised` | whose face, which cat or dog and which number plate, if that is switched on. `face` says that there is a picture of the face or the animal |
 
 Everything in the address is optional, and an event has to fit all of it:
 
@@ -159,7 +159,7 @@ Everything in the address is optional, and an event has to fit all of it:
 | `min_kmh` | how fast it was at least, where that is measured |
 | `words` | words that are in the description |
 | `text` | what the picture should show, in English; the most similar come first, and there is no next page |
-| `person` | numbers from `/api/people`, or `unknown` for faces without a name |
+| `person` | numbers from `/api/people`, or `unknown` for faces, cats and dogs without a name; with `object` only for one of them |
 | `plate` | a number plate or a part of it |
 | `hide_doubtful=true` | without those that the language model does not confirm |
 | `limit` | up to 500, otherwise 60 |
@@ -186,7 +186,7 @@ The object as it was seen best. While the event goes on, a better picture can fo
 
 ### `GET /api/events/ID/face.jpg`
 
-The face, if there is one. `/api/events/ID/plate.jpg` is the number plate.
+The face, or the cat or dog, if there is one. `/api/events/ID/plate.jpg` is the number plate.
 
 ### `GET /api/activity?from=…&to=…&step=…`
 
@@ -266,10 +266,10 @@ It counts like the button on the page: if phones or a plan switch as well, the l
 
 ### `GET /api/people`
 
-The people and number plates that have a name. A key for some cameras gets no plates and no pictures.
+The people, cats, dogs and number plates that have a name. A key for some cameras gets no plates and no pictures.
 
 ```json
-{ "people": [{ "id": 3, "name": "Eva" }], "plates": [{ "text": "1AB2345", "name": "Eva's car" }] }
+{ "people": [{ "id": 3, "name": "Eva", "pet": false }, { "id": 4, "name": "Tom", "pet": true }], "plates": [{ "text": "1AB2345", "name": "Eva's car" }] }
 ```
 
 ### `GET /api/exports`

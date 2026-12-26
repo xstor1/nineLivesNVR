@@ -1,4 +1,4 @@
-//! Number plates of vehicles, faces and figures of people.
+//! Number plates of vehicles, faces and figures of people, cats and dogs.
 //!
 //! Events are looked at afterwards, in the recording, which has many times more
 //! pixels than the substream. So nothing is decoded in full size all the time, and
@@ -16,7 +16,8 @@ use config::Object;
 use events::{Area, Event, Events, FaceSeen, Look, People, PlateSeen, Point, plain_plate};
 use gpu::Runtime;
 use recognise::{
-    ALIKE, Face, Faces, Figures, LEAST_FACE, Photo, Plate, Plates, Scene, likeness, own_traits,
+    ALIKE, Face, Faces, Figures, LEAST_FACE, Pet, Pets, Photo, Plate, Plates, Scene, likeness,
+    own_traits,
 };
 use tracing::{info, warn};
 
@@ -63,17 +64,46 @@ const LONGEST: f32 = 1600.0;
 const SETTLED: f32 = 1.7;
 /// A single one has to be this certain.
 const SINGLE: f32 = 0.9;
-/// No more pictures of this person are needed. No stranger was so similar.
-const CERTAIN: f32 = 0.45;
 /// Pictures given by people may show smaller faces. They know who it is.
 const LEAST_GIVEN: f32 = 18.0;
-/// The second most similar person has to be clearly less similar.
-const APART: f32 = 0.1;
 /// Quality from which on a face is compared. Poor faces of strangers resemble
 /// each other, and so they resemble everybody.
 const COMPARED: f32 = 0.5;
 /// Quality from which on a face is put together with the others of its event.
 const MIXED: f32 = 0.3;
+
+/// How similar somebody has to be.
+#[derive(Debug, Clone, Copy)]
+struct Limits {
+    alike: f32,
+    /// If nobody else has a name, so that there is nobody to compare with.
+    alone: f32,
+    /// The second most similar one has to be so much less similar.
+    apart: f32,
+    /// No more pictures are needed.
+    certain: f32,
+    /// All faces have something in common that says nothing.
+    own_traits: bool,
+}
+
+/// No stranger was so similar that it would be certain.
+const PEOPLE: Limits = Limits {
+    alike: ALIKE,
+    alone: ALIKE,
+    apart: 0.1,
+    certain: 0.45,
+    own_traits: true,
+};
+/// With one name only, every other cat of the house would get it at the lower limit: 41 of
+/// 100 did, and 7 at the higher one. Among several the most similar one is right, and
+/// strange cats stay below. See `docs/reports/2026-12-26-cats-and-dogs.md`.
+const PETS: Limits = Limits {
+    alike: 0.65,
+    alone: 0.75,
+    apart: 0.05,
+    certain: 0.85,
+    own_traits: false,
+};
 
 pub struct Observer {
     pub path: PathBuf,
@@ -98,23 +128,34 @@ pub struct Observer {
 struct Experts {
     plates: Option<Plates>,
     faces: Option<Faces>,
+    pets: Option<Pets>,
     figures: Option<Figures>,
 }
 
 /// Numbers of a face and whose it is.
 type Sample = (i64, Vec<f32>);
 
-/// The faces that people have given a name.
-#[derive(Default)]
+/// The faces, or the cats and dogs, that people have given a name.
 struct Named {
+    limits: Limits,
     given: Vec<Sample>,
     /// One for each person. What the faces of one person have in common stays, and
     /// what the light and the camera did to a single one does not.
     average: Vec<Sample>,
 }
 
+impl Limits {
+    fn traits(&self, numbers: &[f32]) -> Vec<f32> {
+        if self.own_traits {
+            own_traits(numbers)
+        } else {
+            numbers.to_vec()
+        }
+    }
+}
+
 impl Named {
-    fn new(given: Vec<Sample>) -> Self {
+    fn new(limits: Limits, given: Vec<Sample>) -> Self {
         // Another model may have given another count of numbers.
         let mut sums: HashMap<(i64, usize), Vec<f32>> = HashMap::new();
         for (i, (person, face)) in given.iter().enumerate() {
@@ -124,12 +165,13 @@ impl Named {
             let sum = sums
                 .entry((*person, face.len()))
                 .or_insert_with(|| vec![0.0; face.len()]);
-            add(sum, &own_traits(face), 1.0);
+            add(sum, &limits.traits(face), 1.0);
         }
         let average = sums
             .into_iter()
             .filter_map(|((person, _), mut sum)| to_length_1(&mut sum).then_some((person, sum)));
         Self {
+            limits,
             average: average.collect(),
             given,
         }
@@ -141,7 +183,8 @@ impl Named {
         if let Some((person, _)) = self.given.iter().rev().find(|(_, s)| s == face) {
             return (Some(*person), 1.0);
         }
-        let face = &own_traits(face);
+        let limits = &self.limits;
+        let face = &limits.traits(face);
         let mut best = (None, -1.0);
         let mut second = -1.0;
         for (person, average) in &self.average {
@@ -153,7 +196,12 @@ impl Named {
                 second = likeness;
             }
         }
-        if quality < COMPARED || best.1 < ALIKE || best.1 - second < APART {
+        let alike = if self.average.iter().all(|(p, _)| Some(*p) == best.0) {
+            limits.alone
+        } else {
+            limits.alike
+        };
+        if quality < COMPARED || best.1 < alike || best.1 - second < limits.apart {
             best.0 = None;
         }
         best
@@ -293,6 +341,17 @@ fn face_seen(face: Face) -> Result<FaceSeen> {
     })
 }
 
+fn pet_seen(pet: Pet) -> Result<FaceSeen> {
+    Ok(FaceSeen {
+        time_ms: 0,
+        jpeg: crate::thumbnail::photo_jpeg(&pet.picture)?,
+        quality: pet.quality,
+        vector: pet.vector,
+        person: None,
+        likeness: 0.0,
+    })
+}
+
 /// What is known about an event after looking at some more moments. One that cannot
 /// be looked at does not spoil the others. `more` are only for a face without a name,
 /// and only until it has one. If they give none, the face stays as it was: all faces are
@@ -330,7 +389,7 @@ fn examine(
             || faces
                 .best
                 .as_ref()
-                .is_some_and(|f| f.person.is_some() && f.likeness >= CERTAIN)
+                .is_some_and(|f| f.person.is_some() && f.likeness >= named.limits.certain)
         {
             break;
         }
@@ -377,9 +436,9 @@ fn examine(
     (look, problem)
 }
 
-/// Faces that people have named, as numbers.
-#[derive(Default)]
+/// Faces that people have named, or cats and dogs, as numbers.
 struct Album {
+    pets: bool,
     /// Of the open database. After opening it anew all is compared again.
     version: Option<i64>,
     /// By the picture and its number. Nothing for a picture without a face.
@@ -390,6 +449,25 @@ struct Album {
 }
 
 impl Album {
+    fn new(pets: bool) -> Self {
+        Self {
+            pets,
+            version: None,
+            vectors: HashMap::new(),
+            named: Named::new(if pets { PETS } else { PEOPLE }, Vec::new()),
+            refused: HashSet::new(),
+        }
+    }
+
+    /// In events of these the album is looked up.
+    fn objects(&self) -> &'static [Object] {
+        if self.pets {
+            &Object::PETS
+        } else {
+            &[Object::Person]
+        }
+    }
+
     /// Whether anything has changed.
     fn update(
         &mut self,
@@ -405,14 +483,14 @@ impl Album {
             jpeg.hash(&mut hasher);
             (id, hasher.finish())
         };
-        let pictures = people.pictures()?;
+        let pictures = people.pictures(self.pets)?;
         let there: HashSet<_> = pictures.iter().map(|(id, _, j)| key(*id, j)).collect();
         self.vectors.retain(|key, _| there.contains(key));
         let mut given = Vec::new();
         for (id, person, jpeg) in pictures {
             let vector = self.vectors.entry(key(id, &jpeg)).or_insert_with(|| {
                 look(&jpeg).unwrap_or_else(|e| {
-                    warn!("picture {id} of a person cannot be used: {e:#}");
+                    warn!("picture {id} cannot be used: {e:#}");
                     None
                 })
             });
@@ -420,7 +498,7 @@ impl Album {
                 given.push((person, vector.clone()));
             }
         }
-        self.named = Named::new(given);
+        self.named = Named::new(self.named.limits, given);
         self.refused = people.refused()?;
         self.version = Some(version);
         Ok(true)
@@ -451,10 +529,12 @@ impl Queue {
     }
 }
 
-/// What may carry a face or a plate.
+/// What may carry a face or a plate, or is an animal.
 fn same_kind(object: Object) -> &'static [Object] {
     match object {
         Object::Person => &[Object::Person],
+        // One is often taken for the other.
+        Object::Cat | Object::Dog => &Object::PETS,
         _ => &[Object::Car, Object::Motorcycle, Object::Truck, Object::Bus],
     }
 }
@@ -479,6 +559,7 @@ impl Observer {
         let folder = &self.settings.model;
         let plates = self.settings.plates.then(|| Plates::open(runtime, folder));
         let faces = self.settings.faces.then(|| Faces::open(runtime, folder));
+        let pets = self.settings.pets.then(|| Pets::open(runtime, folder));
         // Without it similar events are found as well, only not as well.
         let figures = self.figures.then(|| Figures::open(runtime, folder));
         let figures = figures.transpose().unwrap_or_else(|e| {
@@ -488,13 +569,14 @@ impl Observer {
         Ok(Experts {
             plates: plates.transpose()?,
             faces: faces.transpose()?,
+            pets: pets.transpose()?,
             figures,
         })
     }
 
     pub fn run(&self, runtime: &Runtime) -> Result<()> {
         // Figures belong to searching.
-        lock(&self.state.analyzer).recognise.wanted = self.settings.plates || self.settings.faces;
+        lock(&self.state.analyzer).recognise.wanted = self.settings.any();
         let mut experts = match self.open(runtime).context("nothing can be recognised") {
             Ok(experts) => experts,
             Err(e) => {
@@ -505,14 +587,14 @@ impl Observer {
         };
         lock(&self.state.analyzer).recognise.error = None;
         // Pictures of people are looked at once, however often the database is opened.
-        let mut album = Album::default();
+        let mut albums = [false, true].map(Album::new);
         let mut queue = Queue {
             counted: Instant::now(),
             until_ms: receive::now_ms() - BACK_MS,
         };
         // Problems with the database are temporary or are solved by the store.
         while !self.stopping() {
-            if let Err(e) = self.watch(&mut experts, &mut album, &mut queue) {
+            if let Err(e) = self.watch(&mut experts, &mut albums, &mut queue) {
                 warn!("cannot look at events: {e:#}");
                 self.sleep(Duration::from_secs(10));
             }
@@ -521,12 +603,17 @@ impl Observer {
     }
 
     /// Returns when a database was replaced or the process ends.
-    fn watch(&self, experts: &mut Experts, album: &mut Album, queue: &mut Queue) -> Result<()> {
+    fn watch(
+        &self,
+        experts: &mut Experts,
+        albums: &mut [Album; 2],
+        queue: &mut Queue,
+    ) -> Result<()> {
         let same = same_file(&self.path)?;
         let mut events = Events::open(&self.path)?;
         // Made by the web server when the first name is given.
         let mut people: Option<People> = None;
-        album.version = None;
+        albums.iter_mut().for_each(|a| a.version = None);
         let crashed = self.doing.swap(0, Ordering::Relaxed);
         if crashed != 0 {
             let look = Look {
@@ -550,6 +637,9 @@ impl Observer {
         if experts.plates.is_some() {
             objects.extend(same_kind(Object::Car));
         }
+        if experts.pets.is_some() {
+            objects.extend(Object::PETS);
+        }
         let mut unmeasured = events.unmeasured()?;
         let mut figured = Pause::default();
         while !self.stopping() && same()? {
@@ -562,32 +652,14 @@ impl Observer {
                 events.measured(event, quality)?;
                 if unmeasured.is_empty() {
                     // Without a quality none of them could be compared.
-                    album.version = None;
+                    albums[0].version = None;
                 }
             }
             if people.is_none() && self.known.exists() {
                 people = Some(People::open_read_only(&self.known)?);
             }
-            if let (Some(people), Some(faces)) = (&people, &mut experts.faces) {
-                let look = |jpeg: &[u8]| {
-                    // On a small picture cut out of the scene the same face is not
-                    // always found again, and never with the same numbers.
-                    if let Some(numbers) = events.numbers_of(jpeg)? {
-                        return Ok(Some(numbers));
-                    }
-                    let face = faces.look(&Photo::from_jpeg(jpeg)?, LEAST_GIVEN)?;
-                    Ok(face.map(|f| f.vector))
-                };
-                if album.update(people, look)? {
-                    for (event, start_ms) in &album.refused {
-                        events.forget_face(*event, *start_ms)?;
-                    }
-                    let changed = events.who_is_who(|v, quality| album.named.who(v, quality))?;
-                    lock(&self.state.analyzer).recognise.faceless = album.faceless();
-                    if changed > 0 {
-                        info!("{changed} faces belong to somebody else now");
-                    }
-                }
+            if let Some(people) = &people {
+                self.compare(&mut events, people, experts, albums)?;
             }
             let now = receive::now_ms();
             if queue.counted.elapsed() >= COUNT_EVERY {
@@ -615,7 +687,7 @@ impl Observer {
             let mut look = Look::default();
             if self.cameras.contains(&event.camera) {
                 self.doing.store(event.id, Ordering::Relaxed);
-                let (found, problem) = self.look(&events, &event, experts, album);
+                let (found, problem) = self.look(&events, &event, experts, albums);
                 self.doing.store(0, Ordering::Relaxed);
                 look = found;
                 if let Some(e) = problem {
@@ -633,12 +705,73 @@ impl Observer {
                 let mut analyzer = lock(&self.state.analyzer);
                 let status = &mut analyzer.recognise;
                 status.looked += 1;
-                status.faces += u64::from(look.face.is_some());
+                let found = u64::from(look.face.is_some());
+                if Object::PETS.contains(&event.object) {
+                    status.pets += found;
+                } else {
+                    status.faces += found;
+                }
                 status.plates += u64::from(look.plate.is_some());
                 status.seconds += took.as_secs_f64();
             }
             // Never more than half of the time, however many events there are.
             self.sleep(took);
+        }
+        Ok(())
+    }
+
+    /// After somebody has given a name or taken it back, all faces and animals are compared
+    /// again.
+    fn compare(
+        &self,
+        events: &mut Events,
+        people: &People,
+        experts: &mut Experts,
+        albums: &mut [Album; 2],
+    ) -> Result<()> {
+        let mut changed = false;
+        for album in albums.iter_mut() {
+            let pets = album.pets;
+            let wanted = if pets {
+                experts.pets.is_some()
+            } else {
+                experts.faces.is_some()
+            };
+            if !wanted {
+                continue;
+            }
+            let look = |jpeg: &[u8]| {
+                // On a small picture cut out of the scene the same face is not
+                // always found again, and never with the same numbers.
+                if let Some(numbers) = events.numbers_of(jpeg)? {
+                    return Ok(Some(numbers));
+                }
+                let photo = Photo::from_jpeg(jpeg)?;
+                if pets {
+                    let model = experts.pets.as_mut();
+                    return model.map(|p| p.whole(&photo)).transpose();
+                }
+                let Some(faces) = &mut experts.faces else {
+                    return Ok(None);
+                };
+                Ok(faces.look(&photo, LEAST_GIVEN)?.map(|f| f.vector))
+            };
+            if !album.update(people, look)? {
+                continue;
+            }
+            changed = true;
+            for (event, start_ms) in &album.refused {
+                events.forget_face(*event, *start_ms)?;
+            }
+            let who = |v: &[f32], quality| album.named.who(v, quality);
+            let others = events.who_is_who(album.objects(), who)?;
+            if others > 0 {
+                info!("{others} faces or animals belong to somebody else now");
+            }
+        }
+        if changed {
+            let faceless = albums.iter().flat_map(Album::faceless).collect();
+            lock(&self.state.analyzer).recognise.faceless = faceless;
         }
         Ok(())
     }
@@ -693,9 +826,11 @@ impl Observer {
         events: &Events,
         event: &Event,
         experts: &mut Experts,
-        album: &Album,
+        albums: &[Album; 2],
     ) -> (Look, Option<anyhow::Error>) {
         let person = event.object == Object::Person;
+        let pet = Object::PETS.contains(&event.object);
+        let album = &albums[usize::from(pet)];
         let refused = album.refused.contains(&(event.id, event.start_ms));
         let known = || -> Result<_> {
             let before = Look {
@@ -710,7 +845,7 @@ impl Observer {
             Ok(known) => known,
             Err(e) => return (Look::default(), Some(e)),
         };
-        let (plates, faces) = (&mut experts.plates, &mut experts.faces);
+        let (plates, faces, pets) = (&mut experts.plates, &mut experts.faces, &mut experts.pets);
         let ask = Ask {
             picture: |ms, area: &Area| {
                 if self.stopping() {
@@ -723,14 +858,16 @@ impl Observer {
                     .transpose()
             },
             plate: |scene: &Scene| match plates {
-                Some(plates) if !person => plates.read(scene),
+                Some(plates) if !person && !pet => plates.read(scene),
                 _ => Ok(None),
             },
-            face: |scene: &Scene| match faces {
-                Some(faces) if person && !refused => {
+            face: |scene: &Scene| match (&mut *faces, &mut *pets) {
+                _ if refused => Ok(None),
+                (Some(faces), _) if person => {
                     let found = faces.look_at(scene, LEAST_FACE)?;
                     found.map(face_seen).transpose()
                 }
+                (_, Some(pets)) if pet => pets.look(scene)?.map(pet_seen).transpose(),
                 _ => Ok(None),
             },
         };
@@ -840,6 +977,44 @@ mod tests {
         assert!(moments(&event(Object::Car), &cut, &[4_100, 9_050], MOST_MOMENTS).is_empty());
     }
 
+    fn nobody() -> Named {
+        Named::new(PEOPLE, Vec::new())
+    }
+
+    #[test]
+    fn with_one_named_cat_the_other_one_does_not_get_its_name() {
+        let turned = |by: f32| vec![by, (1.0 - by * by).sqrt()];
+        let tom = (1, vec![1.0, 0.0]);
+        let one = Named::new(PETS, vec![tom.clone()]);
+        assert_eq!(one.who(&turned(0.7), 1.0), (None, 0.7));
+        assert_eq!(one.who(&turned(0.8), 1.0).0, Some(1));
+        // With two there is something to compare.
+        let two = Named::new(PETS, vec![tom, (2, vec![0.0, 1.0])]);
+        assert_eq!(two.who(&turned(0.76), 1.0).0, Some(1));
+        assert_eq!(two.who(&turned(0.6), 1.0).0, Some(2));
+        assert_eq!(two.who(&turned(0.71), 1.0).0, None);
+        assert_eq!(two.who(&[-1.0, 0.0], 1.0).0, None);
+    }
+
+    #[test]
+    fn animals_have_an_album_of_their_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("known.db");
+        let mut writer = People::open(&path).unwrap();
+        for (name, pet, picture) in [("Anna", false, 1), ("Tom", true, 2)] {
+            let id = writer.add(name, pet).unwrap().unwrap();
+            writer.add_picture(id, &[picture]).unwrap();
+        }
+        let reader = People::open_read_only(&path).unwrap();
+        let given = [false, true].map(|pets| {
+            let mut album = Album::new(pets);
+            let look = |jpeg: &[u8]| Ok(Some(vec![f32::from(jpeg[0])]));
+            assert!(album.update(&reader, look).unwrap());
+            album.named.given
+        });
+        assert_eq!(given, [[(1, vec![1.0])], [(2, vec![2.0])]]);
+    }
+
     #[test]
     fn a_face_belongs_to_the_most_similar_person() {
         let samples = [
@@ -847,7 +1022,8 @@ mod tests {
             (1, vec![0.0, 1.0]),
             (2, vec![-1.0, 0.0]),
         ];
-        let who = |given: &[Sample], face: &[f32]| Named::new(given.to_vec()).who(face, 1.0);
+        let who =
+            |given: &[Sample], face: &[f32]| Named::new(PEOPLE, given.to_vec()).who(face, 1.0);
         assert_eq!(who(&samples, &[0.0, 1.0]), (Some(1), 1.0));
         assert_eq!(who(&samples, &[-0.8, -0.6]).0, Some(2));
         assert_eq!(who(&samples[2..], &[0.6, 0.8]).0, None);
@@ -868,7 +1044,7 @@ mod tests {
             (1, vec![0.5, 0.866, 0.0, 0.0]),
             (1, vec![0.5, 0.0, 0.866, 0.0]),
         ];
-        let named = Named::new(anna.to_vec());
+        let named = Named::new(PEOPLE, anna.to_vec());
         // Hardly similar to any single face, but to what they have in common.
         let face = [0.45, 0.0, 0.0, 0.893];
         assert!(anna.iter().all(|(_, f)| likeness(f, &face) < ALIKE));
@@ -880,15 +1056,18 @@ mod tests {
         // The same face given twice does not count twice.
         let twice = [&anna[..], &anna[..1], &anna[..1]].concat();
         let average = |n: &Named| n.average[0].1.clone();
-        assert_eq!(average(&Named::new(twice)), average(&named));
+        assert_eq!(average(&Named::new(PEOPLE, twice)), average(&named));
         // Numbers of another model, and faces that cancel each other out.
         let odd = [(1, vec![1.0]), (2, vec![1.0, 0.0]), (2, vec![-1.0, 0.0])];
-        assert_eq!(Named::new(odd.to_vec()).who(&[0.0, 1.0], 1.0).0, None);
+        assert_eq!(
+            Named::new(PEOPLE, odd.to_vec()).who(&[0.0, 1.0], 1.0).0,
+            None
+        );
     }
 
     #[test]
     fn a_poor_face_gets_a_name_only_from_people() {
-        let named = Named::new(vec![(1, vec![1.0, 0.0])]);
+        let named = Named::new(PEOPLE, vec![(1, vec![1.0, 0.0])]);
         assert_eq!(named.who(&[0.8, 0.6], 0.6).0, Some(1));
         assert_eq!(named.who(&[0.8, 0.6], 0.4).0, None);
         assert_eq!(named.who(&[1.0, 0.0], 0.4), (Some(1), 1.0));
@@ -949,7 +1128,7 @@ mod tests {
             plate: read,
             face: |_: &Scene| Ok(None),
         };
-        let (first, problem) = examine(&moments, &[], &Named::default(), Look::default(), ask);
+        let (first, problem) = examine(&moments, &[], &nobody(), Look::default(), ask);
         assert!(problem.is_none());
         assert_eq!((pictures, &first.face), (3, &None));
         assert_eq!(first.moments, [1000, 2000]);
@@ -967,7 +1146,7 @@ mod tests {
             plate: read,
             face: |_: &Scene| Ok(None),
         };
-        let (second, _) = examine(&moments[1..], &[], &Named::default(), old, ask);
+        let (second, _) = examine(&moments[1..], &[], &nobody(), old, ask);
         assert_eq!((pictures, second.moments), (1, vec![500, 1000]));
         // Everything that was read counts, also the next time.
         assert!((second.plate.unwrap().votes - 1.85).abs() < 1e-6);
@@ -991,7 +1170,7 @@ mod tests {
                 },
                 face: |_: &Scene| Ok(None),
             };
-            examine(&moments, &[], &Named::default(), Look::default(), ask)
+            examine(&moments, &[], &nobody(), Look::default(), ask)
         };
         let (found, problem) = look(0.9);
         assert!(problem.is_some());
@@ -1033,7 +1212,7 @@ mod tests {
             list.iter().for_each(|f| mix.add(f.clone()));
             mix.best.unwrap()
         };
-        let named = Named::new(vec![(1, vec![1.0, 0.0, 0.0])]);
+        let named = Named::new(PEOPLE, vec![(1, vec![1.0, 0.0, 0.0])]);
         let who = |f: &FaceSeen| named.who(&f.vector, f.quality).0;
         // From the left and from the right. Alone neither is similar enough.
         let sides = [face([0.2, 0.98, 0.0], 0.8), face([0.2, -0.98, 0.0], 0.8)];
@@ -1062,7 +1241,7 @@ mod tests {
             face
         };
         assert!(likeness(&stranger(1), &stranger(2)) > ALIKE);
-        let named = Named::new(vec![(1, stranger(1))]);
+        let named = Named::new(PEOPLE, vec![(1, stranger(1))]);
         assert_eq!(named.who(&stranger(2), 1.0).0, None);
         let mut anna = stranger(1);
         anna[7] += 0.3;
@@ -1084,7 +1263,7 @@ mod tests {
                 face: |_: &Scene| Ok(None),
             };
             let more = [at(2000), at(3000)];
-            let (look, problem) = examine(&[at(1000)], &more, &Named::default(), before, ask);
+            let (look, problem) = examine(&[at(1000)], &more, &nobody(), before, ask);
             assert!(problem.is_none());
             look.moments
         };
@@ -1104,7 +1283,7 @@ mod tests {
 
     #[test]
     fn further_looks_need_a_more_similar_face() {
-        let named = Named::new(vec![(1, vec![1.0, 0.0, 0.0])]);
+        let named = Named::new(PEOPLE, vec![(1, vec![1.0, 0.0, 0.0])]);
         // At first from one side, which is not similar enough. Then something else.
         let first = face([0.2, 0.98, 0.0], 0.8);
         let run = |then: [f32; 3]| {
@@ -1162,7 +1341,7 @@ mod tests {
             face: |_: &Scene| Ok(None),
         };
         let moments = [(1000, Area::default())];
-        let (look, problem) = examine(&moments, &[], &Named::default(), before, ask);
+        let (look, problem) = examine(&moments, &[], &nobody(), before, ask);
         assert!(problem.is_none());
         assert_eq!(look.face, Some(known));
     }
@@ -1172,11 +1351,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("known.db");
         let mut writer = People::open(&path).unwrap();
-        let anna = writer.add("Anna").unwrap();
+        let anna = writer.add("Anna", false).unwrap().unwrap();
         writer.add_picture(anna, &[1]).unwrap();
         let bad = writer.add_picture(anna, &[0]).unwrap().unwrap();
         let reader = People::open_read_only(&path).unwrap();
-        let (mut album, looks) = (Album::default(), std::cell::Cell::new(0));
+        let (mut album, looks) = (Album::new(false), std::cell::Cell::new(0));
         let look = |jpeg: &[u8]| {
             looks.set(looks.get() + 1);
             Ok((jpeg[0] > 0).then(|| vec![f32::from(jpeg[0])]))

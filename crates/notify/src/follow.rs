@@ -346,7 +346,7 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut db = Events::open(&dir.path().join("events.db")).unwrap();
         let mut people = events::People::open(&dir.path().join("known.db")).unwrap();
-        let anna = people.add("Anna").unwrap();
+        let anna = people.add("Anna", false).unwrap().unwrap();
         let mut follower = Follower::default();
         follower.look(T0, &db, Some(&people)).unwrap();
         put(&mut db, event(1, T0));

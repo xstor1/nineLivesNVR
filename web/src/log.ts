@@ -69,7 +69,7 @@ export const CHANGES: Record<string, string> = {
   "DELETE people/{id}": "Removed the person @",
   "POST people/{id}/face": "Gave a face a name",
   "POST people/{id}/picture": "Added a picture of a person",
-  "DELETE faces/{id}": "Removed a picture of a person",
+  "DELETE faces/{id}": "Removed a picture of a person or a pet",
   "PUT plates/{text}": "Named the plate @",
   "DELETE plates/{text}": "Forgot the plate @",
   "DELETE bookmarks/{id}": "Deleted the bookmark @ of #",

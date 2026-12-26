@@ -34,7 +34,7 @@ A change that improves one at the cost of an earlier one will not be accepted.
 | `crates/config`, `crates/index`, `crates/events` | settings; databases of recordings and of events |
 | `crates/gpu` | decoding, scaling and models on the graphics card; the only place with `unsafe` |
 | `crates/analyze` | motion, detection, following objects |
-| `crates/search`, `crates/recognise` | searching by description; number plates and faces |
+| `crates/search`, `crates/recognise` | searching by description; number plates, faces, cats and dogs |
 | `crates/notify`, `crates/onvif`, `crates/import` | messages and MQTT; finding and turning cameras and what they notice themselves; settings of Frigate |
 | `crates/copies` | copies of recordings in another place |
 | `crates/api`, `crates/machine`, `web` | HTTP interface; how busy the computer is; pages in Svelte |

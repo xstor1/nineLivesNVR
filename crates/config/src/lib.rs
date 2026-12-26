@@ -136,15 +136,24 @@ impl Default for Search {
     }
 }
 
-/// `[recognise]`: number plates and faces. Both are only looked for when somebody
+/// `[recognise]`: number plates, faces, cats and dogs. They are only looked for when somebody
 /// switches them on.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Recognise {
     pub plates: bool,
     pub faces: bool,
+    /// Which cat or dog it is.
+    pub pets: bool,
     /// Directory with the files made by `models/export_details.py`.
     pub model: PathBuf,
+}
+
+impl Recognise {
+    /// Whether anything is looked for.
+    pub fn any(&self) -> bool {
+        self.plates || self.faces || self.pets
+    }
 }
 
 impl Default for Recognise {
@@ -152,6 +161,7 @@ impl Default for Recognise {
         Self {
             plates: false,
             faces: false,
+            pets: false,
             model: "/usr/share/nvr/models/details".into(),
         }
     }

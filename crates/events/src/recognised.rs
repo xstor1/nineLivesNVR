@@ -17,7 +17,7 @@ const LONG_MS: i64 = 86_400_000;
 /// What was recognised in an event.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub struct Recognised {
-    /// There is a picture of a face.
+    /// There is a picture of a face, or of a cat or a dog.
     pub face: bool,
     /// Number of the person in [`crate::People`], if the face is known.
     pub person: Option<i64>,
@@ -27,9 +27,10 @@ pub struct Recognised {
     pub plate_name: Option<String>,
 }
 
-/// Only such faces are shown to somebody who gives names.
+/// Only such faces and animals are shown to somebody who gives names.
 pub const CLEAR: f32 = 1.0;
 
+/// The face of a person, or a cat or a dog as a whole.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FaceSeen {
     pub time_ms: i64,
@@ -273,15 +274,21 @@ impl Events {
         tx.commit()
     }
 
-    /// Decides again who all the faces belong to, from their numbers and their
-    /// quality. Returns how many changed.
-    pub fn who_is_who(&mut self, who: impl Fn(&[f32], f32) -> (Option<i64>, f32)) -> Result<usize> {
+    /// Decides again who all the faces in events of these kinds belong to, from their
+    /// numbers and their quality. Returns how many changed.
+    pub fn who_is_who(
+        &mut self,
+        objects: &[Object],
+        who: impl Fn(&[f32], f32) -> (Option<i64>, f32),
+    ) -> Result<usize> {
         // Comparing takes a while, so nobody has to wait for it.
         let mut changed = Vec::new();
         {
-            let mut statement = self
-                .conn
-                .prepare("SELECT event, vector, person, quality FROM face")?;
+            let mut statement = self.conn.prepare(&format!(
+                "SELECT event, vector, person, quality FROM face \
+                 JOIN event ON event.id = event WHERE object IN ({})",
+                names(objects)
+            ))?;
             let mut rows = statement.query([])?;
             while let Some(row) = rows.next()? {
                 let vector: Vec<u8> = row.get(1)?;
@@ -462,7 +469,7 @@ mod tests {
             store.borrow_mut().apply(&[event]).unwrap();
             (Some(7), 0.9)
         };
-        assert_eq!(events.who_is_who(who).unwrap(), 1);
+        assert_eq!(events.who_is_who(&[Object::Person], who).unwrap(), 1);
         assert_eq!(events.face(1).unwrap().unwrap().person, Some(7));
     }
 
@@ -517,6 +524,39 @@ mod tests {
     }
 
     #[test]
+    fn a_cat_that_was_taken_for_a_person_is_looked_at_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut events = Events::open(&dir.path().join("events.db")).unwrap();
+        let seen_well = |numbers| Look {
+            moments: vec![5],
+            ..look(true, Some(face(numbers)), None)
+        };
+        let changes = [1, 2].map(|i| seen(i, Object::Person, Some(9)));
+        events.apply(&changes).unwrap();
+        for id in [1, 2] {
+            events.looked(id, &seen_well([1.0, 0.0])).unwrap();
+        }
+        let left = |events: &Events, id| {
+            let looks = !events.looked_at(id).unwrap().is_empty();
+            (events.face(id).unwrap().is_some(), looks)
+        };
+        assert_eq!(left(&events, 1), (true, true));
+        // Nothing changes, and then the kind does.
+        events.apply(&[seen(2, Object::Person, Some(9))]).unwrap();
+        events.apply(&[seen(1, Object::Cat, Some(9))]).unwrap();
+        assert_eq!(left(&events, 1), (false, false));
+        assert_eq!(left(&events, 2), (true, true));
+        // Of a cat and a dog the same is looked at.
+        events.looked(1, &seen_well([0.0, 1.0])).unwrap();
+        events.apply(&[seen(1, Object::Dog, Some(9))]).unwrap();
+        assert_eq!(left(&events, 1), (true, true));
+        // Faces of people and animals are never compared.
+        let tom = |_: &[f32], _| (Some(7), 0.9);
+        assert_eq!(events.who_is_who(&Object::PETS, tom).unwrap(), 1);
+        assert_eq!(events.face(2).unwrap().unwrap().person, None);
+    }
+
+    #[test]
     fn events_are_found_by_people_and_plates() {
         let dir = tempfile::tempdir().unwrap();
         let mut events = Events::open(&dir.path().join("events.db")).unwrap();
@@ -533,8 +573,18 @@ mod tests {
             .unwrap();
         // Somebody is given a name.
         let anna = |v: &[f32]| (v[0] > 0.5).then_some(7);
-        assert_eq!(events.who_is_who(|v, _| (anna(v), v[0])).unwrap(), 1);
-        assert_eq!(events.who_is_who(|v, _| (anna(v), v[0])).unwrap(), 0);
+        assert_eq!(
+            events
+                .who_is_who(&[Object::Person], |v, _| (anna(v), v[0]))
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            events
+                .who_is_who(&[Object::Person], |v, _| (anna(v), v[0]))
+                .unwrap(),
+            0
+        );
         let ids = |change: &dyn Fn(&mut Filter)| {
             let mut filter = Filter {
                 limit: 9,

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { type Found, HttpError } from "./api.ts";
-import { called, nameless, plainPlate, platesOf, reason } from "./people.ts";
+import { called, nameless, plainPlate, platesOf, reason, titleOf } from "./people.ts";
 
 const seen = (id: number, plate: string | null, plate_name: string | null = null) =>
   ({ id, recognised: { face: false, person: null, name: null, plate, plate_name } }) as Found;
@@ -31,9 +31,17 @@ test("a face with a new name does not come back while the server still compares"
 });
 
 test("a known name is not added twice", () => {
-  const people = [{ id: 1, name: "Anna K.", pictures: [] }];
+  const people = [{ id: 1, name: "Anna K.", pet: false, pictures: [] }];
   assert.equal(called(people, " anna  k. ")?.id, 1);
   assert.equal(called(people, "Anna"), undefined);
+});
+
+test("the page is called after what is looked for", () => {
+  assert.equal(titleOf({}), "People");
+  assert.equal(titleOf({ pets: true }), "Pets");
+  assert.equal(titleOf({ plates: true }), "Number plates");
+  assert.equal(titleOf({ faces: true, plates: true }), "People and plates");
+  assert.equal(titleOf({ faces: true, pets: true, plates: true }), "People, pets and plates");
 });
 
 test("mistakes are explained", () => {
