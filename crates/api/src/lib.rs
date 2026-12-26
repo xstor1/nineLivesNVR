@@ -3,8 +3,10 @@
 //! Reads the databases of the recorder and the analysis and never writes to them; only exports are
 //! written here. Everything may fail or restart without any effect on recording.
 
+mod backup;
 mod bookmarks;
 mod clip;
+mod daily;
 mod database;
 mod exports;
 mod found;
@@ -16,6 +18,7 @@ mod metrics;
 mod mode;
 mod notices;
 mod order;
+mod own_events;
 mod people;
 mod picture;
 mod playlist;
@@ -69,6 +72,9 @@ const DAY_MS: i64 = 86_400_000;
 const MAX_PLAYLIST_MS: i64 = DAY_MS + 3_600_000;
 const MAX_RANGES_MS: i64 = 32 * DAY_MS;
 const MAX_LIVE: usize = 128;
+/// Of these, programs leave some to people. One that forgets to close its videos would
+/// otherwise take them all.
+const FOR_PEOPLE: usize = 96;
 
 struct App {
     /// Everything in it can change at any time.
@@ -104,12 +110,14 @@ struct App {
     pace: clip::Pace,
     exports: exports::Exports,
     copies: Arc<copies::State>,
+    backup: backup::State,
     notices: notices::Notices,
     summaries: summary::Summaries,
     seen: seen::Seen,
     mode: mode::Kept,
     home: home::Home,
     turners: turning::Turners,
+    listeners: own_events::Listeners,
     system: system::System,
 }
 
@@ -417,6 +425,8 @@ struct CameraInfo {
     seen: Seen,
     /// `None` if the camera is not meant to be analysed.
     detect: Option<Detect>,
+    /// `None` if nobody wants to know what the camera notices itself.
+    own_events: Option<own_events::Listening>,
 }
 
 #[derive(Serialize)]
@@ -429,6 +439,8 @@ struct Detect {
     motion_ms: i64,
     /// What it sees right now.
     present: Vec<Object>,
+    /// Since when it has shown something else than usual, as if covered or turned.
+    unusual_ms: Option<i64>,
 }
 
 /// What the index knows about a camera.
@@ -511,6 +523,7 @@ async fn cameras(
             turns: c.turning.is_some(),
             sound: c.sound,
             seen: seen.get(i).cloned().unwrap_or_default(),
+            own_events: (c.own_events.as_ref()).map(|_| app.listeners.of(&c.name)),
             detect: c.detect.as_ref().filter(|_| analysed).map(|d| {
                 let status = detects.remove(&c.name).unwrap_or_default();
                 Detect {
@@ -519,6 +532,7 @@ async fn cameras(
                     zones: d.zones.iter().map(|z| z.name.clone()).collect(),
                     objects: d.objects.keys().copied().collect(),
                     motion_ms: status.motion_ms,
+                    unusual_ms: status.unusual_ms.filter(|_| c.watches_view()),
                     present: present
                         .iter()
                         .filter(|(camera, _)| *camera == c.name)
@@ -716,6 +730,10 @@ async fn live_file(
     Query(picture): Query<Picture>,
     headers: HeaderMap,
 ) -> Result<Response, Failure> {
+    if app.live.available_permits() <= FOR_PEOPLE {
+        let text = "too many programs watch";
+        return Err(Failure(StatusCode::SERVICE_UNAVAILABLE, text));
+    }
     let seat = seat(&app, &camera, picture.full).await?;
     let welcome = move || app.sight(&headers).sees(&seat.camera);
     let video = live::endless(seat.go2rtc, seat.source, seat.sound, seat.place, welcome).await;
@@ -764,11 +782,13 @@ fn router(config: Config, place: Place, web: &FilePath) -> Result<(Router, Share
         exports: exports::Exports::new(config.storage.exports.clone()),
         notices: notices::Notices::default(),
         copies: Arc::default(),
+        backup: backup::State::default(),
         summaries: summary::Summaries::default(),
         seen: seen::Seen::new(config.storage.seen_file()),
         mode: mode::Kept::new(config.storage.mode_file()),
         home: home::Home::new(config.storage.home_file()),
         turners: turning::Turners::default(),
+        listeners: own_events::Listeners::default(),
         system: system::System::default(),
         config: RwLock::new(Arc::new(config)),
     });
@@ -809,6 +829,7 @@ fn router(config: Config, place: Place, web: &FilePath) -> Result<(Router, Share
             axum::routing::patch(notices::edit).delete(notices::remove),
         )
         .route("/api/settings/messages/{name}/try", post(notices::attempt))
+        .route("/api/settings/messages/{name}/day", post(daily::attempt))
         .route("/api/settings/rehearse", post(notices::rehearse))
         .route("/api/settings/home", get(home::state).put(home::change))
         .route("/api/settings/home/phones", post(home::add))
@@ -821,6 +842,7 @@ fn router(config: Config, place: Place, web: &FilePath) -> Result<(Router, Share
         .route("/api/settings/groups", put(settings::group))
         .route("/api/settings/try", post(settings::attempt))
         .route("/api/settings/find", post(settings::find))
+        .route("/api/settings/nearby", post(settings::nearby))
         .route(
             "/api/settings/frigate",
             post(settings::frigate).layer(DefaultBodyLimit::max(settings::LONGEST_FILE)),
@@ -834,6 +856,7 @@ fn router(config: Config, place: Place, web: &FilePath) -> Result<(Router, Share
             "/api/cameras/{camera}/turn",
             get(turning::presets).post(turning::order),
         )
+        .route("/api/cameras/{camera}/view", post(picture::accept))
         .route("/api/cameras/{camera}/recordings", get(recordings))
         .route("/api/cameras/{camera}/playlist.m3u8", get(hls))
         .route("/api/cameras/{camera}/clip.mp4", get(clip::clip))
@@ -958,13 +981,19 @@ pub async fn run(config: Config, watch: Watch, place: Place, web: PathBuf) -> Re
     tokio::spawn(settings::follow(app.clone(), watch));
     tokio::spawn(notices::run(app.clone()));
     tokio::spawn(notices::stay_alive(app.clone()));
+    tokio::spawn(daily::run(app.clone()));
     tokio::spawn(bookmarks::stay_whole(app.clone()));
     tokio::spawn(home::run(app.clone()));
+    tokio::spawn(own_events::run(app.clone()));
     let copied = app.clone();
     // Not one of the threads that are waited for at the end: the other place may be slow.
     std::thread::Builder::new()
         .name("copies".into())
         .spawn(move || copies::run(|| copied.config(), &copied.copies, now_ms))?;
+    let kept = app.clone();
+    std::thread::Builder::new()
+        .name("backup".into())
+        .spawn(move || backup::run(&kept))?;
     let router = router.into_make_service_with_connect_info::<SocketAddr>();
     let listener = tokio::net::TcpListener::bind(address)
         .await
@@ -1655,6 +1684,64 @@ mod tests {
         assert_eq!(nothing.status, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(f.get("/api/cameras/none/live.mp4").await.status, 404);
         assert_eq!(f.app.live.available_permits(), MAX_LIVE);
+        // A program that never closes its videos leaves room for people.
+        let taken = u32::try_from(MAX_LIVE - FOR_PEOPLE).unwrap();
+        let _taken = f.app.live.clone().acquire_many_owned(taken).await.unwrap();
+        assert!(f.get(uri).await.body.contains("too many programs"));
+        assert!(seat(&f.app, "cam", false).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_camera_that_refuses_the_login_is_not_asked_by_every_visitor() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = asked.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let _ = stream.read(&mut [0; 8192]);
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let no = b"HTTP/1.1 401 No\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                stream.write_all(no).unwrap();
+            }
+        });
+        let f = Fixture::new(&format!(
+            "[[camera]]\nname='turns'\nmain='rtsp://eva:hunter2@127.0.0.1/x'\nptz_port={port}"
+        ));
+        for _ in 0..5 {
+            let answer = f.get("/api/cameras/turns/turn").await;
+            assert_eq!(answer.status, StatusCode::BAD_GATEWAY);
+            assert!(answer.body.contains("refused the login"), "{}", answer.body);
+        }
+        // The time and one question.
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn a_bell_that_hangs_up_at_once_has_rung() {
+        let f = Fixture::new("");
+        let busy = f.app.changing.lock().await;
+        let bell = events::Bookmark {
+            id: 0,
+            camera: "cam".into(),
+            start_ms: T0,
+            end_ms: T0,
+            text: "Bell".into(),
+            source: None,
+        };
+        let ring = bookmarks::mark(&f.app, bell, 0, true);
+        let gone = tokio::time::timeout(Duration::from_millis(50), ring).await;
+        assert!(gone.is_err(), "it had to wait and was given up");
+        drop(busy);
+        for _ in 0..100 {
+            if !f.app.notices.new_marks().is_empty() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("nobody was told");
     }
 
     #[tokio::test]
@@ -1821,6 +1908,8 @@ mod tests {
         assert_eq!(ids(&around).await.0, [2, 1]);
         assert_eq!(ids("zones=%5B%22a,b%22,%22yard%22%5D").await.0, [3, 2, 1]);
         assert_eq!(ids("zones=%5B%22a,b%22%5D").await.0, [0; 0]);
+        assert_eq!(ids("zone=yard&came_from=").await.0, [3, 2, 1]);
+        assert_eq!(ids("zone=yard&came_from=street").await.0, [0; 0]);
         assert_eq!(ids("min_ms=500").await.0, [3, 2, 1]);
         assert_eq!(ids("min_ms=501").await.0, [0; 0]);
 
@@ -2199,6 +2288,126 @@ mod tests {
         }
         let most = most.load(Ordering::SeqCst);
         assert!((1..=2).contains(&most), "{most} at once");
+    }
+
+    #[tokio::test]
+    async fn the_day_is_told_with_numbers_highlights_and_gaps() {
+        const HOUR: i64 = 3_600_000;
+        let answer = json!({ "highlights": [{ "line": 2, "text": "A man with a box" }] });
+        let (model, _asked) = language_model(vec![(200, answer)]);
+        let f = Fixture::new(&format!(
+            "[describe]\nserver='http://127.0.0.1:{model}'\n\
+             [[notify]]\nname='phone'\nurl='http://127.0.0.1:9/hunter2'\ndaily='07:00'\n\
+             [[camera]]\nname='yard'\ntitle='Yard'\nmain='rtsp://10.9.8.7/y'\nsub='rtsp://10.9.8.7/z'"
+        ));
+        let config = f.app.config();
+        let now = now_ms();
+        let segment = |start_ms: i64| Segment {
+            camera: "yard".into(),
+            start_ms,
+            duration_ms: 10_000,
+            done: true,
+            ..Segment::default()
+        };
+        let mut index = Index::open(&config.storage.recorder_db()).unwrap();
+        // Nothing for a quarter of an hour. `cam` has something from long ago only.
+        let from = now - HOUR;
+        let half = (0..90).map(|i| segment(from + i * 10_000));
+        let rest = (180..359).map(|i| segment(from + i * 10_000));
+        index.save(&half.chain(rest).collect::<Vec<_>>()).unwrap();
+        let recorder = index::RecorderStatus {
+            heartbeat_ms: now,
+            ..Default::default()
+        };
+        let status = |state, ago: i64| index::CameraStatus {
+            state,
+            last_frame_ms: Some(now - ago),
+            ..Default::default()
+        };
+        // One is only connecting again.
+        let cameras = [
+            ("cam".to_owned(), status(index::State::Waiting, HOUR)),
+            ("yard".to_owned(), status(index::State::Waiting, 5000)),
+        ];
+        index.save_status(&recorder, &cameras).unwrap();
+        let mut db = Events::open(&config.storage.events_db()).unwrap();
+        for id in 1..=5 {
+            // The first began on the day before.
+            let start_ms = now - 25 * HOUR + (id - 1) * 2 * HOUR;
+            db.apply(&[events::Change::Event(events::Event {
+                id,
+                camera: "yard".into(),
+                object: Object::Person,
+                start_ms,
+                last_ms: start_ms + 90 * 60_000,
+                end_ms: Some(start_ms + 90 * 60_000),
+                score: 0.9,
+                best_ms: start_ms,
+                area: events::Area::default(),
+                zones: vec![],
+                description: None,
+                recognised: events::Recognised::default(),
+            })])
+            .unwrap();
+            let (text, confirmed) = (format!("Person {id}."), id != 5);
+            let description = events::Description { text, confirmed };
+            db.described(id, Some(&description), None).unwrap();
+        }
+        let due = notify::Due {
+            rule: config.notify[0].clone(),
+            from_ms: now - DAY_MS,
+            to_ms: now,
+        };
+        let day = daily::look(&f.app, &config, &due).await;
+        assert_eq!(
+            day.broken,
+            ["Gate is not being recorded", "Detection does not work"]
+        );
+        let ids = day.seen.iter().flatten().map(|e| e.id);
+        assert_eq!(
+            ids.collect::<Vec<_>>(),
+            [2, 3, 4],
+            "in order, without doubts"
+        );
+        let (text, event) = &day.highlights[0];
+        assert_eq!((text.as_str(), event.id), ("A man with a box", 3));
+        assert_eq!(day.missing[1], ("Gate".into(), DAY_MS));
+        let (yard, missing) = &day.missing[0];
+        // The last ten seconds are not there either.
+        assert_eq!((yard.as_str(), *missing), ("Yard", 910_000));
+
+        // Only what the rule is about.
+        let mut dogs = due.clone();
+        dogs.rule.cameras = vec!["yard".into()];
+        dogs.rule.objects = vec![Object::Dog];
+        let day = daily::look(&f.app, &config, &dogs).await;
+        assert_eq!(day.broken, ["Detection does not work"]);
+        assert_eq!((day.missing.len(), day.seen), (1, Some(vec![])));
+        // Its camera was removed. The others are none of its business.
+        dogs.rule.cameras = vec!["gone".into()];
+        let day = daily::look(&f.app, &config, &dogs).await;
+        assert_eq!(day.broken, ["None of its cameras is in use"]);
+        assert_eq!((day.missing.len(), day.seen), (0, None));
+        // Whoever has just begun is not broken.
+        let begins = index::RecorderStatus {
+            started_ms: now - 5000,
+            ..recorder
+        };
+        index.save_status(&begins, &cameras).unwrap();
+        let analyzer = events::AnalyzerStatus {
+            started_ms: now - 5000,
+            heartbeat_ms: now,
+            ..Default::default()
+        };
+        db.save_status(&analyzer, &[]).unwrap();
+        let day = daily::look(&f.app, &config, &due).await;
+        assert_eq!(day.broken, [""; 0]);
+
+        // On demand, and the address is not told if it fails.
+        let uri = "/api/settings/messages/phone/day";
+        let (code, answer) = ask(&f, "POST", uri, json!(null)).await;
+        assert_eq!(code, 400);
+        assert!(answer["error"].as_str().unwrap().contains("reached"));
     }
 
     #[tokio::test]
@@ -3003,6 +3212,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_new_view_is_accepted_by_the_analysis() {
+        let turns = "[[camera]]\nname='dome'\nmain='rtsp://10.9.8.7/y'\nsub='rtsp://10.9.8.7/z'\n\
+                     username='me'\npassword='pw'\nptz_port=80\n\
+                     [[camera]]\nname='yard'\nmain='rtsp://10.9.8.7/a'\nsub='rtsp://10.9.8.7/b'";
+        let f = Fixture::new(&format!("{}\n{turns}", with_user()));
+        let cookie = f.app.logins.open("eva").unwrap();
+        let cookie = cookie.split(';').next().unwrap();
+        let accept = async |camera: &str| {
+            let uri = format!("/api/cameras/{camera}/view");
+            let headers = [("content-type", "application/json"), ("cookie", cookie)];
+            f.send("POST", &uri, &headers, "").await.status.as_u16()
+        };
+        assert_eq!(accept("yard").await, 503, "the analysis does not run");
+        let answers: Vec<&[u8]> = vec![br#"{"error":null}"#, br#"{"error":"no"}"#];
+        let asked = draws(&f, answers);
+        assert_eq!(accept("yard").await, 204);
+        assert_eq!(accept("yard").await, 503);
+        assert_eq!(accept("cam").await, 404, "nothing is looked for there");
+        assert_eq!(accept("dome").await, 404, "it turns all the time");
+        assert_eq!(accept("none").await, 404);
+        let asked = asked.await.unwrap();
+        assert_eq!(asked[0], json!({ "camera": "yard", "right": true }));
+    }
+
+    #[tokio::test]
     async fn another_program_marks_a_moment_and_nothing_else() {
         let yard = "[[camera]]\nname='yard'\nmain='rtsp://10.9.8.7/y'";
         let f = Fixture::new(&format!("{}\n{yard}", with_user()));
@@ -3300,10 +3534,179 @@ mod tests {
             compared += 1;
         }
         assert_eq!(compared, 9);
-        for path in ["/api/settings", "/api/settings/cameras"] {
+        // Asking a camera where it looks logs in there, which counts if it is wrong.
+        let turn = "/api/cameras/cam/turn";
+        for path in ["/api/settings", "/api/settings/cameras", turn] {
             let refused = f.send("GET", path, &key, "").await.status;
             assert_eq!(refused, StatusCode::FORBIDDEN);
         }
+    }
+
+    /// A camera whose bell rings with the second question, and who has asked it.
+    fn doorbell() -> (u16, Arc<Mutex<Vec<String>>>) {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let users = Arc::new(Mutex::new(Vec::new()));
+        let known = users.clone();
+        std::thread::spawn(move || {
+            let mut asked = 0;
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if let Some(n) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = n.trim().parse().unwrap();
+                    }
+                    if line.trim().is_empty() {
+                        break;
+                    }
+                }
+                let mut question = vec![0; length];
+                reader.read_exact(&mut question).unwrap();
+                let question = String::from_utf8(question).unwrap();
+                if let Some((_, user)) = question.split_once("<Username>") {
+                    let user = user.split('<').next().unwrap();
+                    known.lock().unwrap().push(user.to_owned());
+                }
+                let body = if question.contains("<GetCapabilities ") {
+                    "<C><Media><XAddr>http://x/m</XAddr></Media><Events><XAddr>http://x/e</XAddr></Events></C>".into()
+                } else if question.contains("<CreatePullPointSubscription ") {
+                    "<R><SubscriptionReference><Address>http://x/p</Address></SubscriptionReference></R>".into()
+                } else if question.contains("<PullMessages ") {
+                    asked += 1;
+                    let news = |topic: &str| {
+                        format!(
+                            "<NotificationMessage><Topic>tns1:{topic}</Topic><Message><Message UtcTime=\"x\"><Data><SimpleItem Name=\"State\" Value=\"true\"/></Data></Message></Message></NotificationMessage>"
+                        )
+                    };
+                    let news = match asked {
+                        2 => {
+                            news("VideoSource/MotionAlarm")
+                                + &news("RuleEngine/MyRuleDetector/Visitor")
+                        }
+                        _ => String::new(),
+                    };
+                    format!("<PullMessagesResponse>{news}</PullMessagesResponse>")
+                } else {
+                    "<R/>".to_owned()
+                };
+                let xml = format!("<Envelope><Body>{body}</Body></Envelope>");
+                let length = xml.len();
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{xml}"
+                )
+                .unwrap();
+            }
+        });
+        (port, users)
+    }
+
+    #[test]
+    fn a_camera_in_the_network_is_recognised_as_a_known_one() {
+        let f = Fixture::new(
+            "[[camera]]\nname='door'\ntitle='Door'\nmain='rtsp://eva:hunter2@10.0.0.7/x'\n\
+             [[camera]]\nname='shed'\nmain='rtmp://10.0.0.8/x'\n",
+        );
+        let found = [7, 8, 9].map(|last| onvif::Nearby {
+            host: std::net::Ipv4Addr::new(10, 0, 0, last),
+            port: 80,
+            name: None,
+            model: Some("M".into()),
+        });
+        let known = settings::known(&found, &f.app.config());
+        let titles: Vec<_> = known.iter().map(|k| k["title"].as_str()).collect();
+        assert_eq!(titles, [Some("Door"), Some("shed"), None]);
+        assert_eq!(known[2]["host"], "10.0.0.9");
+        assert!(!json!(known).to_string().contains("hunter2"));
+    }
+
+    #[tokio::test]
+    async fn a_camera_is_asked_with_the_login_that_is_meant() {
+        let (port, users) = doorbell();
+        let f = Fixture::new(
+            "[[camera]]\nname='door'\nmain='rtsp://eva:hunter2@127.0.0.1/x'\n\
+             onvif_username='bell'\nonvif_password='ding'\n",
+        );
+        for (user, onvif) in [("eva", false), ("bell", true)] {
+            users.lock().unwrap().clear();
+            let host = format!("127.0.0.1:{port}");
+            let ask_for = json!({ "host": host, "username": user, "name": "door", "onvif": onvif });
+            let (status, found) = ask(&f, "POST", "/api/settings/find", ask_for).await;
+            assert_eq!(
+                (status, &found["port"]),
+                (200.try_into().unwrap(), &json!(port))
+            );
+            let users = users.lock().unwrap();
+            assert!(
+                !users.is_empty() && users.iter().all(|u| u == user),
+                "{users:?}"
+            );
+        }
+        // Neither password goes to another device.
+        for onvif in [false, true] {
+            let ask_for =
+                json!({ "host": "10.6.6.6", "username": "x", "name": "door", "onvif": onvif });
+            let (status, _) = ask(&f, "POST", "/api/settings/find", ask_for).await;
+            assert_eq!(status, 400);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_bell_of_a_camera_becomes_a_bookmark() {
+        let (port, _) = doorbell();
+        let camera = |name: &str, port: u16| {
+            format!(
+                "[[camera]]\nname='{name}'\nmain='rtsp://127.0.0.1/x'\n\
+                 own_events=['doorbell']\nown_events_port={port}\n"
+            )
+        };
+        let f = Fixture::new(&(camera("door", port) + &camera("dead", 1)));
+        let listening = tokio::spawn(own_events::run(f.app.clone()));
+        let mut list = json!(null);
+        for _ in 0..100 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            list = serde_json::from_str(&f.get("/api/bookmarks").await.body).unwrap();
+            // While the file is being made it cannot be read for a moment.
+            if (list["bookmarks"].as_array()).is_some_and(|l| !l.is_empty()) {
+                break;
+            }
+        }
+        // The motion was not wanted.
+        let marks = list["bookmarks"].as_array().unwrap();
+        assert_eq!(marks.len(), 1, "{list}");
+        assert_eq!(marks[0]["camera"], "door");
+        assert_eq!(marks[0]["text"], "Doorbell");
+        assert_eq!(marks[0]["source"], "the camera");
+        // It is told only after it was stored.
+        let mut told = 0;
+        for _ in 0..100 {
+            told += f.app.notices.new_marks().len();
+            if told > 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(told, 1);
+
+        let all: serde_json::Value =
+            serde_json::from_str(&f.get("/api/cameras").await.body).unwrap();
+        let of = |name: &str| {
+            let mut all = all["cameras"].as_array().unwrap().iter();
+            all.find(|c| c["name"] == name).unwrap()["own_events"].clone()
+        };
+        assert_eq!(
+            (&of("door")["on"], &of("door")["last"][0]),
+            (&json!(true), &json!("doorbell"))
+        );
+        assert_eq!(of("dead")["on"], false);
+        assert_eq!(of("dead")["error"], "the camera does not answer");
+        assert_eq!(of("cam"), json!(null));
+        listening.abort();
     }
 
     #[tokio::test]
@@ -3428,7 +3831,9 @@ mod tests {
             ("DELETE", "/api/settings/users/eva"),
             ("POST", "/api/settings/try"),
             ("POST", "/api/settings/find"),
+            ("POST", "/api/settings/nearby"),
             ("POST", "/api/cameras/cam/turn"),
+            ("POST", "/api/cameras/cam/view"),
             ("POST", "/api/exports"),
             ("DELETE", "/api/exports/x"),
             ("PATCH", "/api/exports/x"),

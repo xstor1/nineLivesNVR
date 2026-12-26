@@ -8,6 +8,7 @@
   import Icon from "./Icon.svelte";
   import { mayLeave, menu, nothing } from "./menu.svelte.ts";
   import {
+    aboutNearby,
     addCamera,
     advice,
     type CameraSetup,
@@ -20,6 +21,9 @@
     type Found,
     getSetup,
     groupsOf,
+    hostOfNearby,
+    lookAround,
+    type Nearby,
     patchOf,
     removeCamera,
     type Seen,
@@ -28,7 +32,11 @@
     shortName,
     type Trial,
     tryCamera,
+    turning,
+    usualPort,
   } from "./setup.ts";
+  import { time } from "./now.svelte.ts";
+  import { heard, offered, OWN_EVENTS, type OwnEvent } from "./own.ts";
   import { meaning, read } from "./settings.ts";
   import Switch from "./Switch.svelte";
 
@@ -106,14 +114,56 @@
     finding = true;
     [found, findProblem] = [undefined, ""];
     try {
-      found = await findStreams(host, form.username.trim(), form.password, name);
+      found = await findStreams(host, form, name);
       const { main, sub } = choose(found.streams);
       if (main) [form.main, form.sub] = [main, sub];
       form.turns = found.turns ? String(found.port) : "";
+      takePort(found.port);
     } catch (e) {
       findProblem = sentence(e);
     }
     finding = false;
+  }
+
+  let nearby = $state.raw<Nearby[]>();
+  let looking = $state(false);
+  let lookProblem = $state("");
+  async function look() {
+    if (looking) return;
+    looking = true;
+    lookProblem = "";
+    try {
+      nearby = await lookAround();
+    } catch (e) {
+      lookProblem = sentence(e);
+    }
+    looking = false;
+  }
+  untrack(() => !name && void look());
+  let userInput = $state<HTMLInputElement>();
+  function take(n: Nearby) {
+    if (host === hostOfNearby(n)) return;
+    host = hostOfNearby(n);
+    // What was found belongs to another camera.
+    [found, findProblem] = [undefined, ""];
+    userInput?.focus();
+  }
+
+  const takePort = (port: number) => form && (form.ownPort = String(port) === usualPort(form) ? "" : String(port));
+  let asking = $state(false);
+  let askProblem = $state("");
+  /** Only what it can tell about. The streams stay as they are. */
+  async function ask() {
+    if (!form || asking) return;
+    asking = true;
+    askProblem = "";
+    try {
+      found = await findStreams(hostOf(form.main), form, name);
+      takePort(found.port);
+    } catch (e) {
+      askProblem = sentence(e);
+    }
+    asking = false;
   }
 
   let trial = $state.raw<Trial>();
@@ -169,6 +219,7 @@
     if (!days.every((d) => d >= 0)) return void (problem = "Days have to be a number.");
     if ([form.fps, form.threshold, form.size].some((v) => v.trim() && Number.isNaN(read(v)))) return void (problem = "The finer settings of detection have to be numbers.");
     if (form.turns && !(Number(form.turns) > 0 && Number(form.turns) < 65536)) return void (problem = "The port for turning has to be a number.");
+    if (form.ownPort.trim() && !(Number(form.ownPort) > 0 && Number(form.ownPort) < 65536)) return void (problem = "The port of ONVIF has to be a number.");
     busy = true;
     problem = "";
     try {
@@ -241,6 +292,31 @@
   >
     <section class="card">
       <h2>Connection</h2>
+      {#if !name}
+        <div class="field" role="group" aria-label="Cameras in your network">
+          Cameras in your network
+          {#if nearby?.length}
+            <ul class="nearby">
+              {#each nearby as n (n.host)}
+                {const about = $derived(aboutNearby(n))}
+                <li>
+                  <button type="button" aria-pressed={host === hostOfNearby(n)} onclick={() => take(n)}>
+                    <b>{about.title}</b>
+                    <span class="small mute">{[about.more, n.title && `already recorded as ${n.title}`].filter(Boolean).join(" · ")}</span>
+                  </button>
+                </li>
+              {/each}
+            </ul>
+          {/if}
+          <span class={["small", lookProblem ? "red" : "mute"]} role="status">
+            {#if looking}Looking for cameras…
+            {:else if lookProblem}{lookProblem}
+            {:else if nearby?.length}Choose one and enter its login. Is one missing? Enter its address.
+            {:else}No camera has answered. Many do so only with ONVIF switched on, and only in the network of this server. Enter the address yourself.{/if}
+            {#if !looking}<button class="again" type="button" onclick={look}>Look again</button>{/if}
+          </span>
+        </div>
+      {/if}
       <label class="field"
         >Address of the camera
         <input
@@ -258,7 +334,7 @@
         />
       </label>
       <div class="two">
-        <label class="field">User<input class="input" autocomplete="off" autocapitalize="off" spellcheck="false" bind:value={form.username} /></label>
+        <label class="field">User<input class="input" autocomplete="off" autocapitalize="off" spellcheck="false" bind:this={userInput} bind:value={form.username} /></label>
         <label class="field"
           >Password<input
             class="input"
@@ -280,6 +356,27 @@
           {:else}Most cameras tell their streams themselves (ONVIF). Some want it switched on in their own settings first.{/if}
         </span>
       </div>
+      <details open={Boolean(before?.onvifUser) || /ONVIF/.test(findProblem + askProblem)}>
+        <summary>Another login for ONVIF</summary>
+        <div class="fine">
+          <p class="small mute whole">
+            Many cameras keep the users for ONVIF apart from the others. Make one in the settings of the camera and enter it here. It is used for finding
+            streams, for turning and for what the camera notices itself.
+          </p>
+          <label class="field"
+            >User for ONVIF<input class="input" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="As above" bind:value={form.onvifUser} /></label
+          >
+          <label class="field"
+            >Password for ONVIF<input
+              class="input"
+              type="password"
+              autocomplete="new-password"
+              placeholder={camera?.has_onvif_password ? "Unchanged" : ""}
+              bind:value={form.onvifPassword}
+            /></label
+          >
+        </div>
+      </details>
       <label class="field"
         >Main stream
         <input class="input" placeholder="rtsp://192.168.1.20/stream1" autocomplete="off" autocapitalize="off" spellcheck="false" bind:value={form.main} />
@@ -292,7 +389,7 @@
       </label>
       <div class="title">
         <span>Can be turned</span>
-        <Switch on={form.turns !== ""} label="Can be turned" onchange={(on) => form && (form.turns = on ? "80" : "")} />
+        <Switch on={form.turns !== ""} label="Can be turned" onchange={(on) => form && Object.assign(form, turning(form, on))} />
       </div>
       {#if form.turns}
         <label class="field narrow"
@@ -435,6 +532,15 @@
             <Switch on={form.recognise} label="Faces and number plates" onchange={(on) => form && (form.recognise = on)} />
           </div>
         {/if}
+        {#if !form.turns}
+          <div class="title">
+            <div class="field">
+              Tell when it is covered or turned
+              <span class="small mute">It learns for a day what this camera usually shows.</span>
+            </div>
+            <Switch on={form.watched} label="Tell when it is covered or turned" onchange={(on) => form && (form.watched = on)} />
+          </div>
+        {/if}
         <details>
           <summary>Finer settings</summary>
           <div class="fine">
@@ -465,6 +571,43 @@
         {#if name && live?.detect}
           <p class="small"><a class="link" href="#zones/{name}">Draw zones and areas to ignore</a></p>
         {/if}
+      {/if}
+    </section>
+
+    <section class="card">
+      <h2>What the camera notices itself</h2>
+      <p class="mute">
+        Some notice things without help: that somebody rings, that a contact opens which is wired to them, that a person comes. Each time becomes a
+        bookmark, which is kept like an event, and notifications can tell you at once.
+      </p>
+      <div class="field" role="group" aria-label="What to ask for">
+        What to ask for
+        <div class="chips">
+          {#each Object.entries(OWN_EVENTS) as [event, title] (event)}
+            {const on = $derived(form.own.includes(event as OwnEvent))}
+            <button
+              class={["button", on && "main"]}
+              type="button"
+              aria-pressed={on}
+              onclick={() => form && (form.own = toggle(form.own, event as OwnEvent))}>{title}</button
+            >
+          {/each}
+        </div>
+      </div>
+      <div class="find">
+        <button class="button" type="button" disabled={asking || finding || !hostOf(form.main)} onclick={ask}>{asking ? "Asking…" : "Ask what it can tell"}</button>
+        <span class={["small", askProblem ? "red" : "mute"]} role="status">
+          {#if askProblem}{askProblem}
+          {:else if found}{offered(found.own_events)}
+          {:else if live?.own_events && before?.own.length}{heard(live.own_events, time.now)}
+          {:else}The camera has to be connected and speak ONVIF.{/if}
+        </span>
+      </div>
+      {#if form.own.length}
+        <label class="field narrow"
+          >Port of ONVIF<input class="input" inputmode="numeric" placeholder={usualPort(form)} bind:value={form.ownPort} />
+          <span class="small mute">Asking the camera fills it in. Usually 80, 8000 or 2020.</span></label
+        >
       {/if}
     </section>
 
@@ -528,11 +671,60 @@
   .find button {
     flex: none;
   }
+  .nearby {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(230px, 100%), 1fr));
+    gap: 8px;
+    width: 100%;
+    max-height: 312px;
+    margin: 0;
+    padding: 0;
+    overflow-y: auto;
+    list-style: none;
+  }
+  .nearby button {
+    display: grid;
+    align-content: center;
+    gap: 2px;
+    width: 100%;
+    height: 100%;
+    min-height: 56px;
+    padding: 8px 14px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--card);
+    color: var(--ink);
+    text-align: left;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+  }
+  .nearby button:hover {
+    border-color: var(--edge);
+  }
+  .nearby button[aria-pressed="true"] {
+    border-color: var(--ink);
+    box-shadow: inset 0 0 0 1px var(--ink);
+  }
+  .nearby b {
+    font-weight: 500;
+  }
+  .again {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--ink);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    cursor: pointer;
+  }
   .fine {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
     gap: 16px 24px;
     padding-top: 14px;
+  }
+  .whole {
+    grid-column: 1 / -1;
   }
   summary {
     font-weight: 500;

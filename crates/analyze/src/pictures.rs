@@ -36,7 +36,11 @@ struct Wanted {
     /// Now if it is missing.
     at: Option<i64>,
     /// Of the longer side, in pixels. It never gets larger than it was.
+    #[serde(default)]
     size: u16,
+    /// Nobody wants a picture. What the camera shows is right, although it is new.
+    #[serde(default)]
+    right: bool,
 }
 
 pub struct Pictures {
@@ -53,6 +57,12 @@ impl Pictures {
         let thread = crate::thread("pictures".into(), move || {
             let work = || {
                 answer(&listener, &asked_to_stop, |wanted| match wanted.at {
+                    _ if wanted.right => {
+                        let mut cameras = state.cameras.iter();
+                        let camera = cameras.find(|c| c.name == wanted.camera);
+                        camera.context("nobody watches this camera")?.accept_view();
+                        Ok(None)
+                    }
                     Some(ms) => recording.picture(&wanted.camera, ms),
                     // Nobody decodes the video of a camera without detection.
                     None if state.cameras.iter().all(|c| c.name != wanted.camera) => {
@@ -199,21 +209,21 @@ mod tests {
             ..State::default()
         };
         assert!(next(&state, "yard").is_none());
-        assert!(camera.asked().is_none());
+        assert!(camera.asked().is_empty());
         // It sends nothing, so nobody waits for it.
         assert!(next(&state, "gate").is_none());
-        assert!(camera.asked().is_none());
+        assert!(camera.asked().is_empty());
         camera.update(|s| s.state = DetectState::Running);
         let eye = std::thread::spawn(move || {
             let asked = loop {
-                if let Some(asked) = camera.asked() {
+                if let Some(asked) = camera.asked().pop() {
                     break asked;
                 }
                 std::thread::sleep(Duration::from_millis(5));
             };
             asked.try_send(raw()).unwrap();
             // One picture for one question.
-            assert!(camera.asked().is_none());
+            assert!(camera.asked().is_empty());
         });
         assert_eq!(next(&state, "gate").unwrap().width, 640);
         eye.join().unwrap();

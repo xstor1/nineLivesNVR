@@ -37,7 +37,7 @@ const LONGEST_TEXT: usize = 100;
 const MOST_CHOSEN: usize = 4;
 const LONGEST_TIME_MS: i64 = 8 * DAY_MS;
 /// More than a busy home has in that time.
-const MOST_EVENTS: u32 = 20_000;
+pub(crate) const MOST_EVENTS: u32 = 20_000;
 /// The model that is installed reads 4096 tokens. A line has 90 at most.
 const MOST_LINES: usize = 32;
 /// Twelve parts take the graphics card for about 20 s.
@@ -336,24 +336,39 @@ pub async fn summary(
     (filter.hide_doubtful, filter.limit) = (true, MOST_EVENTS);
     let mut events = app.events.query(move |db| db.list(&filter)).await?;
     events.reverse();
-    let visits = visits(&events);
-    let left_out = visits.len() > MOST_READ || events.len() >= MOST_EVENTS as usize;
-    let visits = fitting(visits);
-    if visits.len() < FEWEST_LINES {
+    let (highlights, left_out) = highlights(&app, &config, settings, &events).await?;
+    if highlights.is_empty() {
         return Ok(Json(json!({ "highlights": [] })));
     }
-    let chosen = choose(&app, settings, lines(&visits, &config)).await?;
-    let events = chosen.iter().filter_map(|c| visits.get(c.line - 1));
-    let events = events.map(|v| v.best.clone()).collect();
-    let events = named(&app, events).await;
-    let texts = chosen.iter().map(|c| &c.text);
-    let highlights: Vec<_> = texts
-        .zip(events)
+    let highlights: Vec<_> = highlights
+        .iter()
         .map(|(text, event)| json!({ "text": text, "event": event }))
         .collect();
     Ok(Json(
         json!({ "highlights": highlights, "left_out": left_out }),
     ))
+}
+
+/// The most important of these events, the oldest first, each in some words, and whether
+/// there were too many to read all. Nothing if there is too little to choose from.
+pub(crate) async fn highlights(
+    app: &Shared,
+    config: &Config,
+    settings: Describe,
+    events: &[Event],
+) -> Result<(Vec<(String, Event)>, bool), Failure> {
+    let visits = visits(events);
+    let left_out = visits.len() > MOST_READ || events.len() >= MOST_EVENTS as usize;
+    let visits = fitting(visits);
+    if visits.len() < FEWEST_LINES {
+        return Ok((Vec::new(), left_out));
+    }
+    let chosen = choose(app, settings, lines(&visits, config)).await?;
+    let events = chosen.iter().filter_map(|c| visits.get(c.line - 1));
+    let events = events.map(|v| v.best.clone()).collect();
+    let events = named(app, events).await;
+    let texts = chosen.into_iter().map(|c| c.text);
+    Ok((texts.zip(events).collect(), left_out))
 }
 
 #[cfg(test)]

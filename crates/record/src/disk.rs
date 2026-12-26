@@ -355,6 +355,8 @@ pub struct Retention {
     judged: HashMap<(String, i64), i64>,
     /// Up to where everything that is left is protected, and since when.
     passed: (i64, Instant),
+    /// The same as far as anybody can guess, while the events cannot be read.
+    guessed: i64,
     unknown: bool,
     /// Files that could not be deleted, so others have to go instead. Tried again
     /// after a while.
@@ -389,6 +391,7 @@ impl Retention {
             shared,
             judged: HashMap::new(),
             passed: (i64::MIN, Instant::now()),
+            guessed: i64::MIN,
             unknown: false,
             stuck: HashSet::new(),
             stuck_since: Instant::now(),
@@ -502,6 +505,7 @@ impl Retention {
             self.rules = rules;
             self.judged.clear();
             self.passed.0 = i64::MIN;
+            self.guessed = i64::MIN;
         }
         changed
     }
@@ -657,32 +661,53 @@ impl Retention {
         if self.rules.differ() {
             if self.passed.1.elapsed() >= LOOK_AGAIN {
                 self.passed = (i64::MIN, Instant::now());
+                self.guessed = i64::MIN;
             }
+            let until = complete.min(now - LATEST_MS);
             while !self.shared.stopping() {
-                let page =
-                    index.oldest_since(None, self.passed.0, complete.min(now - LATEST_MS), PAGE)?;
+                let from = self.passed.0.max(self.guessed);
+                let page = index.oldest_since(None, from, until, PAGE)?;
                 let Some(last) = page.last().map(|s| s.start_ms) else {
-                    break;
-                };
-                let mut found = self.unprotected(page.clone(), now);
-                self.leave_stuck(&mut found);
-                if self.unknown {
-                    // Room is needed now, but the next time may know better, so
-                    // nothing is passed over. Everything before was protected.
-                    if found.is_empty() {
-                        found = self.guessed(&page, now);
-                        self.leave_stuck(&mut found);
+                    if from == self.passed.0 {
+                        break;
                     }
-                    if found.is_empty() {
-                        found = page;
-                        found.retain(|s| !self.looks_old(s));
-                        self.leave_stuck(&mut found);
+                    let mut found = index.oldest_since(None, self.passed.0, until, PAGE)?;
+                    // Perhaps the events can be read again.
+                    self.unprotected(found.clone(), now);
+                    if !self.unknown {
+                        self.guessed = i64::MIN;
+                        continue;
                     }
+                    // Something seems to be in all of them, so the oldest goes.
+                    found.retain(|s| !self.looks_old(s));
+                    self.leave_stuck(&mut found);
                     if found.is_empty() {
                         break;
                     }
                     found.truncate(20);
                     return Ok(found);
+                };
+                let mut found = self.unprotected(page.clone(), now);
+                self.leave_stuck(&mut found);
+                if self.unknown {
+                    // Room is needed now, but the next time may know better, so
+                    // nothing is passed over for good.
+                    if found.is_empty() {
+                        found = self.guessed(&page, now);
+                        self.leave_stuck(&mut found);
+                    }
+                    if let Some(first) = found.first() {
+                        self.guessed = first.start_ms;
+                        found.truncate(20);
+                        return Ok(found);
+                    }
+                    self.guessed = last + 1;
+                    continue;
+                }
+                if self.guessed != i64::MIN {
+                    // Now it is known, also of those that were only guessed.
+                    self.guessed = i64::MIN;
+                    continue;
                 }
                 if let Some(first) = found.first() {
                     self.passed.0 = first.start_ms;
@@ -1581,6 +1606,45 @@ mod tests {
         r.by_size(&mut f.index, T0 + 60_000).unwrap();
         assert!(r.unknown);
         assert_eq!(f.starts("a"), [old(0), old(10), old(30)]);
+    }
+
+    #[test]
+    fn many_events_do_not_hide_what_has_nothing_in_it() {
+        let mut f = Fixture::new();
+        let many = i64::from(PAGE) + 20;
+        let old = |s: i64| s - 3 * DAY_S;
+        for i in 0..many + 2 {
+            f.file("a", T0 + old(i * 10) * 1000, b"");
+        }
+        reconcile(&f.shared, &mut f.index, &[]).unwrap();
+        // Something was seen in all but the last two.
+        f.analysed(&(0..many).map(|i| old(i * 10 + 4)).collect::<Vec<_>>());
+        let (marks, good) = (f.dir.path().join("bookmarks.db"), vec![0x55; 8192]);
+        fs::write(&marks, good).unwrap();
+        let mut r = f.retention("keep_events_days=30\nbefore_event_s=0\nafter_event_s=0");
+        let now = T0 + 60_000;
+        let starts = |found: Vec<Segment>| -> Vec<i64> {
+            found.iter().map(|s| (s.start_ms - T0) / 1000).collect()
+        };
+        let rest = [old(many * 10), old(many * 10 + 10)];
+        for _ in 0..2 {
+            assert_eq!(starts(r.least(&f.index, now).unwrap()), rest);
+        }
+        // If nothing else is left, the oldest event goes.
+        for s in rest {
+            f.index
+                .remove(&[Segment {
+                    camera: "a".into(),
+                    start_ms: T0 + s * 1000,
+                    ..Segment::default()
+                }])
+                .unwrap();
+        }
+        assert_eq!(starts(r.least(&f.index, now).unwrap())[0], old(0));
+        // As soon as everything can be read, nothing is only guessed.
+        fs::remove_file(&marks).unwrap();
+        r.least(&f.index, now).unwrap();
+        assert_eq!((r.unknown, r.guessed), (false, i64::MIN));
     }
 
     #[test]

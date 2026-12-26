@@ -345,6 +345,15 @@ fn analysis(p: &mut Page, now: i64, a: &AnalyzerStatus, cameras: &BTreeMap<Strin
             Some(u8::from(up && running))
         },
     );
+    p.cameras(
+        cameras,
+        (
+            "camera_unusual",
+            GAUGE,
+            "Whether the camera shows something else than usual, as if covered or turned.",
+        ),
+        |c| Some(u8::from(c.unusual_ms.is_some())),
+    );
     let name = "detect_frames_total";
     p.head(name, COUNTER, "Frames that got to a stage of the analysis.");
     for (camera, c) in cameras {
@@ -452,6 +461,15 @@ pub async fn metrics(
             processes.push(("analyze", analyzer.process));
         }
     }
+    let config = app.config();
+    let telling = config.cameras.iter().filter(|c| c.own_events.is_some());
+    let telling: BTreeMap<_, _> = telling
+        .map(|c| (c.name.clone(), app.listeners.of(&c.name).on))
+        .collect();
+    let help = "Whether the camera tells what it notices itself, where that is wanted.";
+    page.cameras(&telling, ("camera_tells", GAUGE, help), |on| {
+        Some(u8::from(*on))
+    });
     page.processes(&processes);
     let kind = [(header::CONTENT_TYPE, "text/plain; version=0.0.4")];
     (kind, page.text).into_response()

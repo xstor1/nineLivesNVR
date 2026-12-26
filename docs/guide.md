@@ -30,10 +30,13 @@ settings for those who prefer a file. What the page saves replaces the same part
 
 ## Cameras
 
-**Camera setup → Add camera.** Enter its address and login and press *Find streams*: the camera is asked over ONVIF. The
+**Camera setup → Add camera.** The page shows cameras that answer in the network. Choose one or enter its address, then its
+login, and press *Find streams*: the camera is asked over ONVIF. The
 largest stream is recorded, a small one is used for the live view and detection. *Try it* shows a picture before anything
 is saved. Other cameras are recorded without a gap meanwhile.
 
+- Cameras are found only in the networks to which the server itself belongs. If yours are behind a router in a network of their
+  own, which is a good idea, enter the address. A firewall on the server can hide them, too.
 - A small stream of about 640 × 480 or 704 × 576 with 5 to 15 pictures per second is right. **Without it there is no
   detection** on that camera.
 - One key frame every one to four seconds makes playback jump faster. Many cameras call it the I-frame interval.
@@ -43,6 +46,8 @@ is saved. Other cameras are recorded without a gap meanwhile.
   be recorded.
 - **Sound** is switched on for each camera. The camera has to send AAC to have it recorded.
 - **Cameras that turn** show arrows and their saved positions over the live picture if ONVIF was found.
+- **What the camera notices itself**, such as its doorbell, can be marked and told: see
+  [below](#what-cameras-notice-themselves).
 - **Zones and ignored areas** are drawn on the live picture. A zone can ask that somebody stays there for some seconds.
 
 **From Frigate:** Camera setup → Import from Frigate reads its `config.yml` and shows what it found, and what works differently
@@ -59,6 +64,22 @@ time-lapse.
 
 If recordings have a disk of their own and it is missing, recording stops with a message instead of filling the system
 disk.
+
+### When the disk of the system breaks
+
+Recordings on a disk of their own are still there then. So that cameras, zones, names, accounts and events are not lost either,
+a copy of them is kept beside the recordings: settings within a minute after a change, databases once a day.
+
+Put in a new disk, install Linux, connect the disk with the recordings and run the [installation](../README.md#install) again. Choose the same
+directory for recordings; it suggests one where it finds a copy. Then it asks whether to use it. Everybody logs in with the password from before. What was
+found or named since the last copy is missing. Recordings are added again by themselves, also those made after the copy.
+
+- **Passwords of cameras are in the copy**, readable for whoever has the disk. The recordings are not encrypted either. To have
+  no copy, switch it off under *Settings → Recordings → Settings beside the recordings* and delete the directory `.backup` there.
+- It does not help if both are on the same disk, and not if somebody takes the computer along. *Settings → Recordings* tells the
+  first, and for the second there are [copies in another place](#copies-in-another-place).
+- If there is no driver for the graphics card yet, everything else works. Install the driver and run the same command again.
+- If you answer no, the old copy stays in a directory `.backup-` with a number. The new installation never overwrites it.
 
 ### Copies in another place
 
@@ -194,6 +215,17 @@ not worked for two minutes. So a silent phone means that nothing happened, and n
 message comes when the system reports errors of a disk that this program uses, while everything still works. The page
 *System* shows them for a week. No error is no proof that a disk is well: only its own test (SMART) tells more.
 
+**Who comes in, but not who goes out.** Draw two zones on the same camera, one on each side of the gate, such as *Street* and *Yard*.
+They must not overlap, and a gap between them helps, because at an edge somebody can be on both sides within a second. Then choose the zone *Yard*,
+and *Street* under *Coming from*. The page of events can be limited in the same way. The feet have to be seen on both sides. Who comes
+in and goes out again is both, also within one event, if each side lasts a second. Events from before this version have only the first of the two.
+
+**If somebody covers or turns a camera**, it is recorded as before, but not what you want to see. The detection learns for a day what
+each camera usually shows, by day and by night. After that the same rules tell you, with a picture, when it has shown
+something else for about seven minutes. If you have turned it yourself, press *It is right like this* on its page; otherwise the new
+view counts as usual after a day. Either way the next day is only learnt again, and nothing is told during it. A picture out of focus is not noticed. Thick fog or the first snow may be taken for it.
+It can be switched off for each camera in *Camera setup*, and is always off for cameras that can turn.
+
 **If the server itself is gone.** Without power or internet nothing at home can send a message. Switch on *If this server is
 gone* at the same place and enter an address of a service that waits for a sign of life, such as
 [healthchecks.io](https://healthchecks.io), or [Uptime Kuma](https://github.com/louislam/uptime-kuma) (type *Push*) on a
@@ -233,6 +265,18 @@ The same works for **any time**: choose a day, some evenings or one camera under
 The time may be up to eight days long. A day of a busy home takes about ten seconds.
 If there is more than the model can read, it says so.
 
+**Once a day everything in one message.** Switch on *Summary of the day* in a rule and choose the time. The message tells
+how often people, cars and the rest were seen since the day before, at which cameras most, whether every camera is being
+recorded and for how long one was not. If events are described, up to four of them are in it that were worth knowing. What does
+not work right now is the title. Press the message to see the events of that day.
+
+- A rule can send only this: switch off its *Events*. Then nothing rings during the day.
+- *Send summary* in the list sends the one of the last 24 hours now, to see how it looks. The first one by itself comes at the
+  next time after you have set it up.
+- If the server was off at that time, the summary comes up to three hours later, and after that not at all. The same if messages are
+  paused. Otherwise, a day without a summary means that something is wrong.
+- Of a camera whose recordings you delete after less than two days, gaps are not told.
+
 **How many messages would that be?** While you set up a rule, the page tries it on the last seven days: how many it would have
 sent, from which camera most, and the pictures of the latest. Change the zone or the hours and see the number change, before
 your phone rings all night.
@@ -243,7 +287,7 @@ seen in the meantime is in *Events* but not sent later.
 A rule can also send JSON to any address instead:
 
 ```json
-{ "title": "…", "text": "…", "link": "…", "picture": "JPEG in Base64 or null", "event": { }, "bookmark": null, "trouble": null }
+{ "title": "…", "text": "…", "link": "…", "picture": "JPEG in Base64 or null", "event": { }, "bookmark": null, "trouble": null, "day": null }
 ```
 
 ## Who may see what
@@ -283,10 +327,11 @@ curl http://SERVER:8080/api/bookmarks \
 
 The same text again within 30 seconds makes the bookmark longer instead of adding another one.
 
-**Tell your phone.** Switch on *Other programs* in a rule under *Settings → Notifications*, and a doorbell sends *Doorbell at
+**Tell your phone.** Switch on *Programs and cameras* in a rule under *Settings → Notifications*, and a doorbell sends *Doorbell at
 Front gate*. If somebody was seen there within ten seconds, the message has their picture and, if it is known, the name.
 Otherwise the picture shows what the camera saw at that moment. The cameras, the hours, the pause and *when away* of the rule count here, too. What a program reports more than ten minutes late is
-only marked, and what people mark on the page is not sent.
+only marked, and what people mark on the page is not sent. Below the switch you can choose *which* bookmarks, by what they are
+called: the bell for the phone, and motion only as a mark in the recording. What was marked once can be chosen there.
 
 A key only adds bookmarks. If you choose *Read as well*, it also reads what a person sees who may only watch, for example
 `GET /api/bookmarks?camera=gate`, `GET /api/events` or `/metrics`; [all of it is described here](api.md). It never changes settings or deletes anything. Send it over
@@ -329,20 +374,48 @@ Accounts*:
 If Home Assistant says that the stream does not answer in time, the camera sends a keyframe too rarely. A keyframe every two
 seconds is good; this is set in the camera. The live video there is some seconds late, because Home Assistant cuts it into pieces.
 
+## What cameras notice themselves
+
+Some cameras have a doorbell, an input for a wired contact, or a detection of their own. If they speak ONVIF, they can tell
+Ninelives. Everything they tell becomes a bookmark, so the recording stays as long as one with an event, and it can be sent to
+your phone. No key, no other program and no graphics card is needed.
+
+1. **Camera setup → the camera → What the camera notices itself → Ask what it can tell.** Some cameras want ONVIF switched on
+   in their own settings first. If the camera refuses the login, it probably keeps users of their own for ONVIF: make one in the
+   settings of the camera and enter it under *Another login for ONVIF*. Do not try many passwords in a row, because some cameras
+   then lock out the whole server for a while, the recording included.
+2. Choose what you want, such as *Doorbell*, and save. Below you see whether the camera is connected and what it told last.
+   Nothing is asked for unless you choose it.
+3. For messages switch on *Programs and cameras* in a rule under *Settings → Notifications*. Such a rule tells about all
+   bookmarks of the cameras it is for, except those that people make on the page. Whoever wants the bell but not every motion
+   chooses *Doorbell* below it.
+
+If the same thing happens again within 30 seconds, the bookmark becomes longer. The time is that of the server, not of the
+camera. If the connection breaks, it is tried again after some seconds; what lasted until then is told late, what was over is lost.
+
+Not every camera calls things by the usual names. If something does not arrive that the camera should know, please
+[tell us](https://github.com/xstor1/nineLivesNVR/issues) the make and what its settings call it.
+
 ## Home Assistant and MQTT
 
 Enter your broker in *Settings → Notifications → MQTT*. Home Assistant with the MQTT integration then finds every camera:
-whether it records, whether somebody is there, and the last event as a picture and in words. It also learns whether somebody
-is at home. A camera that you remove goes away there as well. For other programs, below the topic you have chosen:
+whether it records, whether it may be covered, whether somebody is there, and the last event as a picture and in words. It also learns whether somebody
+is at home. If you have chosen [what a camera notices itself](#what-cameras-notice-themselves), it has a *Doorbell* and
+*Noticed by the camera* there, which can start an automation. As with bookmarks, a second ring within 30 seconds is not told again.
+A camera that you remove goes away there as well. For other programs, below the topic you have chosen:
 
 | topic | |
 |---|---|
 | `status` | `online` or `offline`, also after a crash |
 | `mode` | `home` or `away` |
 | `events` | JSON, see below |
+| `bookmarks` | JSON for each moment that a camera or another program has marked: `{ "camera_title": "…", "bookmark": { "camera": "gate", "text": "Doorbell", … } }` |
 | `CAMERA/recording` | `ON` or `OFF` |
+| `CAMERA/unusual` | `ON` if it may be covered or turned, otherwise `OFF` |
 | `CAMERA/person`, `CAMERA/car`, … | how many are there now |
 | `CAMERA/picture` | JPEG of the last event |
+| `CAMERA/doorbell` | `{ "event_type": "ring", "start_ms": … }` whenever the bell of the camera rings |
+| `CAMERA/noticed` | the same with `person`, `motion`, `input`, … whenever the camera itself notices something else |
 | `CAMERA/last` | JSON: `text` (the description, or the kind of object until there is one), `object`, `start_ms`, `zones`, `person`, `plate` |
 
 An event is `{ "type": "…", "camera_title": "…", "event": { "id": 7, "camera": "gate", "object": "person", … } }`. The types

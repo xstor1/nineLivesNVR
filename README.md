@@ -22,7 +22,7 @@ curl -fsSL https://raw.githubusercontent.com/xstor1/nineLivesNVR/main/install.sh
 
 It looks for a graphics card and the largest disk, asks where recordings should go and for a login, builds everything
 and prints the address of the web page. If Docker or the NVIDIA Container Toolkit is missing, it asks before it installs
-them. Cameras are added on the page: enter the address and the login, and *Find streams* asks the camera for the rest.
+them. Cameras are added on the page: it shows those that it finds in the network. Enter the login, and *Find streams* asks the camera for the rest.
 **Coming from Frigate?** Give the page your `config.yml`.
 
 - **To update**, run the same command again. Settings and recordings stay. If the new version does not record, the one
@@ -59,10 +59,11 @@ them. Cameras are added on the page: enter the address and the login, and *Find 
 - **Tells what happened while nobody was there**, on the first page when you come home. If events are described, the model
   chooses up to four things worth knowing.
 - **Tells you** on your phone through [ntfy](https://ntfy.sh), by a webhook, or through MQTT, where Home Assistant finds the
-  cameras by itself. Other things at home than away, if you like: it notices when the last phone has left the Wi-Fi. A new
-  rule is tried on the last week first, so you know how often it would ring.
-- **Tells you when it does not work itself:** a camera that is not recorded, detection that has stopped, a disk that reports
-  errors. If the whole computer is gone, an outside service can notice, such as [healthchecks.io](https://healthchecks.io).
+  cameras by itself. Other things at home than away, if you like: it notices when the last phone has left the Wi-Fi. Only who
+  comes in, and not who goes out. A new rule is tried on the last week first, so you know how often it would ring. Or one message
+  a day with what happened and whether everything was recorded.
+- **Tells you when it does not work itself:** a camera that is not recorded, was covered or turned, detection that has stopped, a disk
+  that reports errors. If the whole computer is gone, an outside service can notice, such as [healthchecks.io](https://healthchecks.io).
 - **Plays back with a time bar** that shows pictures while you move over it, up to eight times faster, and shows what the
   other cameras saw at that moment. Or play them together: quiet times are left out, and the camera that sees something
   becomes large by itself. Any part can be saved as MP4, from all of them at once, faster as well.
@@ -70,11 +71,14 @@ them. Cameras are added on the page: enter the address and the login, and *Find 
 - **Shows where a recording is damaged**, because packets from the camera got lost, and when that happens to several cameras
   at the same time. That points to a cable or switch they share.
 - **Shows many cameras at once** without wearing out the browser: a picture moves where something happens.
+- **Survives a broken system disk**: a copy of cameras, zones, names and events is kept beside the recordings, and the installation
+  offers it on a new computer.
 - **Keeps a copy elsewhere**, if you like, for when somebody takes the computer along: recordings with events go to another
   place by WebDAV some seconds after they were made. After an outage it catches up.
 - **Gives live video and pictures to other programs**, such as Home Assistant, without telling them the password of the camera.
 - **Takes hints from other programs:** a doorbell, an alarm or Home Assistant marks a moment in the recording and tells your phone
   who is there, with a key that can do nothing else. You can do it yourself with one key.
+- **Listens to the cameras**, too: a doorbell, a wired contact or a person that the camera finds itself is marked and told, by ONVIF.
 - **Is set up in the browser**: cameras, groups, detection, storage, messages and people who may only watch, all cameras or some.
 - **Turns cameras** that can turn, over ONVIF, with their saved positions.
 

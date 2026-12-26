@@ -19,7 +19,7 @@ use crate::{Failure, NOT_FOUND, Shared, now_ms};
 
 const LONGEST_TEXT: usize = 200;
 /// A program that repeats itself within this time means the same thing.
-const AGAIN_MS: i64 = 30_000;
+pub const AGAIN_MS: i64 = 30_000;
 /// Clocks differ.
 const AHEAD_MS: i64 = 60_000;
 const MOST: usize = 500;
@@ -107,6 +107,28 @@ pub async fn add(
         text,
         source,
     };
+    // Whoever marks something on the page knows about it.
+    mark(&app, bookmark, join_ms, by_program).await.map(Json)
+}
+
+/// Stores a moment and tells about it if it is a new one. A bell can hang up as soon as it
+/// has rung, and that must not stop it half way.
+pub async fn mark(
+    app: &Shared,
+    bookmark: Bookmark,
+    join_ms: i64,
+    tell: bool,
+) -> Result<Bookmark, Refusal> {
+    let marked = tokio::spawn(mark_at_once(app.clone(), bookmark, join_ms, tell));
+    marked.await.map_err(|_| internal())?
+}
+
+async fn mark_at_once(
+    app: Shared,
+    bookmark: Bookmark,
+    join_ms: i64,
+    tell: bool,
+) -> Result<Bookmark, Refusal> {
     let _turn = app.changing.lock().await;
     let path = app.config().storage.bookmarks_db();
     let add = move || {
@@ -119,11 +141,10 @@ pub async fn add(
     let added = tokio::task::spawn_blocking(add).await;
     let added = added.map_err(|_| internal())?;
     let (bookmark, new) = added.map_err(|e| failed(&e))?;
-    // Whoever marks something on the page knows about it.
-    if new && by_program {
+    if new && tell {
         app.notices.marked(bookmark.clone());
     }
-    Ok(Json(bookmark))
+    Ok(bookmark)
 }
 
 #[derive(Deserialize)]

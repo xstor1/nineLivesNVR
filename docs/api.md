@@ -54,7 +54,8 @@ All cameras and how they are.
       "height": 2160,
       "oldest_ms": 1764547200000,
       "newest_ms": 1767225595000,
-      "detect": { "state": "running", "error": null, "zones": ["Driveway"], "objects": ["person", "car"], "present": ["person"] }
+      "detect": { "state": "running", "error": null, "zones": ["Driveway"], "objects": ["person", "car"], "present": ["person"], "unusual_ms": null },
+      "own_events": { "on": true, "error": null, "last": ["doorbell", 1767221000000] }
     }
   ]
 }
@@ -66,7 +67,8 @@ All cameras and how they are.
 | `state` | `recording`, `connecting` or `waiting` until it tries again; `error` tells why |
 | `damaged` | parts of the video do not arrive |
 | `oldest_ms`, `newest_ms` | from when to when there are recordings, with gaps perhaps |
-| `detect` | `null` if nothing is looked for there; `present` is what it sees right now |
+| `detect` | `null` if nothing is looked for there; `present` is what it sees right now, `unusual_ms` since when it may be covered or turned |
+| `own_events` | `null` if nobody wants to know what the camera notices itself; `on` is whether it is connected, `last` what it told last and when, or `null` |
 | `analyzer` | `null` if detection is switched off |
 
 ### `GET /api/cameras/NAME/picture.jpg`
@@ -81,7 +83,7 @@ What the camera sees now, as a JPEG. Needs the detection.
 ### `GET /api/cameras/NAME/live.mp4`
 
 Live video as an MP4 file that never ends. It is the small stream, with `?full=true` the large one. 503 if the camera sends
-nothing. See also the [guide](guide.md#bookmarks-also-from-other-programs).
+nothing, or if 32 programs watch already: the rest is for people. See also the [guide](guide.md#bookmarks-also-from-other-programs).
 
 ## Recordings
 
@@ -135,6 +137,7 @@ What was seen, the latest first.
 | | |
 |---|---|
 | `end_ms` | `null` while it goes on. An event that has ended can go on again if the same object comes back |
+| `zones` | in the order in which they were entered; one that was left and entered again is there again |
 | `best_ms`, `area` | when and where it was seen best; parts of the picture from 0 to 1, from the top left |
 | `description` | from the language model, `null` without one or before it is written; `confirmed` is `false` if the model does not see the object |
 | `recognised` | whose face and which number plate, if that is switched on |
@@ -145,6 +148,7 @@ Everything in the address is optional, and an event has to fit all of it:
 |---|---|
 | `camera`, `object` | one or more, with commas between them |
 | `zone` | the name of a zone |
+| `came_from` | another zone where it was before; with `zone=Yard&came_from=Street` only who came in |
 | `from`, `to` | events that go on in this time |
 | `min_score` | from 0 to 1 |
 | `min_ms` | how long it lasts at least |
@@ -255,4 +259,5 @@ cameras.
 
 These may change with any version: `/api/session`, `/api/storage`, `/api/system`, `/api/system/losses`, `/api/summary`,
 `/api/events/marks`, `/api/cameras/NAME/areas`, `/api/cameras/NAME/turn`, `/api/cameras/NAME/glimpse.mp4`, `/api/cameras/NAME/segments/FILE`,
-`/api/cameras/NAME/live`, `/api/faces/ID`, `/api/exports/ID/picture` and everything below `/api/settings`, which no key may read.
+`/api/cameras/NAME/live`, `/api/faces/ID`, `/api/exports/ID/picture` and everything below `/api/settings`. No key may read
+`/api/settings` or `/api/cameras/NAME/turn`.

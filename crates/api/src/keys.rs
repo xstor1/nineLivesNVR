@@ -44,7 +44,10 @@ impl Key {
     /// Everything new is forbidden until it is listed here.
     pub fn may(&self, method: &Method, path: &str) -> bool {
         match *method {
-            Method::GET | Method::HEAD => self.reads && !path.starts_with("/api/settings"),
+            // Asking for the positions of a camera logs in there, and a wrong login counts.
+            Method::GET | Method::HEAD => {
+                self.reads && !path.starts_with("/api/settings") && !path.ends_with("/turn")
+            }
             Method::POST => path == "/api/bookmarks",
             _ => false,
         }

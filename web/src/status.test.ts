@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Camera, Overview } from "./api.ts";
-import { history, inGroups, isOffline, offlineSince, present, summary, trouble } from "./status.ts";
+import { history, inGroups, isOffline, offlineSince, present, summary, trouble, unusual, unusualTitle } from "./status.ts";
 
 const NOW = new Date(2026, 11, 22, 14, 32).getTime();
 
@@ -20,6 +20,7 @@ const camera = (title: string, change: Partial<Camera> = {}): Camera => ({
   width: 1920,
   height: 1080,
   detect: null,
+  own_events: null,
   ...change,
 });
 const dead = (title: string) => camera(title, { state: "waiting", error: "no answer" });
@@ -91,7 +92,7 @@ test("history reaches to the oldest recording of any camera", () => {
 });
 
 test("what is in front of a camera is one short text", () => {
-  const detect = { state: "running" as const, error: null, zones: [], objects: [], motion_ms: 0, present: ["person" as const, "car" as const] };
+  const detect = { state: "running" as const, error: null, zones: [], objects: [], motion_ms: 0, present: ["person" as const, "car" as const], unusual_ms: null };
   assert.equal(present(camera("Gate", { detect })), "Person, car");
   assert.equal(present(camera("Gate")), "");
 });
@@ -103,4 +104,15 @@ test("groups choose cameras, one that does not exist hides nothing", () => {
   assert.deepEqual(names(["Inside", "Street"]), ["Gate", "Hall"]);
   assert.deepEqual(names([]), ["Gate", "Hall", "Shed"]);
   assert.deepEqual(names(["Garden"]), ["Gate", "Hall", "Shed"]);
+});
+
+test("a camera that seems to be covered is named, unless it has a worse trouble", () => {
+  const detect = { state: "running" as const, error: null, zones: [], objects: [], motion_ms: 0, present: [], unusual_ms: NOW };
+  const [gate, yard] = [camera("Gate", { detect }), camera("Yard", { detect })];
+  const fine = camera("Hall", { detect: { ...detect, unusual_ms: null } });
+  const offline = camera("Attic", { detect, state: "waiting", error: "no answer" });
+  assert.equal(unusualTitle([fine, offline, camera("Shed")]), "");
+  assert.equal(unusualTitle([fine, gate]), "Gate may be covered or turned");
+  assert.equal(unusualTitle([gate, yard, offline]), "2 cameras may be covered or turned");
+  assert.deepEqual(unusual([fine, yard]), [yard]);
 });

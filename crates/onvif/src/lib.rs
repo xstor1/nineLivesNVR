@@ -1,8 +1,10 @@
-//! The part of ONVIF that a recorder needs: which streams a camera has, and
-//! turning it.
+//! The part of ONVIF that a recorder needs: which streams a camera has, turning it, and
+//! what it notices itself.
 //!
 //! Errors are words for people and never contain addresses or passwords.
 
+mod events;
+mod nearby;
 mod soap;
 
 use std::time::Duration;
@@ -11,6 +13,8 @@ use config::Secret;
 use roxmltree::Node;
 use url::Url;
 
+pub use events::{Listener, Told};
+pub use nearby::{Nearby, nearby};
 use soap::{Client, all, child, escape, text};
 
 /// Where cameras usually answer, the most common first.
@@ -24,11 +28,18 @@ const PTZ: &str = "http://www.onvif.org/ver20/ptz/wsdl";
 
 pub type Login = Option<(String, Secret)>;
 
+/// Whether this problem is a wrong login. Whoever goes on trying is locked out by many
+/// cameras, and that would stop the recording as well.
+pub fn is_refusal(problem: &str) -> bool {
+    problem == soap::REFUSED || problem == soap::BARE
+}
+
 /// A camera that answered.
 pub struct Device {
     client: Client,
     media: String,
     ptz: Option<String>,
+    events: Option<String>,
 }
 
 /// One of the streams that a camera offers.
@@ -74,7 +85,7 @@ pub fn find(host: &str, login: &Login) -> Result<(u16, Device), String> {
     for (port, result) in PORTS.into_iter().zip(results) {
         match result {
             Ok(device) => return Ok((port, device)),
-            Err(e) if e.contains("login") => problem = e,
+            Err(e) if is_refusal(&e) => problem = e,
             Err(_) => {}
         }
     }
@@ -91,7 +102,7 @@ fn path(address: &str) -> Option<String> {
 impl Device {
     pub fn open(host: &str, port: u16, login: &Login) -> Result<Self, String> {
         let mut client = Client::new(host, port, login.clone())?;
-        client.set_clock();
+        let told = client.set_clock(false);
         let ask = format!(
             "<GetCapabilities xmlns=\"{DEVICE}\"><Category>All</Category></GetCapabilities>"
         );
@@ -99,10 +110,20 @@ impl Device {
             let service = all(answer, name).next()?;
             path(text(service, "XAddr")?)
         };
-        let (media, ptz) = client.ask(soap::DEVICE_PATH, &ask, |answer| {
-            Some((service(answer, "Media")?, service(answer, "PTZ")))
+        let (media, ptz, events) = client.ask(soap::DEVICE_PATH, &ask, |answer| {
+            let (ptz, events) = (service(answer, "PTZ"), service(answer, "Events"));
+            Some((service(answer, "Media")?, ptz, events))
         })?;
-        Ok(Self { client, media, ptz })
+        // The login is right, so there is no harm in another question with it.
+        if !told {
+            client.set_clock(true);
+        }
+        Ok(Self {
+            client,
+            media,
+            ptz,
+            events,
+        })
     }
 
     fn profiles<T>(&self, read: impl Fn(Node) -> Option<T>) -> Result<Vec<T>, String> {

@@ -90,6 +90,7 @@ done
 case $port in *[!0-9]*) fail "--port has to be a number." ;; esac
 case $login in *[!A-Za-z0-9._@-]*) fail "A login may have letters, digits and . _ @ - only." ;; esac
 case $detector$describer in *[!a-z0-9-]*) fail "This is not the name of a model." ;; esac
+asked_describer=$describer
 
 # ---------------------------------------------------------------- the computer
 
@@ -143,7 +144,7 @@ main() {
   fi
   cd "$here"
 
-  old=''
+  old='' copy=''
   [ -f .env ] && [ -f nvr.toml ] && old=1
   if [ -z "$old" ] && [ -f nvr.toml ]; then
     fail "There is a nvr.toml in $here, but no .env, so this script did not make it." \
@@ -173,8 +174,9 @@ main() {
     if [ "$uid" -eq 0 ]; then uid=${SUDO_UID:-1000} gid=${SUDO_GID:-1000}; fi
     choose_card
     choose_disk
-    choose_login
-    write_settings
+    offer_copy
+    if [ -n "$copy" ]; then use_copy; else choose_login; write_settings; fi
+    write_environment
   fi
   build_and_start
 }
@@ -226,7 +228,13 @@ change_settings() {
   [ -n "$detection" ] || return 0
   local text
   text=$(mine cat nvr.toml)
-  case $text in *"$NO_CARD"*) ;; *) return 0 ;; esac
+  case $text in *"$NO_CARD"*) ;; *)
+    # The settings of another computer came back to one without a card. Whoever records only
+    # on purpose looks the same, so somebody has to be there to decide.
+    [ -z "$(env_value .env COMPOSE_PROFILES)" ] && can_ask || return 0
+    if printf '%s\n' "$text" | grep -Eq '^[[:space:]]*enabled *= *false'; then return 0; fi
+    ;;
+  esac
   # Without a word if there is still none.
   nvidia-smi -L >/dev/null 2>&1 || return 0
   choose_card
@@ -328,14 +336,30 @@ read_only() {
   local dir=${1// /\\040}
   awk -v dir="${dir//\\/\\\\}" '$2 == dir { state = $4 } END { exit state !~ /(^|,)ro(,|$)/ }' /proc/self/mounts
 }
+# Whether a recorder writes there at this moment. When in doubt, it does.
+in_use() { [ -e "$1/recordings/.recorder.lock" ] && ! flock -n "$1/recordings/.recorder.lock" true 2>/dev/null; }
 # Whether a directory for recordings belongs to this installation or is still empty.
 ours() {
   local mark
   [ -n "$(ls -A "$1" 2>/dev/null)" ] || return 0
+  # Left by an installation before this one, whose own disk is gone. Or by another one that is
+  # only stopped, so somebody has to be there to decide.
+  if [ ! -f data/recordings-disk ] && [ -f "$1/recordings/.backup/nvr.toml" ] && can_ask && ! in_use "$1"; then return 0; fi
   # Prepared, but the installation was not finished.
   [ -n "$(find "$1" -mindepth 1 ! -path "$1/recordings" ! -path "$1/exports" -print -quit 2>/dev/null)" ] || return 0
   mark=$(cat data/recordings-disk 2>/dev/null) || return 1
   [ -n "$mark" ] && [ "$mark" = "$(cat "$1/recordings/.recordings-disk" 2>/dev/null)" ]
+}
+# A directory for recordings with a copy of settings that nobody uses, on any disk.
+find_copy() {
+  { df -Pk -x tmpfs -x devtmpfs -x overlay -x squashfs -x efivarfs 2>/dev/null || true; } |
+    awk 'NR > 1 { $1 = $2 = $3 = $4 = $5 = ""; sub(/^ +/, ""); print }' |
+    while IFS= read -r dir; do
+      for dir in "${dir%/}" "${dir%/}"/*; do
+        [ -f "$dir/recordings/.backup/nvr.toml" ] && [ -r "$dir/recordings/.backup/nvr.toml" ] || continue
+        if ! in_use "$dir" && ! read_only "$dir"; then printf '%s\n' "$dir"; fi
+      done
+    done | sed -n 1p
 }
 choose_disk() {
   step "Recordings"
@@ -353,8 +377,16 @@ choose_disk() {
       best=$base
       while ! ours "$best"; do best=$base-$n n=$((n + 1)); done
     fi
+    # Whoever has replaced a broken disk looks for what was there before.
+    local copy before
+    if can_ask; then
+      copy=$(find_copy)
+      if [ -n "$copy" ]; then
+        best=$copy
+        say "There are recordings and settings of an installation before this one in $best."
+      fi
+    fi
     # What was chosen before something broke off.
-    local before
     before=$(env_value .env.new NVR_RECORDINGS)
     [ -z "$before" ] || best=${before%/recordings}
     say "A 4K camera needs about 80 GB a day. When the disk is full, the oldest recordings go."
@@ -369,6 +401,11 @@ choose_disk() {
   recordings=$recordings/recordings
   local dir
   for dir in "$recordings" "$exports"; do
+    # It would look empty, and the recorder could not use it.
+    if [ -d "$dir" ] && [ ! -r "$dir" ]; then
+      fail "$dir belongs to $(stat -c %U "$dir") and cannot be read." \
+        "Run this as that user, or give it to the one who runs this:" "sudo chown -R $uid:$gid $(quoted "${dir%/*}")"
+    fi
     if ! mkdir -p "$dir" 2>/dev/null; then as_root mkdir -p "$dir"; fi
     # Only a new and empty directory changes its owner.
     if [ -z "$(ls -A "$dir" 2>/dev/null)" ] && [ "$(stat -c %u "$dir")" != "$uid" ]; then as_root chown "$uid:$gid" "$dir"; fi
@@ -377,10 +414,102 @@ choose_disk() {
   done
   local space
   space=$(free_gb "$recordings")
-  [ "$space" -ge 5 ] || fail "There are only $space GB free at $recordings."
+  # A disk with recordings is always almost full.
+  if [ "$space" -lt 5 ] && [ ! -e "$recordings/.recordings-disk" ] && [ ! -e "$recordings/.backup/nvr.toml" ]; then
+    fail "There are only $space GB free at $recordings."
+  fi
   # A tenth of a small disk, 50 GB of a large one.
   keep_free=$((space / 10 < 50 ? (space / 10 > 1 ? space / 10 : 1) : 50))
   say "$recordings, $space GB free"
+}
+
+# The program keeps a copy of its settings beside the recordings, for when the disk of the
+# system breaks. Other people of this computer cannot see whether there is one.
+offer_copy() {
+  copy=$recordings/.backup
+  if [ ! -f "$copy/nvr.toml" ]; then copy=''; return 0; fi
+  if in_use "${recordings%/recordings}"; then
+    fail "Another installation records to $recordings." "Choose another directory, or stop that one first."
+  fi
+  step "Settings from before"
+  local made=$copy/complete
+  [ -f "$made" ] || made=$copy/nvr.toml
+  say "This disk has a copy of the settings of an installation before this one, from $(date -r "$made" '+%-d %B %Y, %H:%M')."
+  say "Cameras, zones, names, accounts and events would be as they were then."
+  if agree "Use it?" y; then return 0; fi
+  # Brought back before, but the installation was not finished.
+  if same_as_copy; then put_aside; fi
+  copy=''
+  say "It stays on the disk, and this installation begins anew."
+}
+# Whether the data here is that of the copy.
+same_as_copy() { [ -s data/backup-id ] && cmp -s data/backup-id "$copy/backup-id"; }
+put_aside() {
+  local aside
+  aside=data.before-$(date +%Y%m%d-%H%M%S)
+  mv data "$aside"
+  say "What was in $here/data is now in $here/$aside."
+}
+# Only one line of a file with settings: has_key FILE NAME
+has_key() { grep -Eq "^[[:space:]]*$2[[:space:]]*=" "$1"; }
+listens_on() { sed -nE "s/^[[:space:]]*listen[[:space:]]*=[[:space:]]*[\"']([^\"']*)[\"'].*/\1/p" "$1" | head -n 1; }
+use_copy() {
+  umask 077
+  if [ -n "$login" ]; then note "--user is not used: whoever could log in before can do so again."; fi
+  # Nobody new, so there is no password to fill in.
+  login=''
+  local file name
+  if [ ! -e data/.unfinished ] && same_as_copy; then
+    say "What is in $here/data belongs to it and is newer, so it stays."
+  else
+    if [ -n "$(ls -A data 2>/dev/null)" ]; then put_aside; fi
+    mkdir -p data
+    : >data/.unfinished
+    for file in "$copy"/*; do
+      name=${file##*/}
+      case $name in *.part | *.before.db | complete | nvr.toml) continue ;; esac
+      cp "$file" "data/$name"
+    done
+    rm data/.unfinished
+  fi
+  cp "$copy/nvr.toml" nvr.toml.new
+  # The models that somebody has chosen, unless others are asked for now.
+  name=$(env_value data/models.env DETECTOR)
+  case $name in *[!a-z0-9-]*) name='' ;; esac
+  [ -n "$detector" ] || detector=$name
+  name=$(env_value data/models.env DESCRIBER)
+  # The large one does not fit on every card.
+  if [ -z "$asked_describer" ] && { [ "$name" = small ] || { [ "$name" = medium ] && [ "$memory" -ge 7900 ]; }; }; then describer=$name; fi
+
+  # Where the containers find everything, whatever it was before.
+  for name in recordings data exports; do
+    sed -Ei "/^[[:space:]]*\\[storage\\]/,/^[[:space:]]*\\[[^s]/s|^[[:space:]]*${name}[[:space:]]*=.*|$name = \"/$name\"|" nvr.toml.new
+  done
+  local listen before relay
+  if [ -z "$(listens_on nvr.toml.new)" ]; then
+    # What counts if nothing is said.
+    if grep -Eq '^[[:space:]]*\[api\]' nvr.toml.new; then
+      sed -Ei 's/^[[:space:]]*\[api\].*/&\nlisten = "127.0.0.1:8080"/' nvr.toml.new
+    else
+      printf '\n[api]\nlisten = "127.0.0.1:8080"\n' >>nvr.toml.new
+    fi
+  fi
+  listen=$(listens_on nvr.toml.new)
+  before=${listen##*:}
+  if [ -n "$port" ]; then
+    taken "$port" && fail "Port $port is in use."
+  else
+    port=$(free_port "${before:-8080}")
+    [ "$port" = "${before:-8080}" ] || say "Port $before is in use, so the web gets $port."
+  fi
+  sed -Ei "s/^[[:space:]]*listen[[:space:]]*=.*/listen = \"${listen%:*}:$port\"/" nvr.toml.new
+  relay=$(free_port 1984)
+  sed -Ei "/^[[:space:]]*go2rtc[[:space:]]*=[[:space:]]*[\"']http:\/\/(127\.0\.0\.1|localhost):/d" nvr.toml.new
+  if [ "$relay" != 1984 ] && ! has_key nvr.toml.new go2rtc; then
+    sed -i "s/^listen = .*/&\ngo2rtc = \"http:\/\/127.0.0.1:$relay\"/" nvr.toml.new
+  fi
+  if [ "$uid" != "$(id -u)" ]; then as_root chown -R "$uid:$gid" data nvr.toml.new; fi
+  say "The settings are back. The recordings that are there can be watched again."
 }
 
 choose_login() {
@@ -452,6 +581,10 @@ write_settings() {
       ;;
     esac
   } >nvr.toml.new
+  [ "$uid" = "$(id -u)" ] || as_root chown "$uid:$gid" nvr.toml.new
+}
+write_environment() {
+  umask 077
   {
     echo "# Written by install.sh."
     echo "NVR_RECORDINGS=$(quoted "$recordings")"
@@ -462,7 +595,17 @@ write_settings() {
     [ -z "$detector" ] || echo "DETECTOR=$detector"
     [ -z "$describer" ] || echo "DESCRIBER=$describer"
   } >.env.new
-  [ "$uid" = "$(id -u)" ] || as_root chown "$uid:$gid" nvr.toml.new
+}
+
+# The models are chosen in .env. Beside the data they get into the copy of the settings.
+remember_models() {
+  local text
+  text=$(printf 'DETECTOR=%s\nDESCRIBER=%s' "$(env_value .env DETECTOR)" "$(env_value .env DESCRIBER)")
+  [ "$text" != "$(mine cat data/models.env 2>/dev/null)" ] || return 0
+  # Somebody else may own the data. It is worth no failure.
+  if [ -w data ]; then printf '%s\n' "$text" >data/models.env; else printf '%s\n' "$text" | as_root tee data/models.env >/dev/null; fi || return 0
+  if [ "$(id -u)" -eq 0 ] || [ ! -O data/models.env ]; then as_root chown --reference=data data/models.env; fi
+  if [ -O data/models.env ]; then chmod 600 data/models.env; else as_root chmod 600 data/models.env; fi
 }
 
 # ---------------------------------------------------------------- build and start
@@ -526,7 +669,7 @@ recorded() {
   printf '%s' "${line%% *}"
 }
 web_port() {
-  listen=$(mine sed -n 's/^listen *= *"\(.*\)".*/\1/p' nvr.toml | head -n 1)
+  listen=$(listens_on <(mine cat nvr.toml))
   port=${listen##*:}
   port=${port:-8080}
 }
@@ -651,6 +794,7 @@ build_and_start() {
     environment=.env
   fi
 
+  remember_models
   web_port
   was=0 back='' silent='' new=$(images)
   # Only to something that worked.
@@ -681,7 +825,7 @@ build_and_start() {
     [ -z "$address" ] || say "http://$address:$port from other devices"
     ;;
   esac
-  [ -n "$old" ] || say "Open it and add your cameras on the page Camera setup. It can take them over from Frigate."
+  [ -n "$old$copy" ] || say "Open it and add your cameras on the page Camera setup. It can take them over from Frigate."
   note "Run this script again to update. Stop everything: cd $here && docker compose down"
 }
 

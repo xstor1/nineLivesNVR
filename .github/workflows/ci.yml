@@ -57,6 +57,7 @@ jobs:
       # On main an update would fetch what was merged in the meantime.
       - run: git switch --detach
       - run: shellcheck install.sh
+      - run: shellcheck testbed/restore.sh && testbed/restore.sh
       - name: Keep images in ${{ matrix.store }}
         run: |
           echo '{"features":{"containerd-snapshotter":${{ matrix.store == 'containerd' }}}}' | sudo tee /etc/docker/daemon.json
@@ -151,6 +152,38 @@ jobs:
           test "$(recorder '{{.Image}} {{.State.Running}}')" = "$before true"
           git checkout Dockerfile && rm testbed/broken.sh output
           ./install.sh --yes
+      - name: After the disk of the system was lost, everything is as before
+        run: |
+          url=http://127.0.0.1:8080/api
+          login() {
+            curl -fsS -c cookies -H 'content-type: application/json' $url/login \
+              -d "{\"name\":\"me\",\"password\":\"$NINELIVES_PASSWORD\"}"
+          }
+          login
+          curl -fsS -b cookies -H 'content-type: application/json' $url/settings/cameras \
+            -d '{"name":"gate","main":"rtsp://127.0.0.1:9/1","username":"me","password":"made-up"}' >/dev/null
+          curl -fsS -b cookies -H 'content-type: application/json' $url/bookmarks \
+            -d "{\"camera\":\"gate\",\"start_ms\":$(date +%s)000,\"text\":\"Before\"}"
+          copy=/tmp/videos/recordings/.backup
+          # Small files follow within a minute. The databases wait for the next day.
+          rm -f $copy/complete
+          for _ in $(seq 90); do [ -e $copy/complete ] && break; sleep 1; done
+          grep gate $copy/cameras.toml >/dev/null
+          test "$(stat -c %a $copy $copy/* | sort -u | xargs)" = "600 700"
+          # Not while somebody still records there.
+          mkdir /tmp/second && cp -r . /tmp/second
+          rm -rf /tmp/second/data /tmp/second/nvr.toml /tmp/second/.env
+          if /tmp/second/install.sh --yes --prepare --recordings /tmp/videos > output 2>&1; then cat output; echo "it took them"; exit 1; fi
+          grep "Another installation records to" output
+          docker compose down -v
+          rm -rf data nvr.toml .env /tmp/second
+          ./install.sh --yes --recordings /tmp/videos | tee output
+          grep "The settings are back" output
+          login
+          curl -fsS -b cookies $url/cameras | grep '"name":"gate"' >/dev/null
+          curl -fsS -b cookies $url/bookmarks | grep '"text":"Before"'
+          test "$(stat -c %a nvr.toml .env data/*.toml | sort -u)" = 600
+          rm output
       - name: An update keeps an image that somebody has given a name
         run: |
           docker tag nvr:local somebody:before

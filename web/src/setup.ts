@@ -2,6 +2,7 @@
 
 import type { HomeState, Rehearsal } from "./home.ts";
 import type { Points } from "./api.ts";
+import { OWN_EVENTS, type OwnEvent } from "./own.ts";
 import type { ObjectName } from "./events.ts";
 import type { General, Keep } from "./settings.ts";
 
@@ -15,6 +16,7 @@ export interface DetectSetup {
   min_size?: number;
   only_zones?: boolean;
   recognise?: boolean;
+  watch_view?: boolean;
   zones?: { name: string; area: Points; stay_s?: number }[];
   masks?: Points[];
   ignore?: { objects: ObjectName[]; area: Points }[];
@@ -35,6 +37,12 @@ export interface CameraSetup {
   keep_events_days: Keep | null;
   detect: DetectSetup;
   ptz_port: number | null;
+  /** What the camera notices itself and is asked for. */
+  own_events: OwnEvent[] | null;
+  own_events_port: number | null;
+  /** Many cameras keep users of their own for ONVIF. */
+  onvif_username: string | null;
+  has_onvif_password: boolean;
   sound: boolean;
 }
 export interface Setup {
@@ -71,6 +79,35 @@ export interface Found {
   port: number;
   streams: { name: string; codec: string; width: number; height: number; url: string }[];
   turns: boolean;
+  /** What it can tell about, if it says so. */
+  own_events: OwnEvent[];
+}
+
+/** A camera that has answered in the network. */
+export interface Nearby {
+  host: string;
+  /** Of ONVIF. */
+  port: number;
+  name: string | null;
+  model: string | null;
+  /** Of the camera that is recorded from there. */
+  title: string | null;
+}
+
+/** What *Find streams* has to ask. */
+export const hostOfNearby = (n: Nearby): string => (n.port === 80 ? n.host : `${n.host}:${n.port}`);
+
+/** What it calls itself, without saying the same twice. */
+export function aboutNearby(n: Nearby): { title: string; more: string } {
+  const [name, model] = [n.name ?? "", n.model ?? ""];
+  const title = name.toLowerCase().includes(model.toLowerCase()) ? name : model.toLowerCase().includes(name.toLowerCase()) ? model : `${name} ${model}`;
+  return { title: title || n.host, more: title ? hostOfNearby(n) : "" };
+}
+
+/** New ones first, then by address. */
+export function inOrder(found: Nearby[]): Nearby[] {
+  const key = (n: Nearby) => n.host.split(".").reduce((sum, part) => sum * 256 + Number(part), 0);
+  return found.toSorted((a, b) => Number(Boolean(a.title)) - Number(Boolean(b.title)) || key(a) - key(b));
 }
 
 /** The largest stream to record, and one that is large enough to see who is there. */
@@ -134,8 +171,13 @@ export const removeCamera = (name: string) => send<Setup>("DELETE", `cameras/${n
 export const arrangeCameras = (names: string[]) => send<Setup>("PUT", "order", names);
 export const saveGroups = (groups: Group[]) => send<Setup>("PUT", "groups", groups);
 export const tryCamera = (camera: Patch, name?: string) => send<Trial>("POST", "try", { name, camera }, 40);
-export const findStreams = (host: string, username: string, password: string, name?: string) =>
-  send<Found>("POST", "find", { host, username, password: password || undefined, name }, 40);
+/** With the login for ONVIF if there is one, otherwise with that of the streams. */
+export function findStreams(host: string, form: Pick<Form, "username" | "password" | "onvifUser" | "onvifPassword">, name?: string): Promise<Found> {
+  const onvif = form.onvifUser.trim() !== "";
+  const [username, password] = onvif ? [form.onvifUser, form.onvifPassword] : [form.username, form.password];
+  return send<Found>("POST", "find", { host, username: username.trim(), password: password || undefined, name, onvif }, 40);
+}
+export const lookAround = async () => inOrder((await send<{ cameras: Nearby[] }>("POST", "nearby", {}, 20)).cameras);
 export const readFrigate = (text: string, variables: Record<string, string>) =>
   send<Candidates>("POST", "frigate", { text, variables });
 export const takeFrigate = (text: string, variables: Record<string, string>, take: string[]) =>
@@ -189,9 +231,26 @@ export interface Form {
   size: string;
   /** Number plates and faces, if they are looked for at all. */
   recognise: boolean;
+  /** Whether it is told when the camera is covered or turned. */
+  watched: boolean;
   /** Where it takes orders to turn, or empty if it stands still. */
   turns: string;
+  /** What the camera notices itself and is asked for, and where. */
+  own: OwnEvent[];
+  ownPort: string;
+  onvifUser: string;
+  onvifPassword: string;
   sound: boolean;
+}
+
+/** Where a camera is asked if nothing else is set. */
+export const usualPort = (form: Pick<Form, "turns">): string => form.turns || "80";
+
+/** A camera that stands still can tell what it notices all the same, at the port that was there. */
+export function turning(form: Pick<Form, "turns" | "own" | "ownPort">, on: boolean): Pick<Form, "turns" | "ownPort"> {
+  const { turns, own, ownPort } = form;
+  if (on) return { turns: turns || ownPort || "80", ownPort };
+  return { turns: "", ownPort: ownPort || (own.length && turns !== "80" ? turns : "") };
 }
 
 export function formOf(c: CameraSetup | undefined, defaults: Setup["defaults"]): Form {
@@ -213,7 +272,12 @@ export function formOf(c: CameraSetup | undefined, defaults: Setup["defaults"]):
     fps: String(c?.detect.fps ?? ""),
     threshold: String(c?.detect.motion_threshold ?? ""),
     recognise: c?.detect.recognise ?? true,
+    watched: c?.detect.watch_view ?? true,
     turns: String(c?.ptz_port ?? ""),
+    own: [...(c?.own_events ?? [])],
+    ownPort: String(c?.own_events_port ?? ""),
+    onvifUser: c?.onvif_username ?? "",
+    onvifPassword: "",
     sound: c?.sound ?? false,
     size: c?.detect.min_size === undefined ? "" : String(Math.round(c.detect.min_size * 1000) / 10),
   };
@@ -243,6 +307,7 @@ export function patchOf(form: Form, before: Form, isNew: boolean): Patch {
   const detect: Patch = {};
   if (form.detect !== before.detect) detect.enabled = form.detect;
   if (form.recognise !== before.recognise) detect.recognise = form.recognise ? null : false;
+  if (form.watched !== before.watched) detect.watch_view = form.watched ? null : false;
   if (!same([...form.objects].sort(), [...before.objects].sort())) detect.objects = form.objects;
   if (form.sure !== before.sure) detect.min_score = form.sure ? Number(form.sure) / 100 : null;
   for (const [key, field, whole] of [["fps", "fps", 1], ["motion_threshold", "threshold", 1], ["min_size", "size", 100]] as const) {
@@ -250,6 +315,11 @@ export function patchOf(form: Form, before: Form, isNew: boolean): Patch {
     if (value !== before[field]) detect[key] = value ? Number(value.replace(",", ".")) / whole : null;
   }
   if (form.turns !== before.turns) patch.ptz_port = form.turns ? Number(form.turns) : null;
+  const sorted = (own: OwnEvent[]) => (Object.keys(OWN_EVENTS) as OwnEvent[]).filter((e) => own.includes(e));
+  if (!same(sorted(form.own), sorted(before.own))) patch.own_events = form.own.length ? sorted(form.own) : null;
+  if (form.ownPort.trim() !== before.ownPort) patch.own_events_port = form.ownPort.trim() ? Number(form.ownPort) : null;
+  text("onvif_username", form.onvifUser, before.onvifUser);
+  if (form.onvifPassword && form.onvifUser.trim()) patch.onvif_password = form.onvifPassword;
   if (form.sound !== before.sound) patch.sound = form.sound;
   if (Object.keys(detect).length) patch.detect = detect;
   return patch;
@@ -300,6 +370,8 @@ export const saveRule = (name: string | undefined, patch: Patch) =>
     ? send<General>("POST", "messages", patch)
     : send<General>("PATCH", `messages/${encodeURIComponent(name)}`, patch);
 export const removeRule = (name: string) => send<General>("DELETE", `messages/${encodeURIComponent(name)}`);
+/** Sends what happened in the last 24 hours. The language model may have to read all of it first. */
+export const sendDay = (name: string) => send<unknown>("POST", `messages/${encodeURIComponent(name)}/day`, undefined, 100);
 export const tryRule = (name: string) => send<unknown>("POST", `messages/${encodeURIComponent(name)}/try`);
 
 export const getHome = () => send<HomeState>("GET", "home");

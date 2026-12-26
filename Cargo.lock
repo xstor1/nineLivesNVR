@@ -1571,6 +1571,7 @@ dependencies = [
  "http-auth",
  "jiff",
  "roxmltree",
+ "serde",
  "sha1 0.10.7",
  "ureq",
  "url",

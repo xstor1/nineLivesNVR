@@ -13,6 +13,7 @@
     parseChoice,
     parseDay,
     timeText,
+    zonesBefore,
   } from "./events.ts";
   import { time } from "./now.svelte.ts";
   import { getKnown, type Person } from "./people.ts";
@@ -34,6 +35,7 @@
         .flatMap((c) => c.detect?.zones ?? []),
     ),
   ]);
+  const before = $derived(choice.zone ? [...new Set([...zonesBefore(overview.cameras, [choice.zone]), ...(choice.from ? [choice.from] : [])])] : []);
   const groups = $derived([...new Set(overview.cameras.flatMap((c) => c.groups))]);
   const members = (group: string) => overview.cameras.filter((c) => c.groups.includes(group)).map((c) => c.name);
   const camerasText = $derived.by(() => {
@@ -52,7 +54,7 @@
   const cut = $derived(cutTo(choice));
   const timed = $derived(choice.day !== undefined || choice.hours !== undefined || choice.during !== undefined);
   const count = $derived(
-    [choice.cameras.length, timed, choice.zone, choice.long, choice.sure, choice.person, choice.plate].filter(Boolean).length,
+    [choice.cameras.length, timed, choice.zone, choice.from, choice.long, choice.sure, choice.person, choice.plate].filter(Boolean).length,
   );
 
   const choose = (change: Partial<Choice>) => {
@@ -62,7 +64,7 @@
     const known = overview.cameras.some(
       (c) => (!next.cameras.length || next.cameras.includes(c.name)) && c.detect?.zones.includes(next.zone ?? ""),
     );
-    location.replace(`#events${choiceAddress(known || !change.cameras ? next : { ...next, zone: undefined })}`);
+    location.replace(`#events${choiceAddress(known || !change.cameras ? next : { ...next, zone: undefined, from: undefined })}`);
   };
 
   function toggle(name: ObjectName) {
@@ -207,11 +209,22 @@
         class={["button", choice.zone && "main"]}
         aria-label="Zone"
         value={choice.zone ?? ""}
-        onchange={(e) => choose({ zone: e.currentTarget.value || undefined })}
+        onchange={(e) => choose({ zone: e.currentTarget.value || undefined, from: undefined })}
       >
         <option value="">All zones</option>
         {#each zones as zone (zone)}<option value={zone}>{zone}</option>{/each}
       </select>
+      {#if before.length}
+        <select
+          class={["button", choice.from && "main"]}
+          aria-label="Coming from"
+          value={choice.from ?? ""}
+          onchange={(e) => choose({ from: e.currentTarget.value || undefined })}
+        >
+          <option value="">From anywhere</option>
+          {#each before as zone (zone)}<option value={zone}>From {zone}</option>{/each}
+        </select>
+      {/if}
     {/if}
     <select
       class={["button", choice.long && "main"]}

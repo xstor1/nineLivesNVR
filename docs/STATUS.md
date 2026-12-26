@@ -216,6 +216,16 @@ A computer without power or internet cannot send a message about it. It can now 
 works, and a service elsewhere tells when that stops. Tested with a server of our own, that it is asked only while something is
 recorded. **Not tested** with healthchecks.io, Uptime Kuma or a real power cut.
 
+### A system disk that breaks
+
+`nvr api` keeps a copy of settings, names and events beside the recordings, and `install.sh` offers it, see
+[ADR 0023](adr/0023-settings-beside-recordings.md). Tried on the reference server with one simulated camera: the copy was there
+within a minute. Then settings and databases were deleted and the installation was run again. The camera was recorded at once, the
+bookmark was there, and so were the recordings made after the copy. With the answer no, the old copy was put aside. CI repeats
+this with a login for every change. A review then found that newer data in `data` would have been overwritten, that detection stayed off
+if the driver of the card was installed later, that the chosen models were lost and that two installations with the same recordings would
+have filled the disk with copies. This is corrected; `testbed/restore.sh` tries parts of `install.sh` for it with made-up directories. **Not tested:** a disk that really breaks, another computer, and databases of many weeks.
+
 ### A recorder that is taken away
 
 Recordings with events and bookmarks are copied to another place by WebDAV, see [ADR 0020](adr/0020-copies.md). Tests cover an
@@ -228,6 +238,37 @@ its file was finished, at most 8. The server was away for three minutes; 45 seco
 29 recordings that were deleted here were put back from the copies. All of them were known again after a start, and one was
 played. After the corrections all of this was repeated, with a restart during the outage and with a server that refused large
 files for a minute; nothing was missing in the end. **Not tried:** Nextcloud, a NAS, a line to the internet, real cameras, and more than some dozen files.
+
+### A camera that is covered or turned
+
+The detection learns for a day what each camera usually shows and tells when it has shown something else for minutes, see
+[ADR 0021](adr/0021-views.md). Measured with small pictures of 16 real cameras, one every 10 minutes for 53 hours: after a day of
+learning none of about 2750 usual pictures was taken for strange, and all that were covered or turned by at least 5 % of the width in
+the computer were noticed.
+
+Tried as a whole with three simulated cameras in 4K and the card. The day of learning was skipped by changing the files with the
+views. One camera then sent a dark grey picture: it was noticed after 4 minutes and 50 seconds, and a webhook got the message with a
+picture at most three minutes later. A new start of the analysis in between forgot nothing. After the camera was uncovered a
+message told that it is over, and *It is right like this* made a new view count as usual. The page was looked at in Chromium, light
+and dark and on the width of a phone. **Not tried:** a real camera that somebody covers, a whole day of learning in one piece, snow,
+fog and months. A picture out of focus is not noticed.
+
+### What cameras notice themselves
+
+A doorbell, a wired contact, a person: cameras are asked by ONVIF and what they tell becomes a bookmark, see
+[ADR 0022](adr/0022-events-of-cameras.md). Tests cover the words of several makers, cameras that never say that something ended,
+and a camera that is away for a while.
+
+Tried as a whole with a simulated camera: a webhook got the message 0.3 s after the bell, with a picture. After the camera was away
+for some seconds it was asked again by itself. Neither the recorder nor the analysis started again when this was switched
+on. The page was looked at in Chromium, light and dark and on the width of a phone.
+
+The 16 real cameras of the reference server were asked once. All answered by ONVIF and said that they have events, and all refused
+the login that is used for their streams. So a login for ONVIF can now be entered apart, and a camera that refuses it is left alone for
+an hour, because some lock out the whole server. A review found that some kinds of refusal were not known as such and would have been
+repeated every minute, and that a camera which allows only Basic authentication would have got the password in plain text. Tests cover seven
+kinds of refusal now, and that each costs one or two logins. **Not tried:** hearing an event from any real camera or doorbell. The names
+of the events come from other open programs and from forums, so some makes may need a correction.
 
 ### A disk that is about to fail
 
@@ -427,6 +468,29 @@ A face that is blurred or on a television can be deleted and is not looked for a
 by side on the same 16 simulated 4K streams took 34 instead of 62 MB after 7 minutes, with the same processor time (14.7
 and 14.4 % of a thread). Not measured over days.
 
+### Finding cameras in the network
+
+*Add camera* shows the cameras that answer to WS-Discovery. On the reference server it found a simulated camera in a network of
+Docker three times out of three, in 3 seconds. The 16 real cameras there are in a network of their own behind a router, where such
+a question does not get. **Not tested:** any real camera, and a server with a firewall.
+
+### Who comes in and who goes out
+
+Rules for messages and the page of events can ask for somebody who was in one zone before another. Tried on the reference server with
+three simulated cameras in 4K, whose short films repeat, and with the two halves of the picture as zones. The first try showed that somebody who
+came in and went out again within half a minute counted only as coming in. Now an event keeps the whole way. After that the way of the person
+who walks in and out was right each time, five out of five. Another one stands at the edge between both zones and sways over it for a moment, and
+that counts as well; so the guide asks for a gap between zones. Somebody who was lost for a moment between two zones could have them in the
+wrong order before; that is corrected and tested. **Not tested:** real cameras. The 16 of the owner have no zones yet.
+
+### Everything in one message a day
+
+A rule can send a summary of the day at a chosen time. Tried on the reference server with four simulated cameras: it came 5 seconds
+after the minute had begun, by ntfy's way of sending and as JSON, and not again after `nvr api` was started anew. A camera without a picture was the
+title, and one that was lost during the trial was told with its gap, then as not recorded. Reading a day from the index,
+164,000 entries for the 16 real cameras there, took a small script 0.8 seconds. The choice of the language model was tried with an imitated one.
+**Not tested:** a real phone, and a summary of a whole day.
+
 ### Home Assistant
 
 Until 24 December 2026 the messages over MQTT were only tried with a broker. Then a real Home Assistant (2026.12.3) ran
@@ -442,6 +506,11 @@ in H.264 and in H.265 with sound.
 
 [docs/api.md](api.md) describes what other programs can ask for. A test compares its examples with the answers, and looks
 whether an address is missing.
+
+On 25 December 2026 the bell of a camera and what else it notices itself were added, as events that can start an automation. The bell
+is a program that behaves like a camera. **Not tested:** a real doorbell.
+A rule for messages can choose which bookmarks it tells about. Tried with tests and on the page with an imitated server, not with a
+real phone.
 
 ### A second review
 

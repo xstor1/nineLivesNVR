@@ -1,12 +1,14 @@
 <script lang="ts">
   /** Which events and failures are sent to whom. */
-  import { type Overview, thumbnailUrl } from "./api.ts";
-  import { eventLink, kindsOf, nameOf, type ObjectName, OBJECTS } from "./events.ts";
+  import { getBookmarks, type Overview, thumbnailUrl } from "./api.ts";
+  import type { Bookmark } from "./bookmarks.ts";
+  import { eventLink, kindsOf, nameOf, type ObjectName, OBJECTS, zonesBefore } from "./events.ts";
   import { type Rehearsal, rehearsalText } from "./home.ts";
-  import { formOfRule, patchOfRule, type Rule, type RuleForm, secretTopic, summary, trialOfRule, WHEN, wrongInRule } from "./messages.ts";
+  import { formOfRule, patchOfRule, type Rule, type RuleForm, secretTopic, summary, trialOfRule, WHEN, wordsToChoose, wrongInRule } from "./messages.ts";
   import { time } from "./now.svelte.ts";
+  import { OWN_EVENTS } from "./own.ts";
   import type { General } from "./settings.ts";
-  import { rehearse, removeRule, saveRule, sentence, tryRule } from "./setup.ts";
+  import { getSetup, rehearse, removeRule, saveRule, sendDay, sentence, tryRule } from "./setup.ts";
   import Switch from "./Switch.svelte";
   import { moment } from "./time.ts";
 
@@ -55,9 +57,21 @@
     };
   });
 
+  /** What was marked and what cameras are asked to tell. Without it only the choice is missing. */
+  let told = $state.raw<{ own: string[]; marked: Bookmark[] }>({ own: [], marked: [] });
+  const words = $derived(form ? wordsToChoose(form.texts, told.own, told.marked, general.users.map((u) => u.name)) : []);
+  async function ask() {
+    const [setup, marked] = await Promise.allSettled([getSetup(), getBookmarks({})]);
+    told = {
+      own: setup.status === "fulfilled" ? setup.value.cameras.flatMap((c) => c.own_events ?? []).map((e) => OWN_EVENTS[e]) : [],
+      marked: marked.status === "fulfilled" ? marked.value.bookmarks : [],
+    };
+  }
+
   function start(rule?: Rule) {
     [editing, problem, trial] = [rule?.name, "", undefined];
     form = formOfRule(rule);
+    void ask();
     if (!rule) form.url = `https://ntfy.sh/${secretTopic(crypto.getRandomValues(new Uint8Array(20)))}`;
   }
   function choose(format: "ntfy" | "json") {
@@ -78,11 +92,11 @@
     }
     busy = false;
   }
-  async function attempt(name: string) {
+  async function attempt(name: string, send = tryRule) {
     busy = true;
     trial = undefined;
     try {
-      await tryRule(name);
+      await send(name);
       trial = { name, text: "Sent. It should arrive now.", failed: false };
     } catch (e) {
       trial = { name, text: sentence(e), failed: true };
@@ -112,6 +126,18 @@
     </div>
     {#if !chosen.length}<span class="small mute">{none}</span>{/if}
   </div>
+{/snippet}
+
+{#snippet what(f: RuleForm)}
+  {@render chips("What", kindsOf(overview, f.objects), f.objects, (o) => (f.objects = toggled(f.objects, o as ObjectName)), "Everything that is found.")}
+  {@render cameras(f)}
+  {#if zones.length}
+    {@render chips("Zones", zones.map((z) => [z, z]), f.zones, (z) => (f.zones = toggled(f.zones, z)), "Anywhere in the picture.")}
+    {const before = $derived([...new Set([...zonesBefore(overview.cameras, f.zones), ...(f.zones.length ? f.cameFrom : [])])])}
+    {#if before.length}
+      {@render chips("Coming from", before.map((z) => [z, z]), f.cameFrom, (z) => (f.cameFrom = toggled(f.cameFrom, z)), "Anywhere. Choose one to be told who comes in, but not who goes out.")}
+    {/if}
+  {/if}
 {/snippet}
 
 {#snippet cameras(f: RuleForm)}
@@ -205,11 +231,7 @@
       <Switch on={f.events} label="Events" onchange={(on) => (f.events = on)} />
     </div>
     {#if f.events}
-      {@render chips("What", kindsOf(overview, f.objects), f.objects, (o) => (f.objects = toggled(f.objects, o as ObjectName)), "Everything that is found.")}
-      {@render cameras(f)}
-      {#if zones.length}
-        {@render chips("Zones", zones.map((z) => [z, z]), f.zones, (z) => (f.zones = toggled(f.zones, z)), "Anywhere in the picture.")}
-      {/if}
+      {@render what(f)}
       {@render when(f)}
       {#if general.values.describe?.server}
         <div class="line">
@@ -241,16 +263,34 @@
     <hr />
     <div class="line">
       <div>
-        <h3>Other programs</h3>
+        <h3>Summary of the day</h3>
         <span class="small mute"
-          >When a doorbell, an alarm or Home Assistant marks a moment{f.events ? ", on the same cameras and at the same hours" : ""}. Each needs a key, see
-          Accounts.</span
+          >Once a day: how much was seen{f.events ? " of the same" : ""}{general.values.describe?.server ? ", what was worth knowing" : ""} and whether everything is
+          recorded. If it does not come one day, something is wrong.</span
+        >
+        {#if f.daily}
+          <span class="hours">at <input class="input" type="time" aria-label="Time of the summary" bind:value={f.dailyAt} /></span>
+        {/if}
+      </div>
+      <Switch on={f.daily} label="Summary of the day" onchange={(on) => (f.daily = on)} />
+    </div>
+    {#if f.daily && !f.events}{@render what(f)}{/if}
+    <hr />
+    <div class="line">
+      <div>
+        <h3>Programs and cameras</h3>
+        <span class="small mute"
+          >When a doorbell, an alarm or Home Assistant marks a moment{f.events ? ", on the same cameras and at the same hours" : ""}. A program needs a key, see
+          Accounts. What a camera tells itself is chosen in its settings.</span
         >
       </div>
-      <Switch on={f.bookmarks} label="Other programs" onchange={(on) => (f.bookmarks = on)} />
+      <Switch on={f.bookmarks} label="Programs and cameras" onchange={(on) => (f.bookmarks = on)} />
     </div>
+    {#if f.bookmarks && words.length}
+      {@render chips("Which", words.map((w) => [w, w]), f.texts, (w) => (f.texts = toggled(f.texts, w)), "Everything that they tell.")}
+    {/if}
     {#if f.bookmarks && !f.events}
-      {@render cameras(f)}
+      {#if !f.daily}{@render cameras(f)}{/if}
       {@render when(f)}
       {@render rest(f)}
     {/if}
@@ -298,6 +338,9 @@
                 <span class="small mute">Last sent {moment(last.time_ms, time.now)}</span>
               {/if}
             </div>
+            {#if r.daily}
+              <button class="button" type="button" disabled={busy} onclick={() => attempt(r.name, sendDay)}>Send summary</button>
+            {/if}
             <button class="button" type="button" disabled={busy} onclick={() => attempt(r.name)}>Try</button>
             <button class="button" type="button" onclick={() => start(r)}>Change</button>
             <Switch on={r.enabled ?? true} label="Send to {r.name}" onchange={(on) => run(saveRule(r.name, { enabled: on }))} />
@@ -382,6 +425,16 @@
     flex-wrap: wrap;
     gap: 8px;
   }
+  .chips .button {
+    max-width: 100%;
+    height: auto;
+    min-height: 44px;
+    padding-block: 8px;
+    line-height: 1.25;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-align: left;
+  }
   .row {
     justify-content: flex-end;
   }
@@ -446,6 +499,9 @@
     }
     .two {
       grid-template-columns: minmax(0, 1fr);
+    }
+    .about {
+      flex-basis: 100%;
     }
   }
 </style>

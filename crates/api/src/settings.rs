@@ -267,6 +267,35 @@ pub struct Search {
     password: Option<config::Secret>,
     /// A known camera whose password is used if none is given.
     name: Option<String>,
+    /// The login is one that the camera keeps for ONVIF only.
+    #[serde(default)]
+    onvif: bool,
+}
+
+/// Cameras answer within a second, but may wait on purpose so that not all do it at once.
+const LISTENS_FOR: Duration = Duration::from_secs(3);
+
+/// Which cameras are in the network, and which of them are recorded already.
+pub async fn nearby(State(app): State<Shared>) -> Result<Json<Value>, Refusal> {
+    let many = |_| refuse("other cameras are being tried, wait a moment");
+    let _turn = app.trials.try_acquire().map_err(many)?;
+    let found = tokio::task::spawn_blocking(|| onvif::nearby(LISTENS_FOR)).await;
+    let found = found.map_err(|_| internal())?.map_err(|e| refuse(&e))?;
+    Ok(Json(json!({ "cameras": known(&found, &app.config()) })))
+}
+
+/// `title` is that of the camera that is recorded from there.
+pub(crate) fn known(found: &[onvif::Nearby], config: &config::Config) -> Vec<Value> {
+    let title = |host: &str| {
+        let mut cameras = config.cameras.iter();
+        let here = |c: &&config::Camera| {
+            let relayed = c.main.relayed.as_ref();
+            relayed.map_or(&c.main.url, |r| &r.url).host_str() == Some(host)
+        };
+        cameras.find(here).map(|c| c.title.clone())
+    };
+    let show = |n: &onvif::Nearby| json!({ "host": n.host, "port": n.port, "name": n.name, "model": n.model, "title": title(&n.host.to_string()) });
+    found.iter().map(show).collect()
 }
 
 /// Asks a camera for its streams and whether it can be turned.
@@ -291,9 +320,18 @@ pub async fn find(
                 let mut patch = Patch::new();
                 patch.insert("main".into(), json!(format!("rtsp://{host}/")));
                 patch.insert("sub".into(), Value::Null);
-                patch.insert("username".into(), json!(user));
+                let (used, unused) = if given.onvif {
+                    ("onvif_username", None)
+                } else {
+                    ("username", Some("onvif_username"))
+                };
+                patch.insert(used.into(), json!(user));
+                if let Some(unused) = unused {
+                    patch.insert(unused.into(), Value::Null);
+                }
+                patch.insert("ptz_port".into(), json!(80));
                 let camera = Settings::open(&path)?.preview(Some(&name), patch)?;
-                camera.main.credentials
+                camera.turning.and_then(|t| t.credentials)
             }
             (Some(user), None, None) => Some((user, config::Secret::new(""))),
             (None, _, _) => None,
@@ -313,9 +351,12 @@ pub async fn find(
                     "height": s.height, "url": s.url })
             })
             .collect();
+        // Some tell about events, but not which. Then nothing is known.
+        let events = device.offers().unwrap_or_default();
         let turns = device.movable().is_ok();
         Ok(Json(
-            json!({ "port": port, "streams": streams, "turns": turns }),
+            json!({ "port": port, "streams": streams, "turns": turns,
+            "own_events": events }),
         ))
     };
     tokio::task::spawn_blocking(look)
@@ -455,6 +496,7 @@ fn shown(general: &General, app: &Shared) -> Result<Value, Refusal> {
         "messages": general.views()?,
         "notices": app.notices.state(),
         "copies": app.copies.shown(),
+        "backup": app.backup.shown(),
         // Set where the server was installed.
         "fixed": {
             "recordings": config.storage.recordings,

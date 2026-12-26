@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Instant;
 
 use axum::Json;
 use axum::extract::{Path, State};
@@ -12,6 +13,7 @@ use onvif::{Device, MOVES_FOR, Movable, Speed};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::own_events::REFUSED_WAIT;
 use crate::settings::Refusal;
 use crate::{Shared, check_camera};
 
@@ -32,6 +34,8 @@ struct Turner {
 #[derive(Default)]
 struct Known {
     camera: Option<Arc<Movable>>,
+    /// The camera did not let us in, and is left alone for some time.
+    refused: Option<(Instant, String)>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -83,7 +87,13 @@ impl Turner {
         state: &mut Known,
         order: impl FnOnce(&Movable) -> Result<T, String> + Send + 'static,
     ) -> Result<T, Refusal> {
+        if let Some((when, problem)) = &state.refused
+            && when.elapsed() < REFUSED_WAIT
+        {
+            return Err(failed(problem.clone()));
+        }
         let (known, place) = (state.camera.clone(), self.place.clone());
+        let was_in = known.is_some();
         let run = move || {
             let camera = match known {
                 Some(camera) => camera,
@@ -99,6 +109,16 @@ impl Turner {
             .unwrap_or_else(|_| Err("internal error".into()));
         // After a failure everything is asked again: it may have been replaced.
         state.camera = done.as_ref().ok().map(|(_, camera)| camera.clone());
+        // Whoever was let in before is asked again: the clock of the camera may have been set.
+        let problem = done.as_ref().err().filter(|p| onvif::is_refusal(p));
+        let problem = problem.filter(|_| !was_in);
+        state.refused = problem.map(|p| {
+            let text = format!(
+                "{p}; so that it does not lock this computer out, it is asked again in an \
+                 hour, or when its settings change"
+            );
+            (Instant::now(), text)
+        });
         done.map(|(answer, _)| answer).map_err(failed)
     }
 }

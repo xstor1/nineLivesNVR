@@ -95,7 +95,7 @@
   {#if all.length > 6}
     <input class="input" type="search" placeholder="Find by words, camera or program" aria-label="Find by words, camera or program" bind:value={words} />
   {/if}
-  {#if !shown.length}<p class="mute empty">No bookmark matches.</p>{/if}
+  {#if !shown.length}<p class="mute empty">{more ? `Not among the latest ${all.length}.` : "No bookmark matches."}</p>{/if}
   {#each shown as { day, list } (day)}
     <section class="card">
       <h2 class="small mute">{day}</h2>
@@ -128,7 +128,7 @@
       </ul>
     </section>
   {/each}
-  {#if more && !words}<button class="button older" type="button" disabled={busy} onclick={loadOlder}>{busy ? "Loading…" : "Show older"}</button>{/if}
+  {#if more}<button class="button older" type="button" disabled={busy} onclick={loadOlder}>{busy ? "Loading…" : words ? "Look further back" : "Show older"}</button>{/if}
 {/if}
 
 <dialog bind:this={deleting} class="card" aria-labelledby="deleting">

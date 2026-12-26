@@ -212,12 +212,26 @@ pub struct Event {
     pub score: f32,
     pub best_ms: i64,
     pub area: Area,
-    /// Zones the object has been in, in the order of entering.
+    /// Zones the object has been in, in the order of entering. One that it has left and
+    /// entered again is there again. Older events have each zone once.
     pub zones: Vec<String>,
     /// Made later. Ignored when the event is stored.
     pub description: Option<Description>,
     /// The same holds for this.
     pub recognised: Recognised,
+}
+
+impl Event {
+    /// Whether it was in any of the zones `to`, and before that in any of `from`. Empty
+    /// lists do not limit anything.
+    pub fn passed(&self, from: &[String], to: &[String]) -> bool {
+        let mut before = from.is_empty();
+        self.zones.iter().any(|zone| {
+            let now = before && (to.is_empty() || to.contains(zone));
+            before |= from.contains(zone);
+            now
+        }) || (from.is_empty() && to.is_empty())
+    }
 }
 
 /// One place of the way an object took.
@@ -251,6 +265,8 @@ pub struct Filter {
     pub objects: Vec<Object>,
     /// Events that have been in any of them.
     pub zones: Vec<String>,
+    /// Only those that were in any of these before. See [`Event::passed`].
+    pub came_from: Vec<String>,
     pub min_score: Option<f32>,
     /// Shorter events are left out.
     pub min_ms: Option<i64>,
@@ -349,7 +365,20 @@ fn terms(filter: &Filter) -> (String, Vec<Value>) {
     one_of("camera", filter.cameras.clone());
     let objects = filter.objects.iter().map(|o| o.name().to_owned());
     one_of("object", objects.collect());
-    if !filter.zones.is_empty() {
+    if !filter.came_from.is_empty() {
+        let list = |names: &[String]| vec!["?"; names.len()].join(",");
+        let to = match filter.zones.as_slice() {
+            [] => String::new(),
+            zones => format!("AND b.value IN ({})", list(zones)),
+        };
+        terms.push(format!(
+            "EXISTS (SELECT 1 FROM json_each(zones) a JOIN json_each(zones) b ON a.key < b.key \
+             WHERE a.value IN ({}) {to})",
+            list(&filter.came_from)
+        ));
+        let names = filter.came_from.iter().chain(&filter.zones);
+        values.extend(names.cloned().map(Value::from));
+    } else if !filter.zones.is_empty() {
         let places = vec!["?"; filter.zones.len()].join(",");
         terms.push(format!(
             "EXISTS (SELECT 1 FROM json_each(zones) WHERE value IN ({places}))"
@@ -692,6 +721,53 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let events = Events::open(&dir.path().join("events.db")).unwrap();
         (dir, events)
+    }
+
+    #[test]
+    fn the_direction_is_the_order_of_the_zones() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = Events::open(&dir.path().join("e.db")).unwrap();
+        let names = |list: &[&str]| -> Vec<String> { list.iter().map(|z| (*z).into()).collect() };
+        let ways: [&[&str]; 6] = [
+            &[],
+            &["street"],
+            &["street", "yard"],
+            &["yard", "street"],
+            &["street", "steps", "yard"],
+            &["street", "yard", "street"],
+        ];
+        let all: Vec<_> = (0..)
+            .zip(ways)
+            .map(|(id, way)| Event {
+                zones: names(way),
+                ..sample(id, "cam", Object::Person, 1000 + id)
+            })
+            .collect();
+        let changes: Vec<_> = all.iter().cloned().map(Change::Event).collect();
+        db.apply(&changes).unwrap();
+        let cases: [(&[&str], &[&str], &[i64]); 7] = [
+            (&[], &[], &[0, 1, 2, 3, 4, 5]),
+            (&[], &["yard"], &[2, 3, 4, 5]),
+            (&["street"], &["yard"], &[2, 4, 5]),
+            (&["yard"], &["street"], &[3, 5]),
+            (&["steps"], &["street"], &[]),
+            (&["yard", "steps"], &["street", "yard"], &[3, 4, 5]),
+            (&["street"], &[], &[2, 4, 5]),
+        ];
+        for (from, to, expected) in cases {
+            let filter = Filter {
+                zones: names(to),
+                came_from: names(from),
+                limit: 10,
+                ..Filter::default()
+            };
+            let mut found: Vec<_> = db.list(&filter).unwrap().iter().map(|e| e.id).collect();
+            found.sort_unstable();
+            assert_eq!(found, expected, "{from:?} {to:?}");
+            let passed = all.iter().filter(|e| e.passed(&names(from), &names(to)));
+            let passed: Vec<_> = passed.map(|e| e.id).collect();
+            assert_eq!(passed, expected, "{from:?} {to:?}");
+        }
     }
 
     #[test]

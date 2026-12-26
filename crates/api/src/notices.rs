@@ -26,7 +26,7 @@ const MOST_MARKS: usize = 50;
 
 #[derive(Default)]
 pub struct Notices {
-    sender: Sender,
+    pub(crate) sender: Sender,
     /// `None` without a broker, else why there is no connection.
     mqtt: Mutex<Option<Option<String>>>,
     alive: Mutex<Alive>,
@@ -79,6 +79,7 @@ pub async fn run(app: Shared) {
     let memory = Arc::new(Mutex::new((Follower::default(), Rules::default())));
     let mut link: Option<Link> = None;
     let mut cameras = Vec::new();
+    let mut seen = BTreeMap::new();
     let mut every = tokio::time::interval(LOOK);
     every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut turn = 0_u32;
@@ -138,15 +139,17 @@ pub async fn run(app: Shared) {
                     failing.as_ref().map(|f| f.1.as_str()),
                 )
             };
-            for message in told {
-                app.notices.sender.queue(message, now_ms);
-            }
+            tell_with_pictures(&app, told, PICTURES_WITHIN).await;
             cameras = status;
+            seen = detection.map(|d| d.1).unwrap_or_default();
         }
 
         let mode = app.mode.now();
         // Before the events: if those cannot be read, a bell still rings.
         if !marks.is_empty() {
+            if let Some(link) = &link {
+                link.marked(&config, &marks);
+            }
             let told = {
                 let mut memory = memory.lock().unwrap_or_else(PoisonError::into_inner);
                 let (follower, rules) = &mut *memory;
@@ -178,7 +181,7 @@ pub async fn run(app: Shared) {
                 &config,
                 &mode,
                 &found.present,
-                &cameras,
+                (&cameras, &seen),
                 &found.news,
                 &found.pictures,
             );

@@ -31,6 +31,7 @@ const MANAGED: [(&str, &[&str]); 8] = [
             "after_event_s",
             "min_free_gb",
             "max_gb",
+            "backup",
         ],
     ),
     (
@@ -127,8 +128,17 @@ pub(crate) fn laid_over(main: &str, settings: &str) -> Result<RawConfig, Problem
             .entry(section)
             .or_insert_with(|| Value::Table(Table::new()));
         let Value::Table(place) = place else { continue };
+        // Passwords go to another disk with it, so whoever has said no in `nvr.toml` is
+        // heard until the web says something else.
+        let copies = place
+            .get("backup")
+            .filter(|_| section == "storage")
+            .cloned();
         for key in keys {
             place.remove(*key);
+        }
+        if let Some(copies) = copies {
+            place.insert("backup".into(), copies);
         }
     }
     for (section, content) in own {
@@ -174,7 +184,20 @@ impl General {
     pub fn open(path: &Path) -> Result<Self, Problems> {
         let files = Files::read(path)?;
         let table = match &files.settings {
-            Some(own) => read_toml(own, "settings.toml, ")?,
+            Some(own) => {
+                let mut table: Table = read_toml(own, "settings.toml, ")?;
+                // The one thing that counts from there as well, see `laid_over`.
+                let main: Table = read_toml(&files.main, "")?;
+                if let Some(copies) = main.get("storage").and_then(|s| s.get("backup"))
+                    && let Value::Table(storage) = table
+                        .entry("storage")
+                        .or_insert_with(|| Value::Table(Table::new()))
+                    && !storage.contains_key("backup")
+                {
+                    storage.insert("backup".into(), copies.clone());
+                }
+                table
+            }
             None => managed(&read_toml(&files.main, "")?),
         };
         Ok(Self { files, table })
@@ -383,6 +406,7 @@ impl General {
                 "after_event_s": crate::default_margin_s(),
                 "min_free_gb": crate::default_min_free_gb(),
                 "max_gb": null,
+                "backup": true,
             },
             "detect": {
                 "enabled": detect.enabled,
@@ -455,6 +479,24 @@ mod tests {
     }
     fn patch(value: Json) -> Map<String, Json> {
         value.as_object().unwrap().clone()
+    }
+
+    #[test]
+    fn whoever_wants_no_copy_of_the_passwords_is_heard() {
+        let (dir, path) = start("backup=false\n");
+        // From a version that did not know of copies.
+        fs::write(dir.path().join("settings.toml"), "[storage]\nkeep_days=3\n").unwrap();
+        assert!(!Watch::start(&path).unwrap().0.storage.backup);
+        let mut general = General::open(&path).unwrap();
+        assert_eq!(general.values()["storage"]["backup"], false);
+        let copies = |general: &mut General| general.save().unwrap().storage.backup;
+        assert!(!copies(&mut general));
+        assert!(!Watch::start(&path).unwrap().0.storage.backup);
+        // The page can still switch them on.
+        let on = json!({ "storage": { "backup": true } });
+        general.change(patch(on)).unwrap();
+        assert!(copies(&mut general));
+        assert!(Watch::start(&path).unwrap().0.storage.backup);
     }
 
     #[test]
