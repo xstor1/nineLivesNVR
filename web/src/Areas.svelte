@@ -160,7 +160,7 @@
     if (!current) return;
     current.points.push([0.5, 0.5]);
     await tick();
-    [...(picture?.querySelectorAll<HTMLElement>(".corner") ?? [])].at(-1)?.focus();
+    [...(picture?.querySelectorAll<HTMLElement>(".corner:not(.end)") ?? [])].at(-1)?.focus();
   }
   $effect(() => {
     void name;
@@ -419,6 +419,9 @@
               {#if current.points.length === 4}
                 {const area = $derived(current)}
                 <button class="link small" type="button" onclick={() => partly(area)}>{area.parts ? "Enter the whole sides instead" : "Measure only a piece of each side"}</button>
+              {/if}
+              {#if current.points.length > 2}
+                {const area = $derived(current)}
                 <button class="link small" type="button" onclick={() => scaled(area)}>Use a scale in the picture instead</button>
               {/if}
             </div>
