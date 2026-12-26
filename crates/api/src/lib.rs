@@ -668,6 +668,12 @@ async fn cameras(
             "describe": app.config().describe.as_ref().map(|_| analyzer.describe.error.is_none()),
         })
     });
+    let records = now_ms() - recorder.heartbeat_ms < HEARTBEAT_MS;
+    // Pictures that arrive but cannot be written are no recording.
+    let recorded = seen.iter().filter(|s| {
+        records && s.status.state == index::State::Recording && s.status.error.is_none()
+    });
+    let recorded = recorded.count();
     let cameras: Vec<_> = known
         .iter()
         .enumerate()
@@ -702,8 +708,10 @@ async fn cameras(
         "version": env!("CARGO_PKG_VERSION"),
         // The commit, if the installer told it. There may be many between two versions.
         "build": std::env::var("NVR_BUILD").ok().filter(|b| !b.is_empty()),
+        // For programs that can show a number but not count.
+        "recorded": recorded,
         "recorder": {
-            "running": now_ms() - recorder.heartbeat_ms < HEARTBEAT_MS,
+            "running": records,
             "started_ms": recorder.started_ms,
             "seen_ms": recorder.heartbeat_ms,
             "free_bytes": all.then_some(recorder.free_bytes),
@@ -1997,6 +2005,37 @@ mod tests {
             let a = f.send("GET", "/api/cameras", &headers, "").await;
             assert_eq!(a.status, StatusCode::FORBIDDEN);
         }
+    }
+
+    #[tokio::test]
+    async fn it_is_told_how_many_cameras_are_recorded() {
+        let f = Fixture::new("");
+        let mut index = Index::open(&f.app.config().storage.recorder_db()).unwrap();
+        let mut told = async |state, heartbeat_ms, error: Option<&str>| {
+            let recorder = index::RecorderStatus {
+                heartbeat_ms,
+                ..Default::default()
+            };
+            let camera = index::CameraStatus {
+                state,
+                error: error.map(str::to_owned),
+                ..Default::default()
+            };
+            // One that was removed from the settings does not count.
+            let cameras = [("cam".to_owned(), camera.clone()), ("gone".into(), camera)];
+            index.save_status(&recorder, &cameras).unwrap();
+            let body = f.get("/api/cameras").await.body;
+            let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+            body["recorded"].clone()
+        };
+        use index::State::{Recording, Waiting};
+        assert_eq!(told(Recording, now_ms(), None).await, 1);
+        let full = Some("cannot write the recording: the disk is full");
+        assert_eq!(told(Recording, now_ms(), full).await, 0);
+        assert_eq!(told(Waiting, now_ms(), None).await, 0);
+        // What a recorder said that has died is not true any more.
+        let long_ago = now_ms() - 2 * HEARTBEAT_MS;
+        assert_eq!(told(Recording, long_ago, None).await, 0);
     }
 
     #[tokio::test]

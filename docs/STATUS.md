@@ -527,6 +527,12 @@ On 25 December 2026 an overview and alerts were added in `monitoring`. `testbed/
 computers and asks every panel for its values, with invented measurements. `promtool` tries when each alert comes and when not. A test looks whether the
 program has all measurements that are asked for. **Not tested:** real cameras, for days, or in older versions. In the home where Ninelives runs, none of 23,478 measured times was above a second, and at 15 cameras 54 pictures were left out while 257,427 were looked at, far below the limits of the alerts. The limit for lost packets is chosen, not measured.
 
+### Homepage
+
+On 26 December 2026 a tile for the start page Homepage was added in `monitoring/homepage.yaml`. `testbed/homepage.py` lets a real Homepage show it on GitHub's
+computers and reads the page: all is well, the recorder and the detection stand still, and the detection is off. The answer it gets is the example in `docs/api.md`,
+which a test compares with the program. **Not tested:** together with a real installation.
+
 ### Home Assistant
 
 Until 24 December 2026 the messages over MQTT were only tried with a broker. Then a real Home Assistant (2026.12.3) ran
