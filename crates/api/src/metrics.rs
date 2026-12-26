@@ -4,11 +4,12 @@ use std::collections::BTreeMap;
 use std::fmt::{Display, Write as _};
 
 use axum::extract::State;
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use events::{AnalyzerStatus, DetectState, DetectStatus, Events, Histogram};
 use index::{CameraStatus, Index, RecorderStatus, State as RecordState};
 
+use crate::keys::Sent;
 use crate::login::Sight;
 use crate::{Connection, Failure, HEARTBEAT_MS, Shared, now_ms};
 
@@ -395,6 +396,14 @@ fn analysis(p: &mut Page, now: i64, a: &AnalyzerStatus, cameras: &BTreeMap<Strin
 /// with the request itself.
 /// Tells what the sender may see.
 async fn allowed(app: &Shared, connection: &Connection, headers: &HeaderMap) -> Option<Sight> {
+    match app.keys.of(headers) {
+        Sent::Known(key) if key.may(&Method::GET, "/metrics") => {
+            app.keys.used(&key.name);
+            return Some(key.sight());
+        }
+        Sent::Known(_) | Sent::Unknown => return None,
+        Sent::Nothing => {}
+    }
     if !app.logins.required() || app.logins.user(headers).is_some() {
         return Some(app.logins.sight(headers));
     }

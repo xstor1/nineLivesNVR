@@ -40,7 +40,7 @@ fn matches(password: &str, hash: &str) -> bool {
 
 /// The way back is not possible. Enough for what cannot be guessed anyway, such as
 /// tokens and hashes of passwords. Passwords themselves need [`hash_password`].
-fn digest(text: &str) -> String {
+pub fn digest(text: &str) -> String {
     let bytes = Sha256::digest(text.as_bytes());
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -79,6 +79,10 @@ fn read(path: &Path, users: &[User]) -> Sessions {
 pub struct Sight(Option<Vec<String>>);
 
 impl Sight {
+    /// `None` stands for all.
+    pub fn only(cameras: Option<Vec<String>>) -> Self {
+        Self(cameras)
+    }
     pub fn all(&self) -> bool {
         self.0.is_none()
     }

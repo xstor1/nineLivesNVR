@@ -209,6 +209,14 @@ impl Storage {
     pub fn sessions_file(&self) -> PathBuf {
         self.data.join("sessions.json")
     }
+    /// Moments that people or other programs have marked. Only the web server writes to it.
+    pub fn bookmarks_db(&self) -> PathBuf {
+        self.data.join("bookmarks.db")
+    }
+    /// With which other programs may ask.
+    pub fn keys_file(&self) -> PathBuf {
+        self.data.join("keys.json")
+    }
     /// Whether people are at home, and until when messages rest.
     pub fn mode_file(&self) -> PathBuf {
         self.data.join("mode.json")

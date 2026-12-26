@@ -4,6 +4,7 @@
 //! 1970, the same as in the index of recordings, so an event leads directly to
 //! the place in the recording.
 
+mod bookmarks;
 mod describe;
 mod figure;
 mod mistakes;
@@ -22,6 +23,7 @@ use rusqlite::TransactionBehavior::Immediate;
 use rusqlite::{Connection, OptionalExtension, Row, params, types::Value};
 use serde::Serialize;
 
+pub use bookmarks::{Bookmark, Bookmarks, LONGEST_BOOKMARK_MS};
 pub use describe::{Description, MOST_SIGHTS, Sights};
 pub use index::{Error, Result};
 pub use mistakes::Mistake;

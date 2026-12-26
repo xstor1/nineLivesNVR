@@ -2,6 +2,7 @@ import type { ObjectName } from "./events.ts";
 import type { Part as Place } from "./motion.ts";
 import type { Range } from "./time.ts";
 import type { By } from "./home.ts";
+import type { Bookmark, ProgramKey } from "./bookmarks.ts";
 import { bytesOf, spotPicture } from "./spot.ts";
 import { extended } from "./together.ts";
 
@@ -426,4 +427,29 @@ export async function renameExport(id: string, name: string): Promise<void> {
 }
 export async function deleteExport(id: string): Promise<void> {
   await request(exportUrl(id), { method: "DELETE" });
+}
+
+/** The latest first. */
+export async function getBookmarks({ camera, from = 0, to }: { camera?: string; from?: number; to?: number }): Promise<{ bookmarks: Bookmark[]; more: boolean }> {
+  const wanted = new URLSearchParams({ from: String(Math.floor(from)) });
+  if (camera !== undefined) wanted.set("camera", camera);
+  if (to !== undefined) wanted.set("to", String(Math.ceil(to)));
+  return (await request(`/api/bookmarks?${wanted}`)).json();
+}
+export async function addBookmark(camera: string, text: string, at: number): Promise<void> {
+  const body = JSON.stringify({ camera, text, start_ms: Math.floor(at) });
+  await request("/api/bookmarks", { method: "POST", headers: JSON_BODY, body });
+}
+export async function deleteBookmark(id: number): Promise<void> {
+  await request(`/api/bookmarks/${id}`, { method: "DELETE" });
+}
+
+export const getKeys = async (): Promise<ProgramKey[]> => (await (await request("/api/settings/keys")).json()).keys;
+/** Returns the key, which nobody can read again later. */
+export async function addKey(name: string, reads: boolean, cameras: string[] | null): Promise<string> {
+  const body = JSON.stringify({ name, reads, cameras });
+  return (await (await request("/api/settings/keys", { method: "POST", headers: JSON_BODY, body })).json()).key;
+}
+export async function deleteKey(name: string): Promise<void> {
+  await request(`/api/settings/keys/${encodeURIComponent(name)}`, { method: "DELETE" });
 }

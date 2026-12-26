@@ -1,7 +1,9 @@
 <script lang="ts">
   import { untrack } from "svelte";
-  import { getEvent, getEvents, getMarks, getMotion, getNewer, getRanges, getRecorded, type Camera, type Found, type Mark, type Overview, type Page, type Recorded } from "./api.ts";
+  import { getBookmarks, getEvent, getEvents, getMarks, getMotion, getNewer, getRanges, getRecorded, type Camera, type Found, type Mark, type Overview, type Page, type Recorded } from "./api.ts";
   import AreaPicker from "./AreaPicker.svelte";
+  import BookmarkBox from "./BookmarkBox.svelte";
+  import { type Bookmark, titleOf } from "./bookmarks.ts";
   import Cat from "./Cat.svelte";
   import {
     choiceAddress,
@@ -154,7 +156,7 @@
     if (strip && link) strip.scrollLeft = link.offsetLeft - (strip.clientWidth - link.offsetWidth) / 2;
   });
   const back = $derived(
-    origin.startsWith("#events") ? "Back to events" : origin.startsWith("#activity") ? "Back to activity" : "Back to all cameras",
+    origin.startsWith("#events") ? "Back to events" : origin.startsWith("#activity") ? "Back to activity" : origin.startsWith("#bookmarks") ? "Back to bookmarks" : "Back to all cameras",
   );
   let player = $state<Player>();
   let box = $state<HTMLElement>();
@@ -254,6 +256,30 @@
     };
     const first = setTimeout(load, 150);
     const timer = setInterval(() => (failed || b > time.now) && !document.hidden && load(), 10_000);
+    return () => {
+      active = false;
+      clearTimeout(first);
+      clearInterval(timer);
+    };
+  });
+
+  let flagged = $state.raw<{ camera: string; list: Bookmark[] }>();
+  const flags = $derived((flagged?.camera === name ? flagged.list : []).map((b) => ({ from: b.start_ms, to: b.end_ms, title: titleOf(b) })));
+  /** The moment that is being marked. */
+  let marking = $state<number>();
+  /** Counts what was added here, so that it is seen at once. */
+  let added = $state(0);
+  $effect(() => {
+    void added;
+    const [camera, a, b] = [name, from, to];
+    let active = true;
+    const load = async () => {
+      const found = await getBookmarks({ camera, from: a, to: b }).catch(() => undefined);
+      if (active && found) flagged = { camera, list: found.bookmarks };
+    };
+    const first = setTimeout(load, 150);
+    // A program may still report something that was before.
+    const timer = setInterval(() => !document.hidden && load(), 10_000);
     return () => {
       active = false;
       clearTimeout(first);
@@ -588,6 +614,7 @@
     else if (press === "." && !live) player?.step(1);
     else if (press === "p") void (part && detected ? stepMotion(-1) : step(-1));
     else if (press === "n") void (part && detected ? stepMotion(1) : step(1));
+    else if (press === "b" && !watches && camera.newest_ms !== null) marking = at;
     else if (press === "a" && camera.newest_ms !== null) toggleSearch();
     else if (press === "z") zoom = toggleAt(zoom, [0.5, 0.5]);
     else if (press === "+" || press === "=") zoom = zoomAt(zoom, 1.4, [0.5, 0.5]);
@@ -607,6 +634,9 @@
 </script>
 
 <svelte:window onkeydown={key} />
+{#if marking !== undefined}
+  <BookmarkBox camera={name} title={camera.title} at={marking} {now} onadded={() => (added += 1)} onclose={() => (marking = undefined)} />
+{/if}
 <svelte:document onfullscreenchange={() => (fullscreen = document.fullscreenElement === box)} />
 
 {#snippet notice(inside: boolean)}
@@ -668,6 +698,11 @@
       disabled={camera.newest_ms === null}
       onclick={openSave}><Icon name="save" /></button
     >
+    {#if !watches && camera.newest_ms !== null}
+      <button class="button icon desk" type="button" aria-label="Bookmark this moment" title="Bookmark this moment" onclick={() => (marking = at)}
+        ><Icon name="bookmarks" /></button
+      >
+    {/if}
     {#if camera.newest_ms !== null}
       <button
         class="button icon desk"
@@ -913,6 +948,7 @@
           bind:trimming
           ontrim={trimEnded}
           marks={bars.map((m) => ({ from: m.from_ms, to: m.to_ms, title: part ? "Motion" : markTitle(m) }))}
+          {flags}
           onpick={pick}
         />
         {#if chosen}
@@ -952,6 +988,9 @@
         {#if overview.cameras.length > 1 && camera.newest_ms !== null}<a class="button" href={others}>Side by side</a>{/if}
         {#if detected}
           <a class="button" href="#events?camera={name}">All events</a>
+        {/if}
+        {#if !watches && camera.newest_ms !== null}
+          <button class="button" type="button" onclick={() => (marking = at)}>Bookmark</button>
         {/if}
         {#if camera.newest_ms !== null}
           <button class="button" type="button" aria-pressed={picking || part !== undefined} disabled={live && offline} onclick={toggleSearch}

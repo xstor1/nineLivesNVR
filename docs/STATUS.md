@@ -268,6 +268,11 @@ happens, playing without quiet times, and saving from all cameras at once. Tried
 four played, the clock ran 22 s in 22.2 s and 26 s in 26.2 s while the players changed, and the large picture went to the
 camera on which something had begun. Four cameras were saved at once. More than eight cameras were not tried.
 
+**Other programs can mark a moment** in the recording, with a key that can do nothing else unless you allow it to read
+([decision](adr/0019-other-programs.md)). People can do it on the page. The page was looked at with an imitated server only, in
+Chromium, light and dark and on the width of a phone. A real Home Assistant marks a moment whenever this part changes. **Not
+tried with a real doorbell or alarm.**
+
 **What was worth knowing.** The model that describes events also chooses up to four of them for the first page
 ([decision](adr/0011-descriptions.md)). Tried with six lists of invented events and Qwen3-VL-4B on an RTX 2060 Super: 1.0 to
 2.2 s, no line that was not in the list, and the one person among 28 parked cars and cats was found. It repeats itself when

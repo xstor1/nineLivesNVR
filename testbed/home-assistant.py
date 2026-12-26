@@ -28,6 +28,18 @@ IMAGES = {
 # The smallest picture is enough, nobody looks at it.
 PICTURE = bytes.fromhex("ffd8ffe000104a46494600010100000100010000ffd9")
 CAMERA = '[[camera]]\nname = "{0}"\ntitle = "{1}"\nmain = "rtsp://127.0.0.1:9/a"\nsub = "rtsp://127.0.0.1:9/b"\n'
+# As in docs/guide.md.
+MARKS = """
+rest_command:
+  nvr_bookmark:
+    url: http://127.0.0.1:18080/api/bookmarks
+    method: post
+    headers:
+      authorization: !secret nvr_key
+    content_type: application/json
+    payload: '{"camera": {{ camera | to_json }}, "text": {{ text | to_json }}}'
+"""
+NVR = "http://127.0.0.1:18080"
 failures = 0
 
 
@@ -50,6 +62,13 @@ def ask(path, data=None, token=None, form=False):
             raise SystemExit(f"{path}: {e.read()[:500]}") from e
         raise
     return json.loads(body) if "json" in answer.headers.get("Content-Type", "") else body
+
+
+def nvr_api(path, data=None):
+    headers = {"Content-Type": "application/json"}
+    data = data and json.dumps(data).encode()
+    with urllib.request.urlopen(urllib.request.Request(NVR + path, data, headers), timeout=20) as answer:
+        return json.load(answer)
 
 
 def wait(look, seconds=60):
@@ -99,7 +118,7 @@ def main():
             (work / name).mkdir()
         (work / "mosquitto.conf").write_text("listener 1883 127.0.0.1\nallow_anonymous true\n")
         os.chmod(work, 0o755)
-        (work / "home/configuration.yaml").write_text("frontend:\n")
+        (work / "home/configuration.yaml").write_text("frontend:\n" + MARKS)
         (work / "web/index.html").write_text("No page is needed here.")
         (work / "picture.jpg").write_bytes(PICTURE)
         settings = (
@@ -113,7 +132,19 @@ def main():
         def pretend(*args):
             subprocess.run([programs / "examples/pretend", events, *map(str, args)], check=True)
 
+        def start():
+            return subprocess.Popen([programs / "nvr", "--config", work / "nvr.toml", "api", "--web", work / "web"])
+
         pretend()
+        # Home Assistant has to know the key when it starts.
+        nvr = start()
+        try:
+            wait(lambda: nvr_api("/api/session"), 20)
+            key = nvr_api("/api/settings/keys", {"name": "Home Assistant"})["key"]
+        finally:
+            nvr.kill()
+            nvr.wait()
+        (work / "home/secrets.yaml").write_text(f'nvr_key: "Bearer {key}"\n')
         container("try-broker", "-v", f"{work}/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro", IMAGES["broker"])
         container("try-home", "-v", f"{work}/home:/config", IMAGES["home"])
         nvr = None
@@ -121,9 +152,6 @@ def main():
             token = log_in()
             print("Home Assistant", ask("/api/config", token=token)["version"])
             add_broker(token)
-
-            def start():
-                return subprocess.Popen([programs / "nvr", "--config", work / "nvr.toml", "api", "--web", work / "web"])
 
             nvr = start()
 
@@ -158,6 +186,11 @@ def main():
             pretend("gate", 60_000, "An older event.", work / "picture.jpg")
             time.sleep(8)
             check("an older event does not replace it", *state("sensor.front_gate_last_event", "A man with a box."))
+
+            ask("/api/services/rest_command/nvr_bookmark", {"camera": "gate", "text": 'The "bell" rang'}, token)
+            marked = wait(lambda: nvr_api("/api/bookmarks")["bookmarks"], 10) or [{}]
+            check("Home Assistant marks a moment", marked[0].get("text") == 'The "bell" rang', marked)
+            check("and is known by its name", marked[0].get("source") == "Home Assistant", marked)
 
             def of(camera):
                 return [name for name in states() if camera in name]

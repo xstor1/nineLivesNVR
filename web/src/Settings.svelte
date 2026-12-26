@@ -10,6 +10,7 @@
   import KeyList from "./KeyList.svelte";
   import HomeAway from "./HomeAway.svelte";
   import Messages from "./Messages.svelte";
+  import ProgramKeys from "./ProgramKeys.svelte";
   import { mayLeave, menu, nothing } from "./menu.svelte.ts";
   import { SETTINGS as PARTS } from "./pages.ts";
   import { choosePreviews, previews } from "./previews.svelte.ts";
@@ -304,6 +305,7 @@
       >
     </div>
   </form>
+  <ProgramKeys {overview} />
 {:else if open === "installation"}
   <section class="card">
     <h2>Set on the server</h2>

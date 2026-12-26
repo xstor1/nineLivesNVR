@@ -3,11 +3,13 @@
 //! Reads the databases of the recorder and the analysis and never writes to them; only exports are
 //! written here. Everything may fail or restart without any effect on recording.
 
+mod bookmarks;
 mod clip;
 mod database;
 mod exports;
 mod found;
 mod home;
+mod keys;
 mod live;
 mod login;
 mod metrics;
@@ -56,6 +58,7 @@ pub use live::{go2rtc_config, go2rtc_key};
 pub use login::hash_password;
 pub use settings::Place;
 
+use keys::{Keys, Sent};
 use login::{Logins, Sight};
 use order::Order;
 
@@ -83,6 +86,8 @@ struct App {
     live: Arc<Semaphore>,
     index: Arc<Database<Index>>,
     people: Arc<Database<events::People>>,
+    bookmarks: Arc<Database<events::Bookmarks>>,
+    keys: Arc<Keys>,
     /// The same again for adding up, which takes longer.
     disk: Arc<Database<Index>>,
     usage: storage::Known,
@@ -116,6 +121,14 @@ impl App {
         let known = self.config.read();
         known.unwrap_or_else(PoisonError::into_inner).clone()
     }
+    /// What the sender of a request may see, a person or a program.
+    fn sight(&self, headers: &HeaderMap) -> Sight {
+        match self.keys.of(headers) {
+            Sent::Nothing => self.logins.sight(headers),
+            Sent::Unknown => Sight::only(Some(Vec::new())),
+            Sent::Known(key) => key.sight(),
+        }
+    }
     fn cameras(&self) -> Arc<[Camera]> {
         self.config().cameras.clone()
     }
@@ -147,7 +160,8 @@ fn now_ms() -> i64 {
 async fn guard(State(app): State<Shared>, mut request: Request, next: Next) -> Response {
     let path = request.uri().path();
     let open = !path.starts_with("/api/") || matches!(path, "/api/session" | "/api/login");
-    let sight = app.logins.sight(request.headers());
+    let key = app.keys.of(request.headers());
+    let sight = app.sight(request.headers());
     // Asked last, because it may need a database.
     let hidden = async |path: String| match open {
         true => None,
@@ -155,9 +169,23 @@ async fn guard(State(app): State<Shared>, mut request: Request, next: Next) -> R
     };
     let mut response = if !login::acceptable(request.headers(), app.logins.required()) {
         Failure(StatusCode::FORBIDDEN, "wrong address").into_response()
-    } else if !open && app.logins.required() && app.logins.user(request.headers()).is_none() {
+    } else if !open && matches!(key, Sent::Unknown) {
+        Failure(StatusCode::UNAUTHORIZED, "this key is not known").into_response()
+    } else if !open
+        && let Sent::Known(key) = &key
+        && !key.may(request.method(), path)
+    {
+        Failure(StatusCode::FORBIDDEN, "this key does not allow that").into_response()
+    } else if !open
+        && matches!(key, Sent::Nothing)
+        && app.logins.required()
+        && app.logins.user(request.headers()).is_none()
+    {
         Failure(StatusCode::UNAUTHORIZED, "login required").into_response()
-    } else if !allowed(&request) && app.logins.only_watches(request.headers()) {
+    } else if matches!(key, Sent::Nothing)
+        && !allowed(&request)
+        && app.logins.only_watches(request.headers())
+    {
         Failure(
             StatusCode::FORBIDDEN,
             "only for people who may change things",
@@ -166,6 +194,9 @@ async fn guard(State(app): State<Shared>, mut request: Request, next: Next) -> R
     } else if let Some(failure) = hidden(request.uri().path().to_owned()).await {
         failure.into_response()
     } else {
+        if let Sent::Known(key) = &key {
+            app.keys.used(&key.name);
+        }
         request.extensions_mut().insert(sight.clone());
         next.run(request).await
     };
@@ -218,7 +249,8 @@ async fn within(app: &Shared, sight: &Sight, path: &str) -> Result<(), Failure> 
             | "summary",
         ]
         | ["events"]
-        | ["events", "marks" | "alike"] => return Ok(()),
+        | ["events", "marks" | "alike"]
+        | ["bookmarks"] => return Ok(()),
         ["cameras", camera, _, ..] => Some((*camera).to_owned()),
         ["events", id, ..] => {
             let id: i64 = id.parse().map_err(|_| NOT_FOUND)?;
@@ -226,6 +258,7 @@ async fn within(app: &Shared, sight: &Sight, path: &str) -> Result<(), Failure> 
             event.map(|e| e.camera)
         }
         ["exports", id, ..] => exports::camera(app, id).await,
+        ["bookmarks", id] => bookmarks::camera(app, id).await,
         _ => {
             return Err(Failure(
                 StatusCode::FORBIDDEN,
@@ -646,7 +679,7 @@ async fn live_view(
     let login = live::login(app.place.go2rtc.as_deref()).await;
     let go2rtc = (app.config().api.go2rtc.clone(), login);
     let name = camera.name.clone();
-    let welcome = move || app.logins.sight(&headers).sees(&name);
+    let welcome = move || app.sight(&headers).sees(&name);
     Ok(upgrade
         .max_message_size(16 << 10)
         .on_upgrade(async move |socket| {
@@ -671,6 +704,11 @@ fn router(config: Config, place: Place, web: &FilePath) -> Result<(Router, Share
         live: Arc::new(Semaphore::new(MAX_LIVE)),
         index: Database::new(config.storage.recorder_db(), Index::open_read_only),
         people: Database::new(config.storage.known_db(), events::People::open_read_only),
+        bookmarks: Database::new(
+            config.storage.bookmarks_db(),
+            events::Bookmarks::open_read_only,
+        ),
+        keys: Arc::new(Keys::new(config.storage.keys_file())),
         disk: Database::new(config.storage.recorder_db(), Index::open_read_only),
         usage: storage::Known::default(),
         events: Database::new(config.storage.events_db(), Events::open_read_only),
@@ -713,6 +751,11 @@ fn router(config: Config, place: Place, web: &FilePath) -> Result<(Router, Share
         .route(
             "/api/settings/users/{name}",
             put(settings::set_user).delete(settings::remove_user),
+        )
+        .route("/api/settings/keys", get(keys::list).post(keys::create))
+        .route(
+            "/api/settings/keys/{name}",
+            axum::routing::delete(keys::remove),
         )
         .route("/api/settings/messages", post(notices::create))
         .route(
@@ -783,6 +826,11 @@ fn router(config: Config, place: Place, web: &FilePath) -> Result<(Router, Share
         .route(
             "/api/plates/{text}",
             put(people::name_plate).delete(people::forget_plate),
+        )
+        .route("/api/bookmarks", get(bookmarks::list).post(bookmarks::add))
+        .route(
+            "/api/bookmarks/{id}",
+            axum::routing::delete(bookmarks::remove),
         )
         .route("/api/seen", put(seen::mark))
         .route("/api/mode", put(mode::change))
@@ -2748,6 +2796,186 @@ mod tests {
         assert_eq!((made.0, &made.1["users"]), (200, &eva));
         assert!(!made.1.to_string().contains("argon"));
         assert_eq!(ask(&f, "GET", uri, json!(null)).await.0, 401);
+    }
+
+    #[tokio::test]
+    async fn another_program_marks_a_moment_and_nothing_else() {
+        let yard = "[[camera]]\nname='yard'\nmain='rtsp://10.9.8.7/y'";
+        let f = Fixture::new(&format!("{}\n{yard}", with_user()));
+        let cookie = f.app.logins.open("eva").unwrap();
+        let eva = ("cookie", cookie.split(';').next().unwrap());
+        let ask = async |who: (&str, &str), method: &str, uri: &str, body: serde_json::Value| {
+            let headers = [("content-type", "application/json"), who];
+            let a = f.send(method, uri, &headers, &body.to_string()).await;
+            let body = serde_json::from_str(&a.body).unwrap_or(json!(a.body));
+            (a.status.as_u16(), body)
+        };
+        let keys = "/api/settings/keys";
+        let make = async |wanted: serde_json::Value| {
+            let (status, made) = ask(eva, "POST", keys, wanted).await;
+            assert_eq!(status, 200, "{made}");
+            format!("Bearer {}", made["key"].as_str().unwrap())
+        };
+        let bell = make(json!({ "name": " Front  door ", "cameras": ["cam"] })).await;
+        let reader = make(json!({ "name": "Grafana", "reads": true })).await;
+        for wrong in [
+            json!({ "name": "front DOOR" }),
+            json!({ "name": "" }),
+            json!({ "name": "x", "cameras": [] }),
+            json!({ "name": "x", "cameras": ["none"] }),
+        ] {
+            assert_eq!(
+                ask(eva, "POST", keys, wrong.clone()).await.0,
+                400,
+                "{wrong}"
+            );
+        }
+        let bell = ("authorization", bell.as_str());
+        let reader = ("authorization", reader.as_str());
+
+        // Before the first one there is no database.
+        let marks = "/api/bookmarks";
+        let none = json!({ "bookmarks": [], "more": false });
+        assert_eq!(ask(eva, "GET", marks, json!(null)).await, (200, none));
+        assert_eq!(
+            ask(eva, "DELETE", "/api/bookmarks/1", json!(null)).await.0,
+            404
+        );
+
+        let ring = json!({ "camera": "cam", "text": "Doorbell" });
+        let (status, first) = ask(bell, "POST", marks, ring.clone()).await;
+        assert_eq!((status, &first["source"]), (200, &json!("Front door")));
+        assert_eq!(first["start_ms"], first["end_ms"]);
+        assert!((first["start_ms"].as_i64().unwrap() - now_ms()).abs() < 60_000);
+        let again = ask(bell, "POST", marks, ring.clone()).await.1;
+        assert_eq!(again["id"], first["id"]);
+        let past = json!({ "camera": "cam", "start_ms": T0, "seconds": 2.5 });
+        let (_, past) = ask(eva, "POST", marks, past).await;
+        assert_eq!(past["source"], "eva");
+        assert_eq!(past["end_ms"].as_i64(), Some(T0 + 2500));
+        for (wrong, status) in [
+            (json!({ "camera": "yard" }), 404),
+            (json!({ "camera": "none" }), 404),
+            (json!({ "camera": "cam", "seconds": -1 }), 400),
+            (json!({ "camera": "cam", "seconds": 90_000 }), 400),
+            (json!({ "camera": "cam", "start_ms": -5 }), 400),
+            (
+                json!({ "camera": "cam", "start_ms": now_ms() + 600_000 }),
+                400,
+            ),
+            (json!({ "camera": "cam", "text": "x".repeat(201) }), 400),
+            (json!({ "camera": "cam", "txt": "x" }), 422),
+        ] {
+            assert_eq!(
+                ask(bell, "POST", marks, wrong.clone()).await.0,
+                status,
+                "{wrong}"
+            );
+        }
+
+        // One that only marks cannot even read what it has marked.
+        for uri in [marks, "/api/cameras", "/api/events", keys, "/api/settings"] {
+            assert_eq!(ask(bell, "GET", uri, json!(null)).await.0, 403, "{uri}");
+        }
+        assert_eq!(ask(bell, "GET", "/metrics", json!(null)).await.0, 401);
+        // One that reads does not change anything, nor does it see other keys.
+        for uri in [marks, "/api/cameras", "/api/system?minutes=60", "/metrics"] {
+            assert_eq!(ask(reader, "GET", uri, json!(null)).await.0, 200, "{uri}");
+        }
+        for (method, uri) in [
+            ("GET", keys),
+            ("GET", "/api/settings"),
+            ("POST", keys),
+            ("DELETE", "/api/bookmarks/1"),
+            ("PUT", "/api/mode"),
+            ("PUT", "/api/seen"),
+            ("POST", "/api/exports"),
+        ] {
+            assert_eq!(
+                ask(reader, method, uri, ring.clone()).await.0,
+                403,
+                "{method} {uri}"
+            );
+        }
+
+        // The login beside a key does not help it.
+        let both = [eva, bell];
+        assert_eq!(f.send("GET", "/api/settings", &both, "").await.status, 403);
+        // What a proxy adds is not ours and changes nothing.
+        let proxy = [eva, ("authorization", "Bearer eyJhbGciOi")];
+        assert_eq!(f.send("GET", "/api/cameras", &proxy, "").await.status, 200);
+
+        let (_, shown) = ask(eva, "GET", keys, json!(null)).await;
+        assert_eq!(shown["keys"][0]["name"], "Front door");
+        assert!(shown["keys"][0]["used_ms"].is_i64());
+        // Neither the answer nor the file lets anybody in.
+        let file = std::fs::read_to_string(f.dir.path().join("keys.json")).unwrap();
+        for text in [shown.to_string(), file] {
+            assert!(
+                !text.contains(bell.1.trim_start_matches("Bearer ")),
+                "{text}"
+            );
+        }
+
+        let list = ask(eva, "GET", "/api/bookmarks?camera=cam", json!(null))
+            .await
+            .1;
+        assert_eq!(list["bookmarks"].as_array().unwrap().len(), 2);
+        let uri = format!("/api/bookmarks/{}", first["id"]);
+        assert_eq!(ask(eva, "DELETE", &uri, json!(null)).await.0, 200);
+        assert_eq!(ask(eva, "DELETE", &uri, json!(null)).await.0, 404);
+
+        // Keys outlast a restart, and one that was removed counts no more.
+        let again = keys::Keys::new(f.dir.path().join("keys.json"));
+        let sent = |who: (&str, &str)| {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::AUTHORIZATION, who.1.parse().unwrap());
+            headers
+        };
+        assert!(matches!(again.of(&sent(reader)), Sent::Known(_)));
+        let uri = "/api/settings/keys/Front%20door";
+        assert_eq!(ask(eva, "DELETE", uri, json!(null)).await.0, 200);
+        assert_eq!(ask(eva, "DELETE", uri, json!(null)).await.0, 404);
+        assert_eq!(ask(bell, "POST", marks, ring).await.0, 401);
+        assert_eq!(ask(bell, "GET", "/api/cameras", json!(null)).await.0, 401);
+    }
+
+    #[tokio::test]
+    async fn bookmarks_of_hidden_cameras_are_hidden() {
+        let hash = hash_password("pw").unwrap();
+        let ben = format!(
+            "[[api.user]]\nname='ben'\npassword_hash='{hash}'\nrole='viewer'\ncameras=['yard']"
+        );
+        let yard = "[[camera]]\nname='yard'\nmain='rtsp://10.9.8.7/y'";
+        let f = Fixture::new(&format!("{}\n{ben}\n{yard}", with_user()));
+        let path = f.app.config().storage.bookmarks_db();
+        let mut db = events::Bookmarks::open(&path).unwrap();
+        for camera in ["cam", "yard"] {
+            let bookmark = events::Bookmark {
+                camera: camera.into(),
+                text: format!("at {camera}"),
+                start_ms: T0,
+                end_ms: T0,
+                ..Default::default()
+            };
+            db.add(&bookmark, 0).unwrap();
+        }
+        let cookie = f.app.logins.open("ben").unwrap();
+        let headers = [
+            ("cookie", cookie.split(';').next().unwrap()),
+            ("content-type", "application/json"),
+        ];
+        for uri in ["/api/bookmarks", "/api/bookmarks?camera=cam"] {
+            let list = f.send("GET", uri, &headers, "").await.body;
+            assert!(!list.contains("at cam"), "{list}");
+            assert_eq!(list.contains("at yard"), !uri.contains("cam"), "{list}");
+        }
+        // Who only watches does not mark either.
+        let body = json!({ "camera": "yard" }).to_string();
+        let marked = f.send("POST", "/api/bookmarks", &headers, &body).await;
+        assert_eq!(marked.status, 403);
+        let removed = f.send("DELETE", "/api/bookmarks/2", &headers, "").await;
+        assert_eq!(removed.status, 403);
     }
 
     #[tokio::test]
