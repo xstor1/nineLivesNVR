@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { addresses, allBookmarks, type Bookmark, byDay, detailsOf, example, find, titleOf } from "./bookmarks.ts";
+import { addresses, allBookmarks, allows, type Bookmark, byDay, detailsOf, example, find, switchExample, titleOf } from "./bookmarks.ts";
 
 const at = (y: number, m: number, d: number, h: number, min = 0) => new Date(y, m - 1, d, h, min).getTime();
 const mark = (start_ms: number, more: Partial<Bookmark> = {}): Bookmark => ({
@@ -43,6 +43,15 @@ test("the example is one command", () => {
   const text = example("http://nvr:8080", "nvr_1", "gate");
   assert.ok(text.split("\n").slice(0, -1).every((line) => line.endsWith("\\")));
   assert.deepEqual(JSON.parse(/-d '(.*)'$/.exec(text)?.[1] ?? ""), { camera: "gate", text: "Doorbell" });
+});
+
+test("a key that switches tells how", () => {
+  const text = switchExample("http://nvr:8080", "nvr_1");
+  assert.ok(text.startsWith("curl -X PUT http://nvr:8080/api/mode \\\n"));
+  assert.ok(text.split("\n").slice(0, -1).every((line) => line.endsWith("\\")));
+  assert.deepEqual(JSON.parse(/-d '(.*)'$/.exec(text)?.[1] ?? ""), { away: true });
+  assert.equal(allows({ reads: false }), "Adds bookmarks");
+  assert.equal(allows({ reads: true, switches: true }), "Reads and adds bookmarks, switches home and away");
 });
 
 test("a program finds the picture and the live video of a camera", () => {

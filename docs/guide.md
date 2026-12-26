@@ -269,6 +269,8 @@ It can also switch **by itself**, under *Home and away* on the same page of sett
   Wi-Fi*, your network.
 - *By a plan*: days and times at which nobody is at home.
 
+An alarm or Home Assistant can switch it, too, [with a key](#home-and-away-from-other-programs).
+
 If you switch by hand, that holds until somebody comes or the last one leaves, or until the next time in the plan. Whoever
 presses *Away* and is back within ten minutes was never missed, so press *At home* again. If the server or the router loses
 the network, nobody counts as gone.
@@ -365,7 +367,7 @@ Otherwise the picture shows what the camera saw at that moment. The cameras, the
 only marked, and what people mark on the page is not sent. Below the switch you can choose *which* bookmarks, by what they are
 called: the bell for the phone, and motion only as a mark in the recording. What was marked once can be chosen there.
 
-A key only adds bookmarks. If you choose *Read as well*, it also reads what a person sees who may only watch, for example
+A key only adds bookmarks, unless you allow it to [switch between home and away](#home-and-away-from-other-programs). If you choose *Read as well*, it also reads what a person sees who may only watch, for example
 `GET /api/bookmarks?camera=gate`, `GET /api/events` or `/metrics`; [all of it is described here](api.md). It never changes settings or deletes anything. Send it over
 your own network or over HTTPS only.
 
@@ -383,6 +385,31 @@ rest_command:
 ```
 
 An automation then calls `rest_command.nvr_bookmark` with `camera: gate` and `text: Doorbell`.
+
+<a id="home-and-away-from-other-programs"></a>**Home and away from other programs.** An alarm that is armed, a smart lock or Home Assistant can switch it, so that nobody has to press it here as well.
+Make a key and switch on *Switch between home and away*. Then this is *Away*, and with `false` it is *At home*:
+
+```bash
+curl -X PUT http://SERVER:8080/api/mode \
+  -H "Authorization: Bearer nvr_…" \
+  -H "Content-Type: application/json" \
+  -d '{"away": true}'
+```
+
+It counts like the button on the page. If phones or a plan switch it as well, the last one wins; choose *By hand* there if only the other program shall decide.
+`GET /api/mode` tells how it is now. Such a key cannot pause messages. In Home Assistant it is one more command below `rest_command`:
+
+```yaml
+  nvr_mode:
+    url: http://SERVER:8080/api/mode
+    method: put
+    headers:
+      authorization: !secret nvr_key
+    content_type: application/json
+    payload: '{"away": {{ away | to_json }}}'
+```
+
+An automation calls `rest_command.nvr_mode` with `away: true` when the alarm is armed, and with `away: false` when it is disarmed.
 
 **A picture of a camera.** With a key that may read as well, `GET /api/cameras/gate/picture.jpg` answers with what the camera
 sees now. It is taken from the small stream that is watched for objects, so it costs next to nothing. `?at=` and a time in

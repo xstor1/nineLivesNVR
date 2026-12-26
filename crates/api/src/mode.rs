@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
 
 use axum::extract::State;
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::{Extension, Json};
 use config::{Config, When};
 use notify::{LONGEST_PAUSE_MS, Mode};
@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use tracing::{info, warn};
 
 use crate::home::By;
+use crate::keys::Sent;
 use crate::log::Told;
 use crate::{Failure, Shared, now_ms};
 
@@ -83,23 +84,43 @@ pub fn state(config: &Config, mode: &Mode, by: By) -> Value {
     if rules().next().is_none() && !automatic {
         return Value::Null;
     }
+    full(config, mode, by)
+}
+
+fn full(config: &Config, mode: &Mode, by: By) -> Value {
+    let automatic = by != By::Hand;
+    let mut rules = config.notify.iter().filter(|r| r.enabled && r.events);
     json!({
         "away": mode.away,
         "since_ms": mode.since_ms,
         "quiet_until_ms": mode.is_quiet(now_ms()).then_some(mode.quiet_until_ms),
         // Otherwise the switch would do nothing.
-        "matters": automatic || rules().any(|r| r.when != When::Always),
+        "matters": automatic || rules.any(|r| r.when != When::Always),
         "by": by,
         "left_ms": mode.away.then_some(mode.left_ms),
         "past_ms": mode.past_ms,
     })
 }
 
+/// For other programs, which ask also while no rule depends on it.
+pub async fn show(State(app): State<Shared>) -> Json<Value> {
+    Json(full(&app.config(), &app.mode.now(), app.home.by()))
+}
+
 pub async fn change(
     State(app): State<Shared>,
     Extension(told): Extension<Told>,
+    headers: HeaderMap,
     Json(wanted): Json<Change>,
 ) -> Result<Json<Value>, Failure> {
+    let program = matches!(app.keys.of(&headers), Sent::Known(_));
+    // Otherwise a program could silence all messages, also those for being away.
+    if program && wanted.quiet_until_ms.is_some() {
+        return Err(Failure(
+            StatusCode::FORBIDDEN,
+            "a key only switches between home and away",
+        ));
+    }
     let failed = Failure(
         StatusCode::INTERNAL_SERVER_ERROR,
         "it could not be remembered",
@@ -123,5 +144,6 @@ pub async fn change(
     };
     let done = [turned.then(|| mode.name()), paused.then_some(pause)];
     told.about(&done.into_iter().flatten().collect::<Vec<_>>().join(", "));
+    let state = if program { full } else { state };
     Ok(Json(state(&app.config(), &mode, app.home.by())))
 }
