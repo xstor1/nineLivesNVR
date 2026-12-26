@@ -90,12 +90,17 @@ fn excess(changes: &[Change], most: usize) -> usize {
 }
 
 /// Makes the changes fit into `most` bytes and tells how many had to go. Pictures and ways
-/// first: without its end an event would go on for ever.
+/// first: without its end an event would go on for ever, and a recording whose motion is not
+/// known may be deleted too early.
 fn make_room(waiting: &mut Vec<Change>, most: usize) -> usize {
     let all = waiting.len();
     let mut bytes: usize = waiting.iter().map(size).sum();
     waiting.retain(|change| {
-        let stays = bytes <= most || matches!(change, Change::Event(_) | Change::Inside(..));
+        let needed = matches!(
+            change,
+            Change::Event(_) | Change::Inside(..) | Change::Span(_)
+        );
+        let stays = needed || bytes <= most;
         if !stays {
             bytes -= size(change);
         }
@@ -455,6 +460,16 @@ mod tests {
             waiting.iter().map(inside).collect()
         };
         assert_eq!(kept(&waiting), [true, true, false]);
+        // Motion decides how long a recording is kept.
+        let moved = Change::Span(events::Span {
+            camera: "cam".into(),
+            motion: true,
+            start_ms: 1000,
+            end_ms: 2000,
+        });
+        let mut spans = vec![moved, picture(1)];
+        assert_eq!(make_room(&mut spans, 500), 1);
+        assert!(matches!(spans[..], [Change::Span(_)]));
         // If there is nothing else to leave out, the oldest go.
         assert_eq!(make_room(&mut waiting, 300), 2);
         assert_eq!(kept(&waiting), [true]);
