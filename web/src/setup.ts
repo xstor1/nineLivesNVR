@@ -371,6 +371,17 @@ export const getGeneral = () => send<General>("GET", "");
 export const saveGeneral = (patch: Patch) => send<General>("PATCH", "", patch);
 export const setPerson = (name: string, change: { password?: string; role?: "admin" | "viewer"; cameras?: string[] | null }) =>
   send<General>("PUT", `users/${encodeURIComponent(name)}`, change);
+/** What a phone needs to show codes: the key, and a picture of its address as an SVG path. */
+export interface PhoneKey {
+  key: string;
+  address: string;
+  size: number;
+  path: string;
+}
+const codeOf = (name: string) => `users/${encodeURIComponent(name)}/code`;
+export const offerCode = (name: string) => send<PhoneKey>("GET", codeOf(name));
+export const setCode = (name: string, key: string, code: string) => send<General>("PUT", codeOf(name), { key, code });
+export const removeCode = (name: string) => send<General>("DELETE", codeOf(name));
 export const removePerson = (name: string) => send<General>("DELETE", `users/${encodeURIComponent(name)}`);
 
 /** Without a name it is a new one. */

@@ -25,6 +25,8 @@ const told = (more: Partial<Entry>) => deedOf(entry(more), title);
 
 test("an entry is one sentence", () => {
   assert.equal(told({ kind: "login" }), "Logged in");
+  assert.equal(told({ kind: "refused" }), "Wrong name or password");
+  assert.match(told({ kind: "refused", what: "code" }), /Right password, but a wrong code/);
   assert.equal(told({ kind: "live", cameras: ["gate"] }), "Watched live: Front gate");
   assert.equal(told({ kind: "watched", cameras: ["gate", "yard"] }), "Watched recordings: Front gate and yard");
   assert.equal(told({ kind: "live", cameras: ["a", "b", "c", "d", "e"] }), "Watched live: a, b, c and 2 more");

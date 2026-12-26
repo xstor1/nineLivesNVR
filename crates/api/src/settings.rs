@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use axum::extract::{Path, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use base64::Engine;
@@ -22,9 +22,10 @@ use serde_json::{Map, Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tracing::{error, info, warn};
 
+use crate::code::{self, Fit};
 use crate::log::Told;
 use crate::order::Order;
-use crate::{Shared, live};
+use crate::{Shared, live, now_ms};
 
 /// The configuration of Frigate can be long.
 pub const LONGEST_FILE: usize = 2 << 20;
@@ -508,7 +509,9 @@ fn shown(general: &General, app: &Shared) -> Result<Value, Refusal> {
     // One camera may say something else, so ask what really runs.
     let people = general.users()?.into_iter();
     let people: Vec<_> = people
-        .map(|u| json!({ "name": u.name, "role": u.role, "cameras": u.cameras }))
+        .map(|u| {
+            json!({ "name": u.name, "role": u.role, "cameras": u.cameras, "code": u.code_key.is_some() })
+        })
         .collect();
     let looks = config.cameras.iter().any(|c| c.detect.is_some());
     Ok(json!({
@@ -627,6 +630,72 @@ pub async fn set_user(
     change_general(&app, &headers, "a login was set", set).await
 }
 
+fn has(general: &General, name: &str) -> Result<(), Refusal> {
+    let users = general.users()?;
+    let there = users.iter().any(|u| u.name == name);
+    there
+        .then_some(())
+        .ok_or_else(|| refuse("there is no such person"))
+}
+
+/// A new key for the phone of somebody. Nothing is changed before the phone has shown a
+/// code that fits.
+pub async fn offer_code(Path(name): Path<String>) -> Result<Response, Refusal> {
+    let offer = code::offer(&name).map_err(|e| {
+        warn!("cannot make a key for codes: {e}");
+        refuse("a key for this person cannot be made")
+    })?;
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(offer)).into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Phone {
+    key: Secret,
+    code: String,
+}
+
+pub async fn set_code(
+    State(app): State<Shared>,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+    Json(phone): Json<Phone>,
+) -> Result<Json<Value>, Refusal> {
+    if !config::valid_code_key(phone.key.reveal()) {
+        return Err(refuse("this is not a key"));
+    }
+    match code::fits(&phone.key, &phone.code, now_ms()) {
+        Fit::Good => {}
+        Fit::Wrong => {
+            return Err(refuse(
+                "this code does not fit. Enter the six digits that the app shows now",
+            ));
+        }
+        Fit::Minutes(minutes) => {
+            return Err(refuse(&format!(
+                "the clocks of the server and the phone are {minutes} min apart. Set the wrong one, then codes will fit"
+            )));
+        }
+    }
+    let set = move |g: &mut General| {
+        has(g, &name)?;
+        Ok(g.set_code_key(&name, Some(phone.key.reveal()))?)
+    };
+    change_general(&app, &headers, "a login needs a code", set).await
+}
+
+pub async fn remove_code(
+    State(app): State<Shared>,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, Refusal> {
+    let remove = move |g: &mut General| {
+        has(g, &name)?;
+        Ok(g.set_code_key(&name, None)?)
+    };
+    change_general(&app, &headers, "a login needs no code any more", remove).await
+}
+
 pub async fn remove_user(
     State(app): State<Shared>,
     Path(name): Path<String>,
@@ -634,11 +703,8 @@ pub async fn remove_user(
 ) -> Result<Json<Value>, Refusal> {
     let open = app.reachable || !app.config().api.listen.ip().is_loopback();
     let remove = move |g: &mut General| {
-        let users = g.users()?;
-        if !users.iter().any(|u| u.name == name) {
-            return Err(refuse("there is no such person"));
-        }
-        if users.len() == 1 && open {
+        has(g, &name)?;
+        if g.users()?.len() == 1 && open {
             return Err(refuse(
                 "the last person has to stay, or anybody in the network could come in",
             ));

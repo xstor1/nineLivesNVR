@@ -17,9 +17,11 @@ base64 = "0.22"
 axum = { version = "0.8", features = ["ws"] }
 config = { path = "../config" }
 copies = { path = "../copies" }
+data-encoding = "2.11"
 events = { path = "../events" }
 futures = "0.3"
 getrandom = "0.4"
+hmac = "0.12"
 index = { path = "../index" }
 jiff = "0.2"
 machine = { path = "../machine" }
@@ -27,10 +29,12 @@ import = { path = "../import" }
 media = { path = "../media" }
 notify = { path = "../notify" }
 onvif = { path = "../onvif" }
+qrcodegen = "1.8"
 receive = { path = "../receive" }
 rustix = { version = "1", features = ["fs"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha1 = "0.10"
 sha2 = "0.10"
 tokio = { version = "1", features = ["io-util", "macros", "net", "signal", "sync", "time"] }
 tokio-tungstenite = "0.30"

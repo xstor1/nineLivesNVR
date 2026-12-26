@@ -6,6 +6,7 @@
 mod backup;
 mod bookmarks;
 mod clip;
+mod code;
 mod daily;
 mod database;
 mod exports;
@@ -66,6 +67,7 @@ pub use live::{go2rtc_config, go2rtc_key};
 pub use login::hash_password;
 pub use settings::Place;
 
+use code::Checked;
 use keys::{Keys, Sent};
 use login::{Logins, Sight};
 use order::Order;
@@ -349,6 +351,8 @@ async fn manifest() -> impl IntoResponse {
 struct Credentials {
     name: String,
     password: config::Secret,
+    /// From the phone, for people who have set that up.
+    code: Option<String>,
 }
 
 type Connection = Option<Extension<ConnectInfo<SocketAddr>>>;
@@ -399,29 +403,35 @@ impl Drop for LoggingIn {
 }
 
 /// Checks one password at a time, because that is made expensive on purpose. A
-/// wrong one costs a second more. `None` if too many are waiting.
+/// wrong one costs a second more.
 async fn check_password(
     app: &Shared,
     connection: &Connection,
     name: String,
     password: config::Secret,
-) -> Option<bool> {
-    let place = LoggingIn::begin(app, connection)?;
+    code: Option<String>,
+) -> Checked {
+    let Some(place) = LoggingIn::begin(app, connection) else {
+        return Checked::TooMany;
+    };
     let turn = app.login_queue.clone().acquire_owned();
     let turn = tokio::time::timeout(Duration::from_secs(10), turn).await;
-    let turn = turn.ok()?.ok()?;
+    let Ok(Ok(turn)) = turn else {
+        return Checked::TooMany;
+    };
     let app = app.clone();
     // The turn belongs to the work: who hangs up early does not get another one.
     let check = move || {
         let _turn = (turn, place);
-        let right = app.logins.check(&name, password.reveal());
-        if !right {
+        let checked = app.logins.check(&name, password.reveal(), code.as_deref());
+        if matches!(checked, Checked::Wrong | Checked::WrongCode) {
             warn!("refused a login");
             std::thread::sleep(Duration::from_secs(1));
         }
-        right
+        checked
     };
-    Some(tokio::task::spawn_blocking(check).await.unwrap_or(false))
+    let checked = tokio::task::spawn_blocking(check).await;
+    checked.unwrap_or(Checked::Wrong)
 }
 
 async fn log_in(
@@ -430,20 +440,31 @@ async fn log_in(
     Json(given): Json<Credentials>,
 ) -> Result<Response, Failure> {
     let name = given.name.clone();
-    let note = |kind| {
+    let note = |kind, what: &str| {
         let mut entry = events::Entry::new(kind, now_ms());
         // Some type the password into the wrong field.
         entry.who = app.logins.knows(&name).then(|| name.clone());
         entry.device = connection.as_ref().map(|Extension(c)| device(c));
+        what.clone_into(&mut entry.what);
         app.note(entry);
     };
-    match check_password(&app, &connection, given.name, given.password).await {
-        Some(true) => note(Deed::Login),
-        Some(false) => {
-            note(Deed::Refused);
+    match check_password(&app, &connection, given.name, given.password, given.code).await {
+        Checked::Right => note(Deed::Login, ""),
+        Checked::Wrong => {
+            note(Deed::Refused, "");
             return Err(Failure(StatusCode::UNAUTHORIZED, "wrong name or password"));
         }
-        None => return Err(Failure(StatusCode::TOO_MANY_REQUESTS, "too many attempts")),
+        Checked::NeedsCode => {
+            let text = "the code from the phone is needed";
+            return Err(Failure(StatusCode::PRECONDITION_REQUIRED, text));
+        }
+        Checked::WrongCode => {
+            note(Deed::Refused, "code");
+            return Err(Failure(StatusCode::UNAUTHORIZED, "wrong code"));
+        }
+        Checked::TooMany => {
+            return Err(Failure(StatusCode::TOO_MANY_REQUESTS, "too many attempts"));
+        }
     }
     let open = tokio::task::spawn_blocking(move || app.logins.open(&name));
     let cookie = open.await.ok().and_then(Result::ok);
@@ -863,6 +884,12 @@ fn router(config: Config, place: Place, web: &FilePath) -> Result<(Router, Share
         .route(
             "/api/settings",
             get(settings::general).patch(settings::edit_general),
+        )
+        .route(
+            "/api/settings/users/{name}/code",
+            get(settings::offer_code)
+                .put(settings::set_code)
+                .delete(settings::remove_code),
         )
         .route(
             "/api/settings/users/{name}",
@@ -3181,7 +3208,7 @@ mod tests {
             json!({ "password": "long enough" }),
         )
         .await;
-        let eva = json!([{ "name": "eva", "role": "admin", "cameras": null }]);
+        let eva = json!([{ "name": "eva", "role": "admin", "cameras": null, "code": false }]);
         assert_eq!((made.0, &made.1["users"]), (200, &eva));
         assert!(!made.1.to_string().contains("argon"));
         assert_eq!(ask(&f, "GET", uri, json!(null)).await.0, 401);
@@ -3714,6 +3741,87 @@ mod tests {
         let gone = f.send("DELETE", "/api/exports/1-cam", &eva, "").await;
         assert_eq!(gone.status, 204);
         assert_eq!(f.app.links.until("1-cam"), None);
+    }
+
+    #[tokio::test]
+    async fn a_login_can_need_a_code_from_the_phone() {
+        use base64::Engine;
+        let f = Fixture::new(&with_user());
+        let kind = ("content-type", "application/json");
+        let uri = "/api/settings/users/eva/code";
+        let log_in = async |code: Option<&str>, password: &str| {
+            let given = json!({ "name": "eva", "password": password, "code": code });
+            f.send("POST", "/api/login", &[kind], given.to_string())
+                .await
+        };
+        let cookie = |a: &Answer| {
+            let cookie = a.headers[header::SET_COOKIE].to_str().unwrap();
+            cookie.split(';').next().unwrap().to_owned()
+        };
+        let (here, other) = (log_in(None, "pw").await, log_in(None, "pw").await);
+        assert_eq!(
+            (here.status, other.status),
+            (204.try_into().unwrap(), here.status)
+        );
+        let (here, other) = (cookie(&here), cookie(&other));
+        let eva = [("cookie", here.as_str()), kind];
+        assert_eq!(f.get(uri).await.status, 401);
+        let offer = f.send("GET", uri, &eva, "").await;
+        assert_eq!(offer.headers["cache-control"], "no-store");
+        let offer: serde_json::Value = serde_json::from_str(&offer.body).unwrap();
+        let key = offer["key"].as_str().unwrap();
+        // Nothing has changed before a code has fitted.
+        let wrong = json!({ "key": key, "code": "12345" }).to_string();
+        assert_eq!(f.send("PUT", uri, &eva, wrong).await.status, 400);
+        assert_eq!(log_in(None, "pw").await.status, 204);
+
+        let secret = config::Secret::new(key);
+        let now = |ahead: i64| code::code_at(&secret, now_ms() + ahead).unwrap();
+        let right = json!({ "key": key, "code": now(0) }).to_string();
+        let nobody = f.send("PUT", "/api/settings/users/x/code", &eva, right.clone());
+        assert_eq!(nobody.await.status, 400);
+        let set = f.send("PUT", uri, &eva, right).await;
+        assert_eq!(set.status, 200, "{}", set.body);
+        assert!(set.body.contains("\"code\":true") && !set.body.contains(key));
+        // Logged out everywhere but here, as with a new password.
+        let still = |cookie: String| {
+            let f = &f;
+            async move {
+                let sent = [("cookie", cookie.as_str())];
+                f.send("GET", "/api/cameras", &sent, "").await.status
+            }
+        };
+        assert_eq!(still(here.clone()).await, 200);
+        assert_eq!(still(other).await, 401);
+
+        let asked = log_in(None, "pw").await;
+        assert_eq!(asked.status, 428);
+        assert!(!asked.headers.contains_key(header::SET_COOKIE));
+        // Who does not know the password does not learn that there is a code.
+        assert_eq!(log_in(None, "no").await.status, 401);
+        assert_eq!(log_in(Some(&now(0)), "no").await.status, 401);
+        assert_eq!(log_in(Some("12345"), "pw").await.status, 401);
+        let code = now(0);
+        let opened = log_in(Some(&code), "pw").await;
+        assert_eq!(opened.status, 204);
+        assert_eq!(still(cookie(&opened)).await, 200);
+        assert_eq!(log_in(Some(&code), "pw").await.status, 401);
+        // Nor does the password alone open the numbers for other programs.
+        let basic = format!(
+            "Basic {}",
+            base64::prelude::BASE64_STANDARD.encode("eva:pw")
+        );
+        let sent = [("authorization", basic.as_str())];
+        assert_eq!(f.send("GET", "/metrics", &sent, "").await.status, 401);
+
+        // A new password leaves it on. Somebody can switch it off for a lost phone.
+        let new = json!({ "password": "long enough" }).to_string();
+        let user = "/api/settings/users/eva";
+        assert_eq!(f.send("PUT", user, &eva, new).await.status, 200);
+        assert_eq!(log_in(None, "long enough").await.status, 428);
+        assert_eq!(f.send("DELETE", uri, &eva, "").await.status, 200);
+        assert_eq!(log_in(None, "long enough").await.status, 204);
+        assert_eq!(f.send("GET", "/metrics", &sent, "").await.status, 401);
     }
 
     #[tokio::test]

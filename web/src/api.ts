@@ -169,11 +169,12 @@ export async function acceptView(camera: string): Promise<void> {
 export const getPresets = async (camera: string): Promise<{ token: string; name: string }[]> =>
   (await (await request(turnUrl(camera))).json()).presets;
 
-export async function logIn(name: string, password: string): Promise<void> {
+/** Fails with 428 if a code from the phone is needed as well. */
+export async function logIn(name: string, password: string, code?: string): Promise<void> {
   await request("/api/login", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name, password }),
+    body: JSON.stringify({ name, password, code }),
   });
 }
 

@@ -79,7 +79,7 @@ export interface General {
     alive: { time_ms: number | null; error: string | null };
   };
   /** `cameras` are the only ones a viewer sees, `null` stands for all. */
-  users: { name: string; role: "admin" | "viewer"; cameras: string[] | null }[];
+  users: { name: string; role: "admin" | "viewer"; cameras: string[] | null; /** A code from the phone is needed to log in. */ code: boolean }[];
   /** Whether anything is detected on any camera. */
   detects: boolean;
   fixed: { recordings: string; data: string; exports: string | null; listen: string; https: boolean };

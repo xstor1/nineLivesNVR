@@ -54,6 +54,8 @@ in `/usr/share/doc/nvr` of the image.
 | [jpeg-encoder](https://github.com/vstroebel/jpeg-encoder) | (MIT or Apache-2.0) and IJG | thumbnails |
 | rusqlite with bundled SQLite | MIT; SQLite is in the public domain | index |
 | argon2, getrandom, base64, sha2 | MIT or Apache-2.0 | passwords and sessions |
+| hmac, sha1 | MIT or Apache-2.0 | codes from the phone at a login |
+| data-encoding, qrcodegen | MIT | the same, to show the key to the phone |
 | serde, serde_json, serde-saphyr, toml, clap, jiff (MIT or Unlicense), url, anyhow, tracing | MIT or Apache-2.0 | configuration, time, errors, logging |
 
 The full list with exact versions is in `Cargo.lock`; `deny.toml` enforces the licences in CI.

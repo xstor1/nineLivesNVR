@@ -75,6 +75,7 @@ repository, so anybody can repeat it.
 ## What Ninelives has and we did not find in Frigate's documentation
 
 - Installing with one command that finds the card and the disk and adds what is missing.
+- A code from the phone at the [login](https://docs.frigate.video/configuration/authentication). A proxy in front of Frigate can add one.
 - Playing the same moment on several cameras in full size with a row of events for each, where the times without events are
   left out and the camera that sees something becomes large by itself. Frigate has
   [a grid of all cameras](https://docs.frigate.video/usage/review) with one time and marks those with motion.

@@ -44,6 +44,8 @@ export const CHANGES: Record<string, string> = {
   "DELETE settings/cameras/{camera}": "Removed the camera #",
   "PATCH settings": "Changed the settings: @",
   "PUT settings/users/{name}": "Set the login of @",
+  "PUT settings/users/{name}/code": "A code from the phone is needed for the login of @",
+  "DELETE settings/users/{name}/code": "No code is needed any more for the login of @",
   "DELETE settings/users/{name}": "Removed the login of @",
   "POST settings/keys": "Made a key for the program @",
   "DELETE settings/keys/{name}": "Removed the key of the program @",
@@ -89,7 +91,7 @@ export function deedOf(e: Entry, title: (camera: string) => string): string {
     case "login":
       return "Logged in";
     case "refused":
-      return "Wrong name or password";
+      return e.what === "code" ? "Right password, but a wrong code from the phone" : "Wrong name or password";
     case "live":
       return `Watched live: ${cameras}`;
     case "watched":
