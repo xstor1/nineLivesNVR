@@ -60,6 +60,9 @@ export function namesOf({ events, best }: Visit): string {
 export const platesIn = ({ events }: Visit): string =>
   [...new Set(events.flatMap((e) => (e.recognised.plate_name ? [] : (e.recognised.plate ?? []))))].join(", ");
 
+/** `52 km/h`, or nothing if it was not measured. */
+export const speedText = ({ speed }: Pick<Found, "speed">): string => (speed ? `${Math.round(speed.kmh)} km/h` : "");
+
 /** Playback starts a little earlier, to see where the object came from. */
 export const LEAD = 3 * SECOND;
 
@@ -79,6 +82,8 @@ export interface Choice {
   during?: Range;
   /** Leaves out what was shorter, in seconds. */
   long?: number;
+  /** Only what drove at least so fast, in km/h. */
+  fast?: number;
   /** What should be in the picture. */
   text?: string;
   /** Numbers of events. What looks most like them comes first. */
@@ -139,6 +144,7 @@ export function parseChoice(address: string): Choice {
     hours: parseHours(values.get("hours") ?? ""),
     during: day === undefined && until === undefined ? parseDuring(values.get("during") ?? "") : undefined,
     long: Math.floor(Math.max(Number(values.get("long")) || 0, 0)) || undefined,
+    fast: Math.floor(Math.min(Math.max(Number(values.get("fast")) || 0, 0), 300)) || undefined,
     text: values.get("text")?.trim() || undefined,
     like: numbers("like"),
     unlike: numbers("unlike"),
@@ -156,7 +162,7 @@ export function dateText(ms: number): string {
 }
 
 export function choiceAddress(choice: Choice): string {
-  const { objects, cameras, zone, from, day, until, hours, during, long, text: question, like, unlike, spot, sure, person, plate } = choice;
+  const { objects, cameras, zone, from, day, until, hours, during, long, fast, text: question, like, unlike, spot, sure, person, plate } = choice;
   const values = new URLSearchParams();
   if (question) values.set("text", question);
   if (spot) values.set("spot", spot);
@@ -171,6 +177,7 @@ export function choiceAddress(choice: Choice): string {
   if (hours) values.set("hours", hours.map(hoursText).join("-"));
   if (during && day === undefined && !hours) values.set("during", during.map(Math.round).join("-"));
   if (long) values.set("long", String(long));
+  if (fast) values.set("fast", String(fast));
   if (sure) values.set("sure", "1");
   if (person) values.set("person", person);
   if (plate) values.set("plate", plate);
@@ -255,7 +262,7 @@ export function cutTo({ day, until, hours }: Choice): number | undefined {
 
 /** The same choice as the server understands it. */
 export function choiceQuery(choice: Choice, now: number): string {
-  const { objects, cameras, zone, from, long, text, like, unlike, spot, sure, person, plate } = choice;
+  const { objects, cameras, zone, from, long, fast, text, like, unlike, spot, sure, person, plate } = choice;
   const values = new URLSearchParams();
   if (text) values.set("text", text);
   else if (isCompared(choice)) {
@@ -270,6 +277,7 @@ export function choiceQuery(choice: Choice, now: number): string {
   const times = periods(choice, now);
   if (times.length) values.set("periods", times.map((t) => t.join("-")).join(","));
   if (long) values.set("min_ms", String(long * SECOND));
+  if (fast) values.set("min_kmh", String(fast));
   if (sure) values.set("hide_doubtful", "true");
   if (person) values.set("person", person);
   if (plate) values.set("plate", plate);

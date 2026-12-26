@@ -95,3 +95,17 @@ test("only what decides about events is tried on the past", () => {
   assert.equal(trialOfRule({ ...form, pause: "soon" }, "UTC"), undefined);
   assert.equal(trialOfRule({ ...form, events: false }, "UTC"), undefined);
 });
+
+test("a rule for speed is kept, checked and told", () => {
+  const form = formOfRule({ name: "phone", host: null, token: false, objects: ["car"], min_kmh: 50 });
+  assert.equal(patchOfRule(form, place).min_kmh, 50);
+  assert.equal(trialOfRule(form, "UTC")?.min_kmh, 50);
+  assert.equal(patchOfRule({ ...form, fast: " " }, place).min_kmh, null);
+  assert.equal("min_kmh" in (trialOfRule({ ...form, fast: "" }, "UTC") ?? {}), false);
+  for (const fast of ["fast", "0", "301"]) {
+    assert.match(wrongInRule({ ...form, fast }, false) ?? "", /speed/);
+    assert.equal(trialOfRule({ ...form, fast }, "UTC"), undefined);
+  }
+  const text = summary({ name: "a", host: null, token: false, min_kmh: 50 }, (n) => n, (o) => o);
+  assert.match(text, /at 50 km\/h or faster/);
+});

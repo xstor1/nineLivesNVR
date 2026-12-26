@@ -19,6 +19,7 @@
     OBJECTS,
     parseChoice,
     similarLink,
+    speedText,
   } from "./events.ts";
   import Glimpse from "./Glimpse.svelte";
   import Header from "./Header.svelte";
@@ -877,7 +878,7 @@
             <span class="mute digits"
               >{moment(event.start_ms, now)}, {length(event.last_ms - event.start_ms)}{event.zones.length
                 ? `, ${[...new Set(event.zones)].join(", ")}`
-                : ""}{event.recognised.plate ? `, ${event.recognised.plate}` : ""}</span
+                : ""}{event.speed ? `, ${speedText(event)}` : ""}{event.recognised.plate ? `, ${event.recognised.plate}` : ""}</span
             >
             {#if event.description}<span class="small words" title={event.description.text}
                 >{isDoubtful(event) ? `Probably not a ${OBJECTS[event.object][0].toLowerCase()}. ` : ""}{event.description.text}</span

@@ -236,6 +236,7 @@ pub(crate) mod tests {
             best_ms: start_ms,
             area: Area::default(),
             zones: vec![],
+            speed: None,
             description: None,
             recognised: events::Recognised::default(),
         }

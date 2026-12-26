@@ -66,7 +66,7 @@
   });
 
   function add(kind: Area["kind"]) {
-    areas.push({ kind, name: "", points: [], stay: "", objects: [] });
+    areas.push({ kind, name: "", points: [], stay: "", sides: ["", ""], objects: [] });
     chosen = areas.length - 1;
   }
   function remove(index: number) {
@@ -206,6 +206,12 @@
           <span class="name small" style:left="{x * 100}%" style:top="{y * 100}%">{label(a, i)}</span>
         {/if}
       {/each}
+      {#if current?.kind === "zone" && current.points.length === 4}
+        {#each ["A", "B"] as side, i (side)}
+          {const [x = 0, y = 0] = $derived(middle(current.points.slice(i, i + 2)))}
+          <span class="name side small" style:left="{x * 100}%" style:top="{y * 100}%">{side}</span>
+        {/each}
+      {/if}
       {#if current}
         {#each current.points as [x, y], i (i)}
           <button
@@ -260,6 +266,18 @@
           <label class="stay small"
             >Counts after <input class="input" inputmode="decimal" placeholder="0" bind:value={current.stay} /> seconds in it</label
           >
+          {#if current.points.length === 4 || current.sides.some(Boolean)}
+            <div class="speed">
+              <p class="small mute">
+                To measure how fast cars drive here, let the corners be a rectangle on the road, and enter how long its sides are.
+              </p>
+              <div class="row">
+                {#each ["A", "B"] as side, i (side)}
+                  <label class="stay small">{side} <input class="input" inputmode="decimal" aria-label="Side {side} in metres" bind:value={current.sides[i]} /> m</label>
+                {/each}
+              </div>
+            </div>
+          {/if}
         {:else}
           {const area = $derived(current)}
           <div class="kinds" role="group" aria-label="What is ignored here">
@@ -423,6 +441,21 @@
   .pick:hover,
   .pick[aria-pressed="true"] {
     background: var(--fill);
+  }
+  .side {
+    background: #fff;
+    color: #18181a;
+    font-weight: 600;
+  }
+  .speed {
+    display: grid;
+    gap: 6px;
+  }
+  .speed .row {
+    gap: 6px 18px;
+  }
+  .speed p {
+    margin: 0;
   }
   .kinds {
     display: grid;

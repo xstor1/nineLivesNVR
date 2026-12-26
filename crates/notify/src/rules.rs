@@ -112,6 +112,9 @@ fn wants(rule: &Notify, event: &Event) -> bool {
     any(&rule.cameras, &event.camera)
         && any(&rule.objects, &event.object)
         && event.passed(&rule.came_from, &rule.zones)
+        && rule
+            .min_kmh
+            .is_none_or(|least| event.speed.as_ref().is_some_and(|s| s.kmh >= least))
 }
 
 /// Which of these events, the oldest first, would have been told. Whether
@@ -515,6 +518,9 @@ fn about(rule: &Notify, event: &Event, config: &Config) -> Message {
         [] => format!("Seen at {time}."),
         zones => format!("Seen at {time} in {}.", zones.join(", ")),
     };
+    if let Some(speed) = &event.speed {
+        seen = format!("{seen} About {:.0} km/h.", speed.kmh);
+    }
     let known = &event.recognised;
     if let Some(plate) = &known.plate {
         seen = format!("{seen} Number plate {plate}.");
@@ -729,6 +735,26 @@ mod tests {
         put(&mut f.db, went(2, &["Street", "Steps", "Drive", "Street"]));
         let messages = f.look(T0 + 2000);
         assert_eq!(messages[0].text, "Seen at 21:30 in Street, Steps, Drive.");
+    }
+
+    #[test]
+    fn only_who_drives_fast_is_told() {
+        let mut f = Fixture::new("min_kmh = 50", false);
+        let drove = |kmh: f32| Event {
+            speed: Some(events::Speed {
+                kmh,
+                zone: "Road".into(),
+            }),
+            ..event(1, T0)
+        };
+        put(&mut f.db, event(1, T0));
+        assert_eq!(f.look(T0 + 1000), []);
+        put(&mut f.db, drove(49.9));
+        assert_eq!(f.look(T0 + 2000), []);
+        put(&mut f.db, drove(61.6));
+        let messages = f.look(T0 + 3000);
+        assert_eq!(messages[0].text, "Seen at 21:30. About 62 km/h.");
+        assert_eq!(f.look(T0 + 4000), []);
     }
 
     #[test]

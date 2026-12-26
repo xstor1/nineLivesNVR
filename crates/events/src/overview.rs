@@ -130,6 +130,7 @@ mod tests {
                 best_ms: start * 1000,
                 area: Area::default(),
                 zones: vec![],
+                speed: None,
                 description: None,
                 recognised: crate::Recognised::default(),
             };

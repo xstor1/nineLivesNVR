@@ -707,6 +707,10 @@ mod tests {
             (json!({"keep_days": -1}), "keep_days"),
             (json!({"detect": {"only_zones": true}}), "at least one zone"),
             (
+                json!({"detect": {"zones": [{"name": "a", "area": [[0, 0], [1, 0], [1, 1]], "size_m": [5, 5]}]}}),
+                "rectangle",
+            ),
+            (
                 json!({"detect": {"ignore": [{"objects": [], "area": [[0, 0], [1, 0], [1, 1]]}]}}),
                 "needs objects",
             ),

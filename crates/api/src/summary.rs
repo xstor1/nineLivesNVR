@@ -391,6 +391,7 @@ mod tests {
             best_ms: start_ms,
             area: events::Area::default(),
             zones: vec![],
+            speed: None,
             description: (!text.is_empty()).then_some(description),
             recognised: events::Recognised::default(),
         }

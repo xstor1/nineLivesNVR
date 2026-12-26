@@ -44,6 +44,7 @@ them. Cameras are added on the page: it shows those that it finds in the network
   there is space, and those with events can stay longer.
 - **Finds people, cars, trucks, buses, bicycles, motorcycles, dogs and cats**, in zones and with ignored areas you draw
   on the picture. Birds, horses, cows, sheep and bears can be switched on.
+- **Estimates how fast cars drive** through a zone of which you have measured two sides, and tells you about whoever is too fast.
 - **Searches by a description**, such as "person with a red backpack", in English, or for what looks like an event or
   like anything you draw around. Say what is the same, and see where it was and when. People are compared by their
   figure as well, which works without a face but is still rough.

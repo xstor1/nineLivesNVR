@@ -30,6 +30,7 @@
     update,
     type Visit,
     visits,
+    speedText,
   } from "./events.ts";
   import EventPicture from "./EventPicture.svelte";
   import Filters from "./Filters.svelte";
@@ -343,7 +344,7 @@
         ? `–${clock(last.last_ms, false)}`
         : ""}</span
     >
-    <span class="small mute place">{cameras.get(best.camera)?.title ?? best.camera}{best.zones.length ? `, ${[...new Set(best.zones)].join(", ")}` : ""}</span>
+    <span class="small mute place">{cameras.get(best.camera)?.title ?? best.camera}{best.zones.length ? `, ${[...new Set(best.zones)].join(", ")}` : ""}{best.speed ? `, ${speedText(best)}` : ""}</span>
     <span class="small mute">{isGoingOn(last, now) ? "Still there" : events.length > 1 ? "" : length(best.last_ms - best.start_ms)}</span>
     {#if plates}<span class="small digits plate">{plates}</span>{/if}
     {#if best.description}

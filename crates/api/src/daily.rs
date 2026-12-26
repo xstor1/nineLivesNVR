@@ -202,6 +202,7 @@ async fn seen(app: &Shared, config: &Config, due: &Due, day: &mut Day) {
         objects: due.rule.objects.clone(),
         zones: due.rule.zones.clone(),
         came_from: due.rule.came_from.clone(),
+        min_kmh: due.rule.min_kmh,
         hide_doubtful: due.rule.checked,
         limit: MOST_EVENTS,
         ..Filter::default()

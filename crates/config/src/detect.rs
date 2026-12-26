@@ -139,6 +139,20 @@ impl Polygon {
         }
         inside
     }
+
+    /// Whether it has four corners and none of them goes inwards, as a rectangle on the
+    /// ground looks from everywhere.
+    fn is_road(&self) -> bool {
+        let Ok(p): Result<[[f32; 2]; 4], _> = self.0.as_slice().try_into() else {
+            return false;
+        };
+        let turn = |i: usize| {
+            let ([ax, ay], [bx, by], [cx, cy]) = (p[i], p[(i + 1) % 4], p[(i + 2) % 4]);
+            (bx - ax) * (cy - by) - (by - ay) * (cx - bx)
+        };
+        let turns = [0, 1, 2, 3].map(turn);
+        turns.iter().all(|t| *t > 1e-5) || turns.iter().all(|t| *t < -1e-5)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -149,6 +163,10 @@ pub struct Zone {
     /// Who only passes through does not count. In seconds.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub stay_s: f32,
+    /// How far it is on the ground from the first corner to the second, and from there to the
+    /// third, in metres. Then the four corners are a rectangle, and speeds are measured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_m: Option<[f32; 2]>,
 }
 
 /// Where something is taken for these objects by mistake. Everything else is still
@@ -304,6 +322,16 @@ impl Detect {
         {
             problems.push(format!("{who}: stay_s must be between 0 and 3600"));
         }
+        for zone in &settings.zones {
+            let Some(size) = zone.size_m else { continue };
+            if !zone.area.is_road() || !size.iter().all(|m| (1.0..=1000.0).contains(m)) {
+                problems.push(format!(
+                    "{who}: to measure speed, zone {:?} needs four corners that are a rectangle \
+                     on the ground, and size_m = [a, b] from 1 to 1000 metres",
+                    zone.name
+                ));
+            }
+        }
         let areas = settings.zones.iter().map(|z| &z.area);
         let ignored = settings.ignore.iter().map(|i| &i.area);
         for Polygon(points) in areas.chain(&settings.masks).chain(ignored) {
@@ -343,6 +371,17 @@ mod tests {
         assert!(l.contains(0.25, 0.25) && l.contains(0.75, 0.75));
         assert!(!l.contains(0.75, 0.25) && !l.contains(1.2, 0.7));
         assert!(!Polygon(vec![]).contains(0.5, 0.5));
+    }
+
+    #[test]
+    fn only_what_can_be_a_rectangle_is_a_road() {
+        let road = |points: &[[f32; 2]]| Polygon(points.to_vec()).is_road();
+        let [a, b, c, d] = [[0.4, 0.3], [0.6, 0.3], [0.9, 0.9], [0.1, 0.9]];
+        assert!(road(&[a, b, c, d]) && road(&[d, c, b, a]));
+        // Crossed, bent inwards, in one line, and with too many corners.
+        assert!(!road(&[a, c, b, d]) && !road(&[a, b, [0.5, 0.4], d]));
+        assert!(!road(&[a, b, [0.8, 0.3], d]) && !road(&[a, b, c, [0.5, 0.95], d]));
+        assert!(!road(&[a, b, c]));
     }
 
     #[test]

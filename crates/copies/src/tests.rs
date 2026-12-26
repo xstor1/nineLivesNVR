@@ -200,6 +200,7 @@ impl Fixture {
             best_ms: from_ms,
             area: Area::default(),
             zones: Vec::new(),
+            speed: None,
             description: None,
             recognised: events::Recognised::default(),
         };

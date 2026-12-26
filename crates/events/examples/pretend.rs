@@ -74,6 +74,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         best_ms: start_ms,
         area: Area::default(),
         zones: Vec::new(),
+        speed: None,
         description: None,
         recognised: Recognised::default(),
     };

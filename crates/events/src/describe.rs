@@ -34,7 +34,7 @@ impl Events {
         let sql = format!(
             "SELECT {} FROM event WHERE id = (SELECT max(sight.event) FROM sight \
              JOIN event e ON e.id = sight.event WHERE e.end_ms IS NOT NULL)",
-            read(true, true)
+            read(true, true, true)
         );
         let mut statement = self.conn.prepare_cached(&sql)?;
         let Some(event) = statement.query_row([], event).optional()? else {
@@ -114,6 +114,7 @@ mod tests {
             best_ms: id * 1000,
             area: Area::default(),
             zones: vec![],
+            speed: None,
             description: None,
             recognised: crate::Recognised::default(),
         })

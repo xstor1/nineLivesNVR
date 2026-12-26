@@ -126,6 +126,7 @@ What was seen, the latest first.
       "best_ms": 1767225604200,
       "area": { "x": 0.41, "y": 0.22, "w": 0.09, "h": 0.31 },
       "zones": ["Driveway"],
+      "speed": null,
       "description": { "text": "A man in a yellow jacket carries a parcel.", "confirmed": true },
       "recognised": { "face": true, "name": "Eva", "plate": null, "plate_name": null }
     }
@@ -138,6 +139,7 @@ What was seen, the latest first.
 |---|---|
 | `end_ms` | `null` while it goes on. An event that has ended can go on again if the same object comes back |
 | `zones` | in the order in which they were entered; one that was left and entered again is there again |
+| `speed` | the highest one of a vehicle in a zone that measures it: `{ "kmh": 47.3, "zone": "Road" }`; otherwise `null`. An estimate |
 | `best_ms`, `area` | when and where it was seen best; parts of the picture from 0 to 1, from the top left |
 | `description` | from the language model, `null` without one or before it is written; `confirmed` is `false` if the model does not see the object |
 | `recognised` | whose face and which number plate, if that is switched on |
@@ -152,6 +154,7 @@ Everything in the address is optional, and an event has to fit all of it:
 | `from`, `to` | events that go on in this time |
 | `min_score` | from 0 to 1 |
 | `min_ms` | how long it lasts at least |
+| `min_kmh` | how fast it was at least, where that is measured |
 | `words` | words that are in the description |
 | `text` | what the picture should show, in English; the most similar come first, and there is no next page |
 | `person` | numbers from `/api/people`, or `unknown` for faces without a name |

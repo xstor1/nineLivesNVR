@@ -224,6 +224,17 @@ not worked for two minutes. So a silent phone means that nothing happened, and n
 message comes when the system reports errors of a disk that this program uses, while everything still works. The page
 *System* shows them for a week. No error is no proof that a disk is well: only its own test (SMART) tells more.
 
+**How fast cars drive.** Draw a zone with exactly four corners that are a rectangle on the road, such as both edges of the road at two lamp posts. Then
+measure two sides of it and enter them: *A* and *B* stand on the picture. From then on, events of vehicles in this zone have a speed. Events can be
+filtered by it, and a rule can tell you only about those who were faster than you say. The highest speed over one and a half seconds counts.
+
+It is an estimate and no evidence against anybody. How good it is depends on your measuring:
+
+- The longer the zone, the better. Somebody has to be seen in it at least three times: at 50 km/h and five pictures a second that takes 10 m, and 20 m is better.
+- The road should be even and straight there, and nothing should hide the wheels.
+- Measure on the ground, not on a map, and to the points that you have drawn. If a side is 10 % too long, so is every speed along it.
+- Drive through it yourself once and compare. If it is always too much by the same share, change the sides by that share.
+
 **Who comes in, but not who goes out.** Draw two zones on the same camera, one on each side of the gate, such as *Street* and *Yard*.
 They must not overlap, and a gap between them helps, because at an edge somebody can be on both sides within a second. Then choose the zone *Yard*,
 and *Street* under *Coming from*. The page of events can be limited in the same way. The feet have to be seen on both sides. Who comes
