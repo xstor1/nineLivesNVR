@@ -893,7 +893,8 @@ start() {
   started=$SECONDS
   restarts=$(of_recorder '{{.RestartCount}}')
   restarts=${restarts:-0}
-  since=$(date +%s)
+  # The recorder from before may have said something in this very second.
+  since=$(($(date +%s) + 1))
   end=$((SECONDS + 90)) latest=$((SECONDS + 900))
   while [ "$SECONDS" -lt "$end" ]; do
     if ! answers "$port"; then

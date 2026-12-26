@@ -194,7 +194,11 @@ said that all is well, and nothing would have been recorded. Now it asks the rec
 recorded although some were before, the version from before comes back with its databases, and the script says so.
 
 GitHub tries this at every change, with a version that ruins its database and gives up, and with both ways in which Docker
-stores images. **Not tested:** with real cameras, and with a version whose web alone does not work.
+stores images.
+
+It could still be fooled: a sign of life was compared with whole seconds, so the last one of the old recorder counted for the
+new one if both fell into the same second. On 26 December 2026 the checks on GitHub showed that. It is corrected, and
+`testbed/start-test.sh` fails without the correction. **Not tested:** with real cameras, and with a version whose web alone does not work.
 
 ### Updates from the page
 

@@ -60,6 +60,7 @@ jobs:
       - run: git switch --detach
       - run: shellcheck install.sh
       - run: shellcheck testbed/restore.sh && testbed/restore.sh
+      - run: shellcheck testbed/start-test.sh && testbed/start-test.sh
       - run: shellcheck update/helper.sh testbed/update.sh && testbed/update.sh
       - name: Keep images in ${{ matrix.store }}
         run: |
