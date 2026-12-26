@@ -37,9 +37,11 @@
   import Filters from "./Filters.svelte";
   import Header from "./Header.svelte";
   import Icon from "./Icon.svelte";
+  import { type Named, namedIn } from "./finder.ts";
   import { keepList, keptList } from "./listed.svelte.ts";
   import { time } from "./now.svelte.ts";
   import Mistakes from "./Mistakes.svelte";
+  import { getKnown, type Person } from "./people.ts";
   import { spotFrom, spotPicture } from "./spot.ts";
   import { AT_ONCE, collect, MOST, table } from "./table.ts";
   import { clock, moment } from "./time.ts";
@@ -318,11 +320,36 @@
 
   function search(e: SubmitEvent) {
     e.preventDefault();
-    const field = new FormData(e.currentTarget as HTMLFormElement).get("text");
-    question(String(field ?? "").trim() || undefined);
+    const typed = String(new FormData(e.currentTarget as HTMLFormElement).get("text") ?? "").trim();
+    const found = namedIn(typed, { people, cameras: overview.cameras, now });
+    nobody = "";
+    if (found && (seeing || !found.change.text)) {
+      const base = without();
+      const before = Object.fromEntries(Object.keys(found.change).map((key) => [key, base[key as keyof Choice]]));
+      asked = { ...found, typed, before };
+      show({ ...base, ...found.change });
+    } else if (typed && !seeing) nobody = typed;
+    else question(typed || undefined);
   }
-  const question = (text: string | undefined) =>
-    location.replace(`#events${choiceAddress({ ...choice, text, like: undefined, unlike: undefined, spot: undefined })}`);
+  const show = (next: Choice) => location.replace(`#events${choiceAddress({ ...next, like: undefined, unlike: undefined, spot: undefined })}`);
+  function question(text: string | undefined) {
+    const base = without();
+    [asked, nobody] = [undefined, ""];
+    show({ ...base, text });
+  }
+
+  const seeing = $derived(overview.analyzer?.search ?? false);
+  const named = $derived(Boolean(overview.analyzer?.faces || overview.analyzer?.pets));
+  let people = $state.raw<Person[]>([]);
+  $effect(() => {
+    if (named) getKnown().then((k) => (people = k.people), () => {});
+  });
+  /** What was typed and understood as a name. It belongs to the field, so it goes when something else is typed. */
+  let asked = $state.raw<Named & { typed: string; before: Partial<Choice> }>();
+  const meant = $derived(asked && asked.change.person === choice.person && asked.change.text === choice.text ? asked : undefined);
+  /** Typed where only names can be found. */
+  let nobody = $state("");
+  const without = (): Choice => (meant ? { ...choice, ...meant.before } : choice);
 </script>
 
 <svelte:window
@@ -379,24 +406,32 @@
 
 {#if trouble}<p class="card trouble">{trouble}</p>{/if}
 
-{#if overview.analyzer?.search || searching}
+{#if seeing || searching || people.length}
   <form class="search" role="search" onsubmit={search}>
     <Icon name="search" size={18} />
     <input
       type="search"
       name="text"
       maxlength="300"
-      aria-label="Describe what to look for"
-      placeholder="Try “man with a red bag”"
+      aria-label={people.length ? (seeing ? "Name somebody or describe what to look for" : "Name somebody") : "Describe what to look for"}
+      placeholder={people[0] ? (seeing ? `Try “${people[0].name}” or “man with a red bag”` : `Try “${people[0].name}”`) : "Try “man with a red bag”"}
       autocomplete="off"
       enterkeyhint="search"
-      value={choice.text ?? ""}
+      value={meant?.typed ?? choice.text ?? ""}
       oninput={(e) => {
-        if (!e.currentTarget.value && searching) question(undefined);
+        if (!e.currentTarget.value && (searching || meant)) question(undefined);
       }}
     />
     <button class="button main" type="submit">Search</button>
   </form>
+  {#if nobody}
+    <p class="small mute" role="status">Nobody has the name “{nobody}”.</p>
+  {:else if meant}
+    <p class="small mute" role="status">
+      Events in which {meant.person.name} was recognised{meant.change.text ? `, closest to “${meant.change.text}” first` : ""}.
+      {#if seeing}<button class="link" type="button" onclick={() => question(meant.typed)}>Search the pictures for “{meant.typed}” instead</button>{/if}
+    </p>
+  {/if}
 {/if}
 
 {#if comparing}

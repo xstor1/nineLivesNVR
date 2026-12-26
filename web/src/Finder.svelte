@@ -6,6 +6,7 @@
   import Icon from "./Icon.svelte";
   import { menu } from "./menu.svelte.ts";
   import { time } from "./now.svelte.ts";
+  import { getKnown, type Person } from "./people.ts";
 
   interface Props {
     overview: Overview;
@@ -21,10 +22,13 @@
   let place = $state(0);
   // What is offered stays the same under the finger while the time goes on.
   let now = $state(0);
+  let people = $state.raw<Person[]>([]);
+  const named = $derived(Boolean(overview.analyzer?.faces || overview.analyzer?.pets));
   const found = $derived(
     menu.finder
       ? suggestions(text, {
           cameras: overview.cameras,
+          people,
           camera,
           pages,
           now,
@@ -39,6 +43,8 @@
     // Only opening counts. Otherwise every second would begin anew.
     [text, place, now] = ["", 0, untrack(() => time.now)];
     box?.showModal();
+    // Without names everything else is still found.
+    if (untrack(() => named)) getKnown().then((k) => (people = k.people), () => {});
   });
   $effect(() => {
     void [place, found];
@@ -76,11 +82,11 @@
     <input
       type="text"
       role="combobox"
-      aria-label="Find a camera, page, time or event"
+      aria-label="Find a camera, page, time, event or somebody by name"
       aria-expanded="true"
       aria-controls="found"
       aria-activedescendant={found.length ? `found-${place}` : undefined}
-      placeholder={overview.analyzer?.seen_ms ? "Camera, page, 14:30, people last night…" : "Camera, page or 14:30"}
+      placeholder={overview.analyzer?.seen_ms ? (named ? "Camera, name, 14:30, people last night…" : "Camera, page, 14:30, people last night…") : "Camera, page or 14:30"}
       autocomplete="off"
       autocapitalize="off"
       spellcheck="false"
