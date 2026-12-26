@@ -216,6 +216,8 @@ const MIGRATIONS: &[&str] = &[
         DELETE FROM face WHERE event = new.id;
         DELETE FROM look WHERE event = new.id;
     END;
+    DELETE FROM face WHERE event IN (SELECT id FROM event WHERE object IN ('cat', 'dog'));
+    DELETE FROM look WHERE event IN (SELECT id FROM event WHERE object IN ('cat', 'dog'));
 ",
 ];
 

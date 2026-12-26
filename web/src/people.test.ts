@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { type Found, HttpError } from "./api.ts";
-import { called, nameless, plainPlate, platesOf, reason, titleOf } from "./people.ts";
+import { called, kindsOf, nameless, plainPlate, platesOf, reason, titleOf } from "./people.ts";
 
 const seen = (id: number, plate: string | null, plate_name: string | null = null) =>
   ({ id, recognised: { face: false, person: null, name: null, plate, plate_name } }) as Found;
@@ -42,6 +42,13 @@ test("the page is called after what is looked for", () => {
   assert.equal(titleOf({ plates: true }), "Number plates");
   assert.equal(titleOf({ faces: true, plates: true }), "People and plates");
   assert.equal(titleOf({ faces: true, pets: true, plates: true }), "People, pets and plates");
+});
+
+test("every face without a name is offered to one of the two", () => {
+  assert.equal(kindsOf(true), "dog,cat");
+  const others = kindsOf(false).split(",");
+  assert.ok(others.includes("person") && others.includes("car"));
+  assert.ok(!others.includes("cat") && !others.includes("dog"));
 });
 
 test("mistakes are explained", () => {

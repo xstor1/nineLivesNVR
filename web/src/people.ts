@@ -1,6 +1,7 @@
 /** Names for faces, cats, dogs and number plates. */
 
 import { type Found, getEvents, HttpError } from "./api.ts";
+import { OBJECTS } from "./events.ts";
 
 export interface Person {
   id: number;
@@ -56,8 +57,13 @@ export const plateUrl = (event: number): string => `/api/events/${event}/plate.j
 export const isPet = (e: Pick<Found, "object">): boolean => e.object === "cat" || e.object === "dog";
 
 /** Events with a clear face or an animal nobody has a name for, or with any number plate. */
+/** Everything else is for people: a person that turned out to be a car keeps the face. */
+export const kindsOf = (pets: boolean): string =>
+  Object.keys(OBJECTS)
+    .filter((o) => ["cat", "dog"].includes(o) === pets)
+    .join(",");
 export const strangers = async (limit: number, pets = false): Promise<Found[]> =>
-  (await getEvents(`person=clear&object=${pets ? "cat,dog" : "person"}`, { limit })).events;
+  (await getEvents(`person=clear&object=${kindsOf(pets)}`, { limit })).events;
 /** Events in which somebody was recognised, the newest first. */
 export const latest = async (id: number, limit: number): Promise<Found[]> => (await getEvents(`person=${id}`, { limit })).events;
 export const withPlates = async (limit: number): Promise<Found[]> => (await getEvents("plate=*", { limit })).events;

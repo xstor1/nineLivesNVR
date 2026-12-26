@@ -2897,8 +2897,8 @@ mod tests {
             plate: Some(plate),
             ..look
         };
-        db.looked(1, &with_face).unwrap();
-        db.looked(3, &with_plate).unwrap();
+        db.looked(1, None, &with_face).unwrap();
+        db.looked(3, None, &with_plate).unwrap();
         let get = async |uri: &str| {
             let a = f.get(uri).await;
             assert_eq!(a.status, StatusCode::OK, "{uri}: {}", a.body);
@@ -2989,8 +2989,7 @@ mod tests {
         assert_eq!(send("POST", "/api/people/3/face", this).await.0, 400);
 
         // What the analysis does then.
-        db.who_is_who(&[config::Object::Person], |_, _| (Some(1), 0.9))
-            .unwrap();
+        db.who_is_who(false, |_, _| (Some(1), 0.9)).unwrap();
         let event = get("/api/events/1").await["event"]["recognised"].clone();
         assert_eq!(
             (&event["person"], &event["name"]),

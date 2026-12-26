@@ -363,7 +363,7 @@ pub(crate) mod tests {
             face: Some(face),
             ..Default::default()
         };
-        db.looked(1, &look).unwrap();
+        db.looked(1, None, &look).unwrap();
         let news = follower.look(T0 + 2000, &db, Some(&people)).unwrap();
         assert_eq!(news.len(), 1);
         assert_eq!(news[0].what, What::Recognised);

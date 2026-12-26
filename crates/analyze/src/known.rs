@@ -459,15 +459,6 @@ impl Album {
         }
     }
 
-    /// In events of these the album is looked up.
-    fn objects(&self) -> &'static [Object] {
-        if self.pets {
-            &Object::PETS
-        } else {
-            &[Object::Person]
-        }
-    }
-
     /// Whether anything has changed.
     fn update(
         &mut self,
@@ -620,7 +611,7 @@ impl Observer {
                 ended: true,
                 ..Look::default()
             };
-            events.looked(crashed, &look)?;
+            events.looked(crashed, None, &look)?;
         }
         if let Some(figures) = &experts.figures {
             let crashed = self.figuring.swap(0, Ordering::Relaxed);
@@ -699,7 +690,7 @@ impl Observer {
                 return Ok(());
             }
             look.ended = ended;
-            events.looked(event.id, &look)?;
+            events.looked(event.id, Some(event.object), &look)?;
             let took = started.elapsed();
             {
                 let mut analyzer = lock(&self.state.analyzer);
@@ -764,7 +755,7 @@ impl Observer {
                 events.forget_face(*event, *start_ms)?;
             }
             let who = |v: &[f32], quality| album.named.who(v, quality);
-            let others = events.who_is_who(album.objects(), who)?;
+            let others = events.who_is_who(album.pets, who)?;
             if others > 0 {
                 info!("{others} faces or animals belong to somebody else now");
             }
